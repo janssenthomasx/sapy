@@ -298,3 +298,758 @@ fn psa_datetime_today_utc() -> PsaVal {
     __psa_tuple_push(t, __psa_tuple_get(dt, 2));
     return t;
 }
+
+// ---- timedelta surface (GAP-datetime.md section 3) ----
+// Representation: a tag-10 tuple of three ints
+// (days, seconds, microseconds), normalized
+// exactly as CPython normalizes: 0 <= seconds <
+// 86400, 0 <= microseconds < 1000000, and days
+// carries the sign, in -999999999..999999999.
+// Panic codes: 77163 invalid value (CPython
+// ValueError class, shared with the date surface
+// above), 77177 result out of the timedelta range
+// (CPython OverflowError; newly claimed in the
+// psa-std segment), 77178 division by zero
+// (CPython ZeroDivisionError; newly claimed).
+// Constructor arguments are ints (tag 0 / bool);
+// float arguments are refused with 77163 --
+// CPython rounds float components to the nearest
+// microsecond with exact rational arithmetic,
+// which this module does not reproduce, so it
+// refuses loudly instead of approximating
+// (registered in README-datetime.md). Scalar
+// multiplication / division magnitudes above 1e9
+// are refused with 77177 for the same reason
+// (checked-multiplication headroom); see the
+// README.
+
+fn __psa_datetime_fdiv(a: i64, b: i64) -> i64 {
+    // Floor division for b > 0 (SLA '/' truncates).
+    let q = a / b;
+    if a % b != 0 {
+        if a < 0 { q = q - 1; };
+    };
+    return q;
+}
+
+fn __psa_datetime_fmod(a: i64, b: i64) -> i64 {
+    // Floor modulo for b > 0: result in 0..b-1.
+    let r = a % b;
+    if r < 0 { r = r + b; };
+    return r;
+}
+
+fn __psa_datetime_td_normalize(days: i64, seconds: i64, us: i64) -> PsaVal {
+    // CPython normalization: carry microseconds
+    // into seconds, then seconds into days, with
+    // floor semantics so the sub-day fields are
+    // always non-negative; days carries the sign.
+    let s2 = seconds + __psa_datetime_fdiv(us, 1000000);
+    let u2 = __psa_datetime_fmod(us, 1000000);
+    let d2 = days + __psa_datetime_fdiv(s2, 86400);
+    let s3 = __psa_datetime_fmod(s2, 86400);
+    if d2 > 999999999 { panic(77177); };
+    if d2 < -999999999 { panic(77177); };
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, __psa_box_int(d2));
+    __psa_tuple_push(t, __psa_box_int(s3));
+    __psa_tuple_push(t, __psa_box_int(u2));
+    return t;
+}
+
+fn __psa_datetime_td_fields(v: PsaVal) -> (i64, i64, i64) {
+    if v.tag != 10 { panic(77163); };
+    if __psa_vec_len_h(v.ipay as ptr) != 3 { panic(77163); };
+    let d = __psa_datetime_int(__psa_tuple_get(v, 0));
+    let s = __psa_datetime_int(__psa_tuple_get(v, 1));
+    let us = __psa_datetime_int(__psa_tuple_get(v, 2));
+    if d > 999999999 { panic(77163); };
+    if d < -999999999 { panic(77163); };
+    if s < 0 { panic(77163); };
+    if s > 86399 { panic(77163); };
+    if us < 0 { panic(77163); };
+    if us > 999999 { panic(77163); };
+    return (d, s, us);
+}
+
+fn psa_datetime_timedelta_new(days: PsaVal, seconds: PsaVal, microseconds: PsaVal) -> PsaVal {
+    // datetime.timedelta(days, seconds,
+    // microseconds) from the three stored fields
+    // (any sign / magnitude; normalized here).
+    let d = __psa_datetime_int(days);
+    let s = __psa_datetime_int(seconds);
+    let us = __psa_datetime_int(microseconds);
+    return __psa_datetime_td_normalize(d, s, us);
+}
+
+fn psa_datetime_timedelta_new_full(weeks: PsaVal, days: PsaVal, hours: PsaVal, minutes: PsaVal, seconds: PsaVal, milliseconds: PsaVal, microseconds: PsaVal) -> PsaVal {
+    // datetime.timedelta(weeks, days, hours,
+    // minutes, seconds, milliseconds, microseconds)
+    // in CPython's positional order. Each component
+    // is range-checked before conversion so the
+    // i64 sums below cannot wrap (a component whose
+    // own magnitude exceeds the whole timedelta
+    // range raises 77177 even if another component
+    // would cancel it -- registered).
+    let w = __psa_datetime_int(weeks);
+    let d = __psa_datetime_int(days);
+    let h = __psa_datetime_int(hours);
+    let mi = __psa_datetime_int(minutes);
+    let s = __psa_datetime_int(seconds);
+    let ms = __psa_datetime_int(milliseconds);
+    let us = __psa_datetime_int(microseconds);
+    if w > 150000000 { panic(77177); };
+    if w < -150000000 { panic(77177); };
+    if d > 1100000000 { panic(77177); };
+    if d < -1100000000 { panic(77177); };
+    if h > 25000000000 { panic(77177); };
+    if h < -25000000000 { panic(77177); };
+    if mi > 1500000000000 { panic(77177); };
+    if mi < -1500000000000 { panic(77177); };
+    if s > 90000000000000 { panic(77177); };
+    if s < -90000000000000 { panic(77177); };
+    if ms > 90000000000000000 { panic(77177); };
+    if ms < -90000000000000000 { panic(77177); };
+    let td = w * 7 + d;
+    let ts = h * 3600 + mi * 60 + s;
+    let tus = ms * 1000 + us;
+    return __psa_datetime_td_normalize(td, ts, tus);
+}
+
+fn psa_datetime_timedelta_days(td: PsaVal) -> PsaVal {
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    return __psa_box_int(d);
+}
+
+fn psa_datetime_timedelta_seconds(td: PsaVal) -> PsaVal {
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    return __psa_box_int(s);
+}
+
+fn psa_datetime_timedelta_microseconds(td: PsaVal) -> PsaVal {
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    return __psa_box_int(us);
+}
+
+fn psa_datetime_timedelta_total_seconds(td: PsaVal) -> PsaVal {
+    // timedelta.total_seconds() as a float. For
+    // |days| <= 1e8 the total microsecond count is
+    // an exact i64 and the division is a single
+    // f64 rounding, like CPython; beyond that the
+    // sum is formed in f64 (still exact in the
+    // whole-seconds part; the microsecond fraction
+    // may differ from CPython by one ulp at the
+    // extreme range -- registered).
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    if d >= -100000000 {
+        if d <= 100000000 {
+            let total_us = (d * 86400 + s) * 1000000 + us;
+            return __psa_box_float((total_us as f64) / 1000000.0);
+        };
+    };
+    return __psa_box_float((d as f64) * 86400.0 + (s as f64) + (us as f64) / 1000000.0);
+}
+
+fn psa_datetime_timedelta_add(a: PsaVal, b: PsaVal) -> PsaVal {
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    return __psa_datetime_td_normalize(ad + bd, as_ + bs, aus + bus);
+}
+
+fn psa_datetime_timedelta_sub(a: PsaVal, b: PsaVal) -> PsaVal {
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    return __psa_datetime_td_normalize(ad - bd, as_ - bs, aus - bus);
+}
+
+fn psa_datetime_timedelta_neg(a: PsaVal) -> PsaVal {
+    let (d, s, us) = __psa_datetime_td_fields(a);
+    return __psa_datetime_td_normalize(0 - d, 0 - s, 0 - us);
+}
+
+fn psa_datetime_timedelta_mul(a: PsaVal, kv: PsaVal) -> PsaVal {
+    // timedelta * int. |k| above 1e9 is refused
+    // (77177) unless the value is zero -- the
+    // checked headroom note in the section header.
+    let k = __psa_datetime_int(kv);
+    let (d, s, us) = __psa_datetime_td_fields(a);
+    if k > 1000000000 { if d != 0 || s != 0 || us != 0 { panic(77177); }; };
+    if k < -1000000000 { if d != 0 || s != 0 || us != 0 { panic(77177); }; };
+    return __psa_datetime_td_normalize(d * k, s * k, us * k);
+}
+
+fn psa_datetime_timedelta_floordiv_int(a: PsaVal, kv: PsaVal) -> PsaVal {
+    // timedelta // int: floor division of the
+    // total length, computed by a non-negative
+    // cascade after sign normalization (so no
+    // total-microsecond i64 is ever formed).
+    let k0 = __psa_datetime_int(kv);
+    if k0 == 0 { panic(77178); };
+    let (d, s, us) = __psa_datetime_td_fields(a);
+    let k = k0;
+    if k < 0 {
+        let neg = __psa_datetime_td_normalize(0 - d, 0 - s, 0 - us);
+        let (nd, ns, nus) = __psa_datetime_td_fields(neg);
+        d = nd; s = ns; us = nus;
+        k = 0 - k;
+    };
+    if k > 1000000000 { panic(77177); };
+    let dq = __psa_datetime_fdiv(d, k);
+    let dr = __psa_datetime_fmod(d, k);
+    let stot = dr * 86400 + s;
+    let sq = stot / k;
+    let sr = stot % k;
+    let utot = sr * 1000000 + us;
+    let uq = utot / k;
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, __psa_box_int(dq));
+    __psa_tuple_push(t, __psa_box_int(sq));
+    __psa_tuple_push(t, __psa_box_int(uq));
+    return t;
+}
+
+fn psa_datetime_timedelta_div(a: PsaVal, b: PsaVal) -> PsaVal {
+    // timedelta / timedelta -> float ratio.
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    if bd == 0 {
+        if bs == 0 {
+            if bus == 0 { panic(77178); };
+        };
+    };
+    let fa = psa_datetime_timedelta_total_seconds(a);
+    let fb = psa_datetime_timedelta_total_seconds(b);
+    return __psa_box_float(fa.fpay / fb.fpay);
+}
+
+fn psa_datetime_timedelta_floordiv(a: PsaVal, b: PsaVal) -> PsaVal {
+    // timedelta // timedelta -> int quotient
+    // (floor). Exact via total microseconds while
+    // both day counts are within 1e8; beyond that
+    // the ratio is formed in f64 (registered).
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    if bd == 0 {
+        if bs == 0 {
+            if bus == 0 { panic(77178); };
+        };
+    };
+    if ad >= -100000000 {
+        if ad <= 100000000 {
+            if bd >= -100000000 {
+                if bd <= 100000000 {
+                    let ta = (ad * 86400 + as_) * 1000000 + aus;
+                    let tb = (bd * 86400 + bs) * 1000000 + bus;
+                    // floor division with a possibly
+                    // negative divisor, via signs.
+                    if tb > 0 {
+                        return __psa_box_int(__psa_datetime_fdiv(ta, tb));
+                    };
+                    return __psa_box_int(__psa_datetime_fdiv(0 - ta, 0 - tb));
+                };
+            };
+        };
+    };
+    let fa = psa_datetime_timedelta_total_seconds(a);
+    let fb = psa_datetime_timedelta_total_seconds(b);
+    let q = fa.fpay / fb.fpay;
+    let qi = q as i64;
+    if (qi as f64) > q { qi = qi - 1; };
+    return __psa_box_int(qi);
+}
+
+fn psa_datetime_timedelta_eq(a: PsaVal, b: PsaVal) -> PsaVal {
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    if ad != bd { return __psa_box_bool(false); };
+    if as_ != bs { return __psa_box_bool(false); };
+    return __psa_box_bool(aus == bus);
+}
+
+fn psa_datetime_timedelta_lt(a: PsaVal, b: PsaVal) -> PsaVal {
+    // Normalized triples compare lexicographically.
+    let (ad, as_, aus) = __psa_datetime_td_fields(a);
+    let (bd, bs, bus) = __psa_datetime_td_fields(b);
+    if ad != bd { return __psa_box_bool(ad < bd); };
+    if as_ != bs { return __psa_box_bool(as_ < bs); };
+    return __psa_box_bool(aus < bus);
+}
+
+fn __psa_datetime_pad2(n: i64) -> PsaVal {
+    let s = __psa_str_of(__psa_box_int(n));
+    if n < 10 {
+        let out = __psa_str_new();
+        out = __psa_str_push(out, 48u8);
+        out = __psa_str_append_str(out, s);
+        return out;
+    };
+    return s;
+}
+
+fn psa_datetime_timedelta_to_str(td: PsaVal) -> PsaVal {
+    // str(timedelta): "[D day[s], ]H:MM:SS[.ffffff]"
+    // with the day part present iff days != 0 and
+    // the fraction present iff microseconds != 0.
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    let out = __psa_str_new();
+    if d != 0 {
+        out = __psa_str_append_str(out, __psa_str_of(__psa_box_int(d)));
+        if d == 1 || d == -1 {
+            out = __psa_str_append_str(out, __psa_box_str_lit_day());
+        } else {
+            out = __psa_str_append_str(out, __psa_box_str_lit_days());
+        };
+    };
+    let hh = s / 3600;
+    let mm = (s % 3600) / 60;
+    let ss = s % 60;
+    out = __psa_str_append_str(out, __psa_str_of(__psa_box_int(hh)));
+    out = __psa_str_push(out, 58u8);
+    out = __psa_str_append_str(out, __psa_datetime_pad2(mm));
+    out = __psa_str_push(out, 58u8);
+    out = __psa_str_append_str(out, __psa_datetime_pad2(ss));
+    if us != 0 {
+        out = __psa_str_push(out, 46u8);
+        let digits = __psa_str_of(__psa_box_int(us));
+        let dn = __psa_bytes_len_h(digits.ipay as ptr);
+        let k = dn;
+        while k < 6 {
+            out = __psa_str_push(out, 48u8);
+            k = k + 1;
+        }
+        out = __psa_str_append_str(out, digits);
+    };
+    return out;
+}
+
+fn __psa_box_str_lit_day() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 32u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 44u8); s = __psa_str_push(s, 32u8);
+    return s;
+}
+
+fn __psa_box_str_lit_days() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 32u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 44u8); s = __psa_str_push(s, 32u8);
+    return s;
+}
+
+// ---- date / datetime with timedelta ----
+
+fn psa_datetime_date_add_timedelta(date: PsaVal, td: PsaVal) -> PsaVal {
+    // date + timedelta: CPython uses only the
+    // normalized days component (probed: +25h
+    // lands on the next day, -1s on the previous).
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    return psa_datetime_date_add_days(date, __psa_box_int(d));
+}
+
+fn psa_datetime_date_sub_timedelta(date: PsaVal, td: PsaVal) -> PsaVal {
+    let (d, s, us) = __psa_datetime_td_fields(td);
+    return psa_datetime_date_add_days(date, __psa_box_int(0 - d));
+}
+
+fn psa_datetime_date_sub(a: PsaVal, b: PsaVal) -> PsaVal {
+    // date - date -> timedelta (whole days).
+    let diff = psa_datetime_date_diff_days(a, b);
+    return __psa_datetime_td_normalize(diff.ipay, 0, 0);
+}
+
+fn __psa_datetime_dt_add_td(dt: PsaVal, td: PsaVal, sign: i64) -> PsaVal {
+    let (y, mo, d, h, mi, s, us) = __psa_datetime_dt_fields(dt);
+    let (td_d, td_s, td_us) = __psa_datetime_td_fields(td);
+    let tot = __psa_datetime_td_normalize(td_d * sign, (h * 3600 + mi * 60 + s) + td_s * sign, us + td_us * sign);
+    let (fd, fs, fus) = __psa_datetime_td_fields(tot);
+    let days = __psa_datetime_days_from_civil(y, mo, d) + fd;
+    let ord = days + 719163;
+    if ord < 1 { panic(77163); };
+    if ord > 3652059 { panic(77163); };
+    let date = __psa_datetime_civil_from_days(days);
+    let (ny, nmo, nd) = __psa_datetime_date_fields(date);
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, __psa_box_int(ny));
+    __psa_tuple_push(t, __psa_box_int(nmo));
+    __psa_tuple_push(t, __psa_box_int(nd));
+    __psa_tuple_push(t, __psa_box_int(fs / 3600));
+    __psa_tuple_push(t, __psa_box_int((fs % 3600) / 60));
+    __psa_tuple_push(t, __psa_box_int(fs % 60));
+    __psa_tuple_push(t, __psa_box_int(fus));
+    return t;
+}
+
+fn psa_datetime_datetime_add_timedelta(dt: PsaVal, td: PsaVal) -> PsaVal {
+    return __psa_datetime_dt_add_td(dt, td, 1);
+}
+
+fn psa_datetime_datetime_sub_timedelta(dt: PsaVal, td: PsaVal) -> PsaVal {
+    return __psa_datetime_dt_add_td(dt, td, -1);
+}
+
+fn psa_datetime_datetime_sub(a: PsaVal, b: PsaVal) -> PsaVal {
+    // datetime - datetime -> timedelta, exact
+    // component math over the civil day counts.
+    let (ay, amo, ad, ah, ami, as_, aus) = __psa_datetime_dt_fields(a);
+    let (by, bmo, bd, bh, bmi, bs, bus) = __psa_datetime_dt_fields(b);
+    let dd = __psa_datetime_days_from_civil(ay, amo, ad) - __psa_datetime_days_from_civil(by, bmo, bd);
+    let ds = (ah * 3600 + ami * 60 + as_) - (bh * 3600 + bmi * 60 + bs);
+    let dus = aus - bus;
+    return __psa_datetime_td_normalize(dd, ds, dus);
+}
+fn __psa_datetime_month_table() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 70u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 77u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 65u8);
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 77u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 110u8);
+    s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 121u8);
+    s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 103u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 115u8);
+    s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 116u8);
+    s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8);
+    s = __psa_str_push(s, 79u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 78u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 118u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 68u8);
+    s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 124u8);
+    s = __psa_str_push(s, 70u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 77u8); s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 124u8);
+    s = __psa_str_push(s, 77u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 117u8);
+    s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 74u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 124u8);
+    s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 103u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 79u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 124u8);
+    s = __psa_str_push(s, 78u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 118u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 68u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 99u8);
+    return s;
+}
+
+fn __psa_datetime_wday_table() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 77u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8);
+    s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 84u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 100u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 87u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 100u8);
+    s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8);
+    s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 84u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 115u8);
+    s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 70u8); s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 100u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 121u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 77u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 110u8);
+    s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 84u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 87u8);
+    s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 84u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 117u8);
+    s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 70u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8);
+    s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 124u8); s = __psa_str_push(s, 83u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 110u8);
+    return s;
+}
+
+fn __psa_datetime_lit_am() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 77u8);
+    return s;
+}
+
+fn __psa_datetime_lit_pm() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 80u8); s = __psa_str_push(s, 77u8);
+    return s;
+}
+
+
+// ---- strptime (GAP-datetime.md section 3) ----
+// datetime.strptime(data, format) as a pure
+// function: psa_datetime_strptime(data, fmt)
+// returns the 7-field datetime tuple. Covered
+// directives: %Y %y %m %d %H %M %S %f %j %I %p
+// %a %A %b %B %%. English (C locale) names, case
+// insensitive; weekday names are parsed and
+// ignored, exactly as CPython ignores them.
+// Every other directive (%U %W %V %G %u %z %Z %c
+// %x %X and the rest) is refused loudly with
+// 77163 -- CPython computes those from calendar
+// state this function does not model, and a
+// guessed parse would be a silent wrong answer.
+// Parse failures (mismatch, trailing data,
+// out-of-range fields) are also 77163 (CPython
+// ValueError). Defaults follow CPython: missing
+// fields default to 1900-01-01 00:00:00.
+
+fn __psa_datetime_slen(s: PsaVal) -> i64 {
+    return __psa_bytes_len_h(s.ipay as ptr);
+}
+
+fn __psa_datetime_sbyte(s: PsaVal, i: i64) -> i64 {
+    return __psa_bytes_get_h(s.ipay as ptr, i) as i64;
+}
+
+fn __psa_datetime_lower(b: i64) -> i64 {
+    if b >= 65 {
+        if b <= 90 { return b + 32; };
+    };
+    return b;
+}
+
+fn __psa_datetime_parse_num(data: PsaVal, j: i64, maxd: i64, mind: i64) -> (i64, i64) {
+    // Greedy digit run of up to maxd digits;
+    // fewer than mind digits is a mismatch.
+    let v: i64 = 0;
+    let n = __psa_datetime_slen(data);
+    let c: i64 = 0;
+    let jj = j;
+    while c < maxd {
+        if jj >= n { c = maxd; } else {
+            let b = __psa_datetime_sbyte(data, jj);
+            if b >= 48 {
+                if b <= 57 {
+                    v = v * 10 + (b - 48);
+                    jj = jj + 1;
+                    c = c + 1;
+                } else {
+                    c = maxd;
+                };
+            } else {
+                c = maxd;
+            };
+        };
+    }
+    // count the digits actually consumed
+    let used = jj - j;
+    if used < mind { panic(77163); };
+    return (v, jj);
+}
+
+fn __psa_datetime_match_name(data: PsaVal, j: i64, table: PsaVal) -> (i64, i64) {
+    // Try each '|'-separated token of table at
+    // data[j..], case-insensitively, in table
+    // order (full names precede abbreviations in
+    // the tables, so the longest applicable name
+    // wins). Returns (token index, new j).
+    let tn = __psa_datetime_slen(table);
+    let dn = __psa_datetime_slen(data);
+    let idx: i64 = 0;
+    let start: i64 = 0;
+    let scanning = true;
+    let found_idx: i64 = -1;
+    let found_j: i64 = j;
+    while scanning {
+        // token spans [start, end) in table
+        let end = start;
+        let finding = true;
+        while finding {
+            if end >= tn { finding = false; } else {
+                if __psa_datetime_sbyte(table, end) == 124 { finding = false; } else { end = end + 1; };
+            };
+        }
+        let tlen = end - start;
+        let ok = true;
+        if j + tlen > dn { ok = false; };
+        if ok {
+            let k: i64 = 0;
+            while k < tlen {
+                if __psa_datetime_lower(__psa_datetime_sbyte(data, j + k)) != __psa_datetime_lower(__psa_datetime_sbyte(table, start + k)) { ok = false; };
+                k = k + 1;
+            }
+        };
+        if ok {
+            found_idx = idx;
+            found_j = j + tlen;
+            scanning = false;
+        } else {
+            if end >= tn {
+                scanning = false;
+            } else {
+                start = end + 1;
+                idx = idx + 1;
+            };
+        };
+    }
+    if found_idx < 0 { panic(77163); };
+    return (found_idx, found_j);
+}
+
+fn __psa_datetime_is_ws(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+}
+
+fn __psa_datetime_match_ampm(data: PsaVal, j: i64) -> (i64, i64) {
+    // "AM" -> (0, j+2), "PM" -> (1, j+2),
+    // case-insensitive; anything else mismatches.
+    let dn = __psa_datetime_slen(data);
+    if j + 2 > dn { panic(77163); };
+    let b0 = __psa_datetime_lower(__psa_datetime_sbyte(data, j));
+    let b1 = __psa_datetime_lower(__psa_datetime_sbyte(data, j + 1));
+    if b1 != 109 { panic(77163); };
+    if b0 == 97 { return (0, j + 2); };
+    if b0 == 112 { return (1, j + 2); };
+    panic(77163);
+}
+
+fn psa_datetime_strptime(data: PsaVal, fmt: PsaVal) -> PsaVal {
+    if data.tag != 6 { panic(77163); };
+    if fmt.tag != 6 { panic(77163); };
+    let dn = __psa_datetime_slen(data);
+    let fn_ = __psa_datetime_slen(fmt);
+    let year: i64 = 1900;
+    let month: i64 = 1;
+    let day: i64 = 1;
+    let hour: i64 = 0;
+    let minute: i64 = 0;
+    let second: i64 = 0;
+    let usec: i64 = 0;
+    let julian: i64 = -1;
+    let hour12: i64 = -1;
+    let ampm: i64 = -1;
+    let have_md: bool = false;
+    let i: i64 = 0;
+    let j: i64 = 0;
+    while i < fn_ {
+        let fb = __psa_datetime_sbyte(fmt, i);
+        if fb == 37 {
+            // '%'
+            if i + 1 >= fn_ { panic(77163); };
+            let dir = __psa_datetime_sbyte(fmt, i + 1);
+            i = i + 2;
+            if dir == 37 {
+                if j >= dn { panic(77163); };
+                if __psa_datetime_sbyte(data, j) != 37 { panic(77163); };
+                j = j + 1;
+            } else {
+                if dir == 89 {
+                    // %Y: exactly four digits.
+                    let (v, nj) = __psa_datetime_parse_num(data, j, 4, 4);
+                    year = v; j = nj;
+                } else {
+                    if dir == 121 {
+                        // %y: two digits, 69/68 pivot.
+                        let (v, nj) = __psa_datetime_parse_num(data, j, 2, 2);
+                        if v >= 69 { year = 1900 + v; } else { year = 2000 + v; };
+                        j = nj;
+                    } else {
+                        if dir == 109 {
+                            let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                            month = v; j = nj; have_md = true;
+                        } else {
+                            if dir == 100 {
+                                let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                                day = v; j = nj; have_md = true;
+                            } else {
+                                if dir == 72 {
+                                    let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                                    hour = v; j = nj;
+                                } else {
+                                    if dir == 77 {
+                                        let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                                        minute = v; j = nj;
+                                    } else {
+                                        if dir == 83 {
+                                            let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                                            second = v; j = nj;
+                                        } else {
+                                            if dir == 102 {
+                                                // %f: 1-6 digits,
+                                                // right-padded.
+                                                let (v, nj) = __psa_datetime_parse_num(data, j, 6, 1);
+                                                let used = nj - j;
+                                                let scale: i64 = 1;
+                                                let sc = used;
+                                                while sc < 6 {
+                                                    scale = scale * 10;
+                                                    sc = sc + 1;
+                                                }
+                                                usec = v * scale;
+                                                j = nj;
+                                            } else {
+                                                if dir == 106 {
+                                                    let (v, nj) = __psa_datetime_parse_num(data, j, 3, 1);
+                                                    julian = v; j = nj;
+                                                } else {
+                                                    if dir == 73 {
+                                                        let (v, nj) = __psa_datetime_parse_num(data, j, 2, 1);
+                                                        hour12 = v; j = nj;
+                                                    } else {
+                                                        if dir == 112 {
+                                                            let (v, nj) = __psa_datetime_match_ampm(data, j);
+                                                            ampm = v; j = nj;
+                                                        } else {
+                                                            if dir == 97 || dir == 65 {
+                                                                let (v, nj) = __psa_datetime_match_name(data, j, __psa_datetime_wday_table());
+                                                                j = nj;
+                                                            } else {
+                                                                if dir == 98 || dir == 66 {
+                                                                    let (v, nj) = __psa_datetime_match_name(data, j, __psa_datetime_month_table());
+                                                                    if v < 12 { month = v + 1; } else { month = v - 11; };
+                                                                    have_md = true;
+                                                                    j = nj;
+                                                                } else {
+                                                                    // Every other
+                                                                    // directive is
+                                                                    // refused loudly.
+                                                                    panic(77163);
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            }
+        } else {
+            if __psa_datetime_is_ws(fb) {
+                // A whitespace run in the format
+                // matches a whitespace run (>= 1)
+                // in the data; collapse the format
+                // run into this one step.
+                let frun = true;
+                while frun {
+                    if i < fn_ {
+                        if __psa_datetime_is_ws(__psa_datetime_sbyte(fmt, i)) { i = i + 1; } else { frun = false; };
+                    } else { frun = false; };
+                }
+                if j >= dn { panic(77163); };
+                if !(__psa_datetime_is_ws(__psa_datetime_sbyte(data, j))) { panic(77163); };
+                let drun = true;
+                while drun {
+                    if j < dn {
+                        if __psa_datetime_is_ws(__psa_datetime_sbyte(data, j)) { j = j + 1; } else { drun = false; };
+                    } else { drun = false; };
+                }
+            } else {
+                if j >= dn { panic(77163); };
+                if __psa_datetime_sbyte(data, j) != fb { panic(77163); };
+                j = j + 1;
+                i = i + 1;
+            };
+        };
+    }
+    if j != dn { panic(77163); };
+    // Resolve the day-of-year form when no explicit
+    // month/day was parsed.
+    if julian >= 0 {
+        if have_md == false {
+            if julian < 1 { panic(77163); };
+            let diy: i64 = 365;
+            if __psa_datetime_is_leap(year) { diy = 366; };
+            if julian > diy { panic(77163); };
+            let ord = __psa_datetime_days_from_civil(year, 1, 1) + julian - 1;
+            let date = __psa_datetime_civil_from_days(ord);
+            let (cy, cm, cd) = __psa_datetime_date_fields(date);
+            year = cy; month = cm; day = cd;
+        };
+    };
+    // Resolve a 12-hour clock reading.
+    if hour12 >= 0 {
+        if hour12 < 1 { panic(77163); };
+        if hour12 > 12 { panic(77163); };
+        let base = hour12 % 12;
+        if ampm == 1 { base = base + 12; };
+        hour = base;
+    };
+    // Final validation is the constructor's own
+    // (field ranges, real calendar days).
+    return psa_datetime_datetime_new(__psa_box_int(year), __psa_box_int(month), __psa_box_int(day), __psa_box_int(hour), __psa_box_int(minute), __psa_box_int(second), __psa_box_int(usec));
+}

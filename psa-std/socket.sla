@@ -92,6 +92,17 @@ fn __psa_sock_lit_bport() -> PsaVal {
     s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 116u8);
     return s;
 }
+fn __psa_sock_lit_bpath() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8);
+    return s;
+}
+
+fn __psa_sock_lit_cpath() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8);
+    return s;
+}
 fn __psa_sock_lit_role() -> PsaVal {
     let s = __psa_str_new();
     s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 101u8);
@@ -137,12 +148,36 @@ fn __psa_sock_get_i(rec: PsaVal, key: PsaVal) -> i64 {
     return x.ipay;
 }
 
+// Mutable record fields (handle, role, timeout,
+// closed, bhost, bport, bpath, cpath) are kept as
+// history lists: created once by new_rec, advanced
+// by push, read at the tail. Assigning a fresh
+// value to an existing dict key corrupts the
+// stored value in the current runtime (vec_set_h
+// -- see COMPLETE-A-RESULT.md), so no record entry
+// is ever re-set.
+fn __psa_sock_h1v(v: PsaVal) -> PsaVal {
+    let l = __psa_list_new();
+    __psa_list_push(l, v);
+    return l;
+}
+
+fn __psa_sock_hgetv(rec: PsaVal, key: PsaVal) -> PsaVal {
+    let l = __psa_dict_get(rec, key);
+    return __psa_list_get(l, __psa_list_len(l) - 1);
+}
+
+fn __psa_sock_hsetv(rec: PsaVal, key: PsaVal, v: PsaVal) -> void {
+    let l = __psa_dict_get(rec, key);
+    __psa_list_push(l, v);
+}
+
 fn __psa_sock_handle(rec: PsaVal) -> u64 {
-    return __psa_sock_get_i(rec, __psa_sock_lit_handle()) as u64;
+    return __psa_sock_hgetv(rec, __psa_sock_lit_handle()).ipay as u64;
 }
 
 fn __psa_sock_is_closed(rec: PsaVal) -> bool {
-    return __psa_sock_get_i(rec, __psa_sock_lit_closed()) != 0;
+    return __psa_sock_hgetv(rec, __psa_sock_lit_closed()).ipay != 0;
 }
 
 fn __psa_sock_check_open(rec: PsaVal) -> void {
@@ -153,14 +188,14 @@ fn __psa_sock_check_open(rec: PsaVal) -> void {
 // non-negative float in seconds, 2 = zero (the
 // socket is non-blocking). out is seconds.
 fn __psa_sock_timeout_mode(rec: PsaVal) -> i64 {
-    let t = __psa_dict_get(rec, __psa_sock_lit_timeout());
+    let t = __psa_sock_hgetv(rec, __psa_sock_lit_timeout());
     if t.tag == 3 { return 0; };
     if t.fpay == 0.0 { return 2; };
     return 1;
 }
 
 fn __psa_sock_timeout_secs(rec: PsaVal) -> f64 {
-    let t = __psa_dict_get(rec, __psa_sock_lit_timeout());
+    let t = __psa_sock_hgetv(rec, __psa_sock_lit_timeout());
     if t.tag == 1 { return t.fpay; };
     if t.tag == 0 { return t.ipay as f64; };
     return 0.0;
@@ -204,14 +239,16 @@ fn __psa_sock_apply_timeout(rec: PsaVal, h: u64) -> void {
 fn __psa_sock_new_rec(family: i64, kind: i64) -> PsaVal {
     let rec = __psa_dict_new();
     __psa_dict_set(rec, __psa_sock_lit_psasock(), __psa_box_int(1));
-    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(0));
+    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_sock_h1v(__psa_box_int(0)));
     __psa_dict_set(rec, __psa_sock_lit_kind(), __psa_box_int(kind));
-    __psa_dict_set(rec, __psa_sock_lit_role(), __psa_box_int(0));
+    __psa_dict_set(rec, __psa_sock_lit_role(), __psa_sock_h1v(__psa_box_int(0)));
     __psa_dict_set(rec, __psa_sock_lit_family(), __psa_box_int(family));
-    __psa_dict_set(rec, __psa_sock_lit_timeout(), __psa_m_none());
-    __psa_dict_set(rec, __psa_sock_lit_closed(), __psa_box_int(0));
-    __psa_dict_set(rec, __psa_sock_lit_bhost(), __psa_sock_lit_any());
-    __psa_dict_set(rec, __psa_sock_lit_bport(), __psa_box_int(0));
+    __psa_dict_set(rec, __psa_sock_lit_timeout(), __psa_sock_h1v(__psa_m_none()));
+    __psa_dict_set(rec, __psa_sock_lit_closed(), __psa_sock_h1v(__psa_box_int(0)));
+    __psa_dict_set(rec, __psa_sock_lit_bhost(), __psa_sock_h1v(__psa_sock_lit_any()));
+    __psa_dict_set(rec, __psa_sock_lit_bport(), __psa_sock_h1v(__psa_box_int(0)));
+    __psa_dict_set(rec, __psa_sock_lit_bpath(), __psa_sock_h1v(__psa_m_none()));
+    __psa_dict_set(rec, __psa_sock_lit_cpath(), __psa_sock_h1v(__psa_m_none()));
     return rec;
 }
 
@@ -271,8 +308,8 @@ fn __psa_sock_addr_tuple(ah: u64) -> PsaVal {
 fn __psa_sock_ensure_udp(rec: PsaVal) -> u64 {
     let h = __psa_sock_handle(rec);
     if h != 0 { return h; };
-    let host = __psa_dict_get(rec, __psa_sock_lit_bhost());
-    let port = __psa_sock_get_i(rec, __psa_sock_lit_bport());
+    let host = __psa_sock_hgetv(rec, __psa_sock_lit_bhost());
+    let port = __psa_sock_hgetv(rec, __psa_sock_lit_bport()).ipay;
     let buf = [0u8; 256];
     let sni = __psa_str_bytes_len(host);
     if sni > 256 { panic(77180); };
@@ -287,7 +324,7 @@ fn __psa_sock_ensure_udp(rec: PsaVal) -> u64 {
     let st = sa_std_net_udp_bind(PTR_BYTE_ADD(&buf, 0), n, port as u32, &out[0]);
     if st != 0 { __psa_sock_raise(st); };
     let nh = out[0];
-    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(nh as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(nh as i64));
     __psa_sock_apply_timeout(rec, nh);
     return nh;
 }
@@ -334,6 +371,10 @@ fn psa_socket_af_inet6() -> PsaVal {
     return __psa_box_int(10);
 }
 
+fn psa_socket_af_unix() -> PsaVal {
+    return __psa_box_int(1);
+}
+
 fn psa_socket_sock_stream() -> PsaVal {
     return __psa_box_int(1);
 }
@@ -352,15 +393,22 @@ fn psa_socket_new_default() -> PsaVal {
     return __psa_sock_new_rec(2, 1);
 }
 
-// family: 2 (AF_INET) or 10 (AF_INET6); type: 1
-// (SOCK_STREAM) or 2 (SOCK_DGRAM). AF_INET6 sockets
-// run over the same base calls (the base resolves
-// and connects by family from the address itself).
+// family: 2 (AF_INET), 10 (AF_INET6) or 1
+// (AF_UNIX); type: 1 (SOCK_STREAM) or 2
+// (SOCK_DGRAM). AF_INET6 sockets run over the same
+// base calls (the base resolves and connects by
+// family from the address itself). AF_UNIX sockets
+// take a str path as their address (a leading NUL
+// byte makes it an abstract name, as in CPython)
+// and are carried by the sa_std unix externs --
+// GAP-net.md N-9.
 fn psa_socket_new(family: PsaVal, typ: PsaVal) -> PsaVal {
     if family.tag != 0 { panic(77180); };
     if typ.tag != 0 { panic(77180); };
     if family.ipay != 2 {
-        if family.ipay != 10 { panic(77180); };
+        if family.ipay != 10 {
+            if family.ipay != 1 { panic(77180); };
+        };
     };
     if typ.ipay != 1 {
         if typ.ipay != 2 { panic(77180); };
@@ -401,9 +449,364 @@ fn psa_socket_create_connection_addr_timeout(addr: PsaVal, timeout: PsaVal) -> P
         if st != 0 { __psa_sock_raise(st); };
     };
     let h = out[0];
-    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(h as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(h as i64));
     __psa_sock_apply_timeout(rec, h);
     return rec;
+}
+
+// ---- AF_UNIX (GAP-net.md N-9) ----
+// Unix addresses are str paths; a leading NUL byte
+// makes the name abstract (the base copies the
+// address bytes verbatim into the sockaddr, so the
+// CPython byte form passes straight through).
+// Stream and pair handles live in the base's
+// tcp_stream / tcp_listener registry space and
+// datagram handles in its udp space, so the stream
+// read / write / shutdown / close and the timeout
+// setters above apply unchanged; only the address-
+// carrying calls need unix forms. The record gains
+// "bpath" (the bound path, or None) and "cpath"
+// (the connected datagram peer path, or None).
+
+fn __psa_sock_unix_path(addr: PsaVal) -> PsaVal {
+    if addr.tag != 6 { panic(77180); };
+    if __psa_str_bytes_len(addr) > 256 { panic(77180); };
+    return addr;
+}
+
+// Converts a base unix address handle to the
+// CPython address form: "" for unnamed, the path
+// bytes for a pathname, NUL + name for abstract.
+// The caller frees the handle.
+fn __psa_sock_unix_addr_str(ah: u64) -> PsaVal {
+    let kind = sa_net_unix_addr_kind(ah);
+    if kind == 0 { return __psa_str_new(); };
+    let out = __psa_str_new();
+    if kind == 2 {
+        out = __psa_str_push(out, 0u8);
+        let p = sa_net_unix_addr_abstract_ptr(ah);
+        let n = sa_net_unix_addr_abstract_len(ah);
+        let i: u64 = 0;
+        while i < n {
+            out = __psa_str_push(out, PTR_BYTE_AT(p, i));
+            i = i + 1;
+        }
+        return out;
+    };
+    let p = sa_net_unix_addr_path_ptr(ah);
+    let n = sa_net_unix_addr_path_len(ah);
+    let i: u64 = 0;
+    while i < n {
+        out = __psa_str_push(out, PTR_BYTE_AT(p, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+// Materialises an unbound unix datagram handle on
+// first use (the unix analogue of ensure_udp).
+fn __psa_sock_ensure_unix_dgram(rec: PsaVal) -> u64 {
+    let h = __psa_sock_handle(rec);
+    if h != 0 { return h; };
+    let out = [0u64; 1];
+    let st = sa_std_net_unix_datagram_unbound(&out[0]);
+    if st != 0 { __psa_sock_raise(st); };
+    let nh = out[0];
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(nh as i64));
+    __psa_sock_apply_timeout(rec, nh);
+    return nh;
+}
+
+fn __psa_sock_unix_connect(rec: PsaVal, addr: PsaVal) -> PsaVal {
+    let path = __psa_sock_unix_path(addr);
+    let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
+    let buf = [0u8; 256];
+    let sni = __psa_str_bytes_len(path);
+    let si: i64 = 0;
+    while si < sni {
+        let __ix = si as u64;
+        buf[__ix] = __psa_bytes_get_h(path.ipay as ptr, si);
+        si = si + 1;
+    }
+    let n = sni as u64;
+    if kind == 2 {
+        let h = __psa_sock_ensure_unix_dgram(rec);
+        if __psa_sock_unix_is_abstract(path) {
+            let ah = __psa_sock_unix_mkaddr(path);
+            let st = sa_std_net_unix_datagram_connect_addr(h, ah);
+            if st != 0 { __psa_sock_raise(st); };
+        } else {
+            let st = sa_std_net_unix_datagram_connect(h, PTR_BYTE_ADD(&buf, 0), n);
+            if st != 0 { __psa_sock_raise(st); };
+        };
+        __psa_sock_hsetv(rec, __psa_sock_lit_cpath(), path);
+        return __psa_m_none();
+    };
+    if __psa_sock_handle(rec) != 0 { panic(77182); };
+    let mode = __psa_sock_timeout_mode(rec);
+    if mode == 2 { panic(77184); };
+    let out = [0u64; 1];
+    if __psa_sock_unix_is_abstract(path) {
+        let ah = __psa_sock_unix_mkaddr(path);
+        let st = sa_std_net_unix_connect_addr(ah, &out[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    } else {
+        let st = sa_std_net_unix_connect(PTR_BYTE_ADD(&buf, 0), n, &out[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    };
+    let h = out[0];
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(h as i64));
+    __psa_sock_apply_timeout(rec, h);
+    return __psa_m_none();
+}
+
+// Builds a base NetAddr handle for a unix path
+// value: the abstract form (leading NUL byte)
+// goes through from_abstract_name with the name
+// bytes after the NUL; anything else is a
+// pathname. The (ptr, len) base entry points
+// treat the path as a pathname C string, so an
+// abstract address would arrive as the empty
+// path -- the _addr entry points are used for
+// abstract addresses instead.
+fn __psa_sock_unix_is_abstract(path: PsaVal) -> bool {
+    if __psa_str_bytes_len(path) == 0 { return false; };
+    return __psa_bytes_get_h(path.ipay as ptr, 0) == 0;
+}
+
+fn __psa_sock_unix_mkaddr(path: PsaVal) -> u64 {
+    let buf = [0u8; 256];
+    let n = __psa_str_bytes_len(path);
+    if n > 256 { panic(77180); };
+    let si: i64 = 0;
+    while si < n {
+        let __ix = si as u64;
+        buf[__ix] = __psa_bytes_get_h(path.ipay as ptr, si);
+        si = si + 1;
+    }
+    let out = [0u64; 1];
+    if __psa_sock_unix_is_abstract(path) {
+        let st = sa_std_net_unix_addr_from_abstract_name(PTR_BYTE_ADD(&buf, 1), (n - 1) as u64, &out[0]);
+        if st != 0 { __psa_sock_raise(st); };
+        return out[0];
+    };
+    let st2 = sa_std_net_unix_addr_from_pathname(PTR_BYTE_ADD(&buf, 0), n as u64, &out[0]);
+    if st2 != 0 { __psa_sock_raise(st2); };
+    return out[0];
+}
+
+fn __psa_sock_unix_bind(rec: PsaVal, addr: PsaVal) -> PsaVal {
+    let path = __psa_sock_unix_path(addr);
+    __psa_sock_hsetv(rec, __psa_sock_lit_bpath(), path);
+    let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
+    if kind == 2 {
+        // Datagram sockets bind eagerly, like inet.
+        // (The base unlinks a stale pathname file
+        // before binding -- registered divergence:
+        // CPython would raise EADDRINUSE.)
+        if __psa_sock_handle(rec) != 0 { panic(77182); };
+        let buf = [0u8; 256];
+        let sni = __psa_str_bytes_len(path);
+        let si: i64 = 0;
+        while si < sni {
+            let __ix = si as u64;
+            buf[__ix] = __psa_bytes_get_h(path.ipay as ptr, si);
+            si = si + 1;
+        }
+        let out = [0u64; 1];
+        if __psa_sock_unix_is_abstract(path) {
+            let ah = __psa_sock_unix_mkaddr(path);
+            let st = sa_std_net_unix_datagram_bind_addr(ah, &out[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        } else {
+            let st = sa_std_net_unix_datagram_bind(PTR_BYTE_ADD(&buf, 0), sni as u64, &out[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        };
+        __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(out[0] as i64));
+        __psa_sock_apply_timeout(rec, out[0]);
+    };
+    return __psa_m_none();
+}
+
+fn __psa_sock_unix_listen(rec: PsaVal) -> PsaVal {
+    if __psa_sock_handle(rec) != 0 { panic(77182); };
+    let pathv = __psa_sock_hgetv(rec, __psa_sock_lit_bpath());
+    if pathv.tag != 6 { panic(77182); };
+    let buf = [0u8; 256];
+    let sni = __psa_str_bytes_len(pathv);
+    if sni > 256 { panic(77180); };
+    let si: i64 = 0;
+    while si < sni {
+        let __ix = si as u64;
+        buf[__ix] = __psa_bytes_get_h(pathv.ipay as ptr, si);
+        si = si + 1;
+    }
+    let out = [0u64; 1];
+    if __psa_sock_unix_is_abstract(pathv) {
+        let ah = __psa_sock_unix_mkaddr(pathv);
+        let st = sa_std_net_unix_listen_addr(ah, &out[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    } else {
+        let st = sa_std_net_unix_listen(PTR_BYTE_ADD(&buf, 0), sni as u64, &out[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    };
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(out[0] as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_role(), __psa_box_int(1));
+    return __psa_m_none();
+}
+
+// Returns a 2-tuple (connected socket record,
+// peer path str) -- the unix form of accept.
+fn __psa_sock_unix_accept(rec: PsaVal) -> PsaVal {
+    if __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay != 1 { panic(77182); };
+    let lh = __psa_sock_handle(rec);
+    let outs = [0u64; 1];
+    let outa = [0u64; 1];
+    let st = sa_std_net_unix_accept_addr(lh, &outs[0], &outa[0]);
+    if st != 0 { __psa_sock_raise(st); };
+    let conn = __psa_sock_new_rec(1, 1);
+    __psa_sock_hsetv(conn, __psa_sock_lit_handle(), __psa_box_int(outs[0] as i64));
+    __psa_sock_hsetv(conn, __psa_sock_lit_timeout(), __psa_sock_hgetv(rec, __psa_sock_lit_timeout()));
+    __psa_sock_hsetv(conn, __psa_sock_lit_bpath(), __psa_sock_hgetv(rec, __psa_sock_lit_bpath()));
+    __psa_sock_apply_timeout(conn, outs[0]);
+    let at = __psa_sock_unix_addr_str(outa[0]);
+    let fr = sa_net_unix_addr_free(outa[0]);
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, conn);
+    __psa_tuple_push(t, at);
+    return t;
+}
+
+// One unix datagram to an explicit path (sendto;
+// the connected send() form goes through the
+// base's plain udp send on the connected fd).
+fn __psa_sock_unix_send_to(h: u64, data: PsaVal, path: PsaVal) -> i64 {
+    let total = __psa_str_bytes_len(data);
+    if total > 4096 { panic(77180); };
+    let buf = [0u8; 4096];
+    let i: i64 = 0;
+    while i < total {
+        let __ix = i as u64;
+        buf[__ix] = __psa_bytes_get_h(data.ipay as ptr, i);
+        i = i + 1;
+    }
+    let pb = [0u8; 256];
+    let sni = __psa_str_bytes_len(path);
+    if sni > 256 { panic(77180); };
+    let si: i64 = 0;
+    while si < sni {
+        let __ix = si as u64;
+        pb[__ix] = __psa_bytes_get_h(path.ipay as ptr, si);
+        si = si + 1;
+    }
+    let outs = [0u64; 1];
+    if __psa_sock_unix_is_abstract(path) {
+        let ah = __psa_sock_unix_mkaddr(path);
+        let st = sa_std_net_unix_datagram_send_to_addr(h, PTR_BYTE_ADD(&buf, 0), total as u64, ah, &outs[0]);
+        if st != 0 { __psa_sock_raise(st); };
+        return outs[0] as i64;
+    };
+    let st = sa_std_net_unix_datagram_send_to(h, PTR_BYTE_ADD(&buf, 0), total as u64, PTR_BYTE_ADD(&pb, 0), sni as u64, &outs[0]);
+    if st != 0 { __psa_sock_raise(st); };
+    return outs[0] as i64;
+}
+
+// The unix form of recvfrom: (data, path str) for
+// both kinds -- a stream socket's peer address is
+// available from the base here, unlike inet.
+fn __psa_sock_unix_recvfrom(rec: PsaVal, bufsize: PsaVal) -> PsaVal {
+    if bufsize.tag != 0 { panic(77180); };
+    if bufsize.ipay < 0 { panic(77180); };
+    let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
+    if kind == 1 {
+        let peer = psa_socket_getpeername(rec);
+        if bufsize.ipay == 0 {
+            let t0 = __psa_tuple_new();
+            __psa_tuple_push(t0, __psa_str_new());
+            __psa_tuple_push(t0, peer);
+            return t0;
+        };
+        let data = psa_socket_recv(rec, bufsize);
+        let t = __psa_tuple_new();
+        __psa_tuple_push(t, data);
+        __psa_tuple_push(t, peer);
+        return t;
+    };
+    if bufsize.ipay == 0 {
+        let t = __psa_tuple_new();
+        __psa_tuple_push(t, __psa_str_new());
+        __psa_tuple_push(t, psa_socket_getpeername(rec));
+        return t;
+    };
+    let cap = bufsize.ipay;
+    if cap > 4096 { cap = 4096; };
+    let h = __psa_sock_ensure_unix_dgram(rec);
+    let buf = [0u8; 4096];
+    let outn = [0u64; 1];
+    let outa = [0u64; 1];
+    let st = sa_std_net_unix_datagram_recv_from(h, PTR_BYTE_ADD(&buf, 0), cap as u64, &outn[0], &outa[0]);
+    if st != 0 { __psa_sock_raise(st); };
+    let data = __psa_str_new();
+    let ri: u64 = 0;
+    while ri < outn[0] {
+        data = __psa_str_push(data, buf[ri]);
+        ri = ri + 1;
+    }
+    // A socketpair end's peer is unnamed in
+    // CPython (its recvfrom address is the
+    // unnamed sentinel); the base reports the
+    // kernel autobind abstract name for the
+    // pair's peer instead, so pair ends -- marked
+    // by an empty-string cpath at creation --
+    // normalise the address back to "".
+    let at = __psa_sock_unix_addr_str(outa[0]);
+    let cp = __psa_sock_hgetv(rec, __psa_sock_lit_cpath());
+    if cp.tag == 6 {
+        if __psa_str_bytes_len(cp) == 0 { at = __psa_str_new(); };
+    };
+    let fr = sa_net_unix_addr_free(outa[0]);
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, data);
+    __psa_tuple_push(t, at);
+    return t;
+}
+
+fn __psa_sock_unix_getsockname(rec: PsaVal) -> PsaVal {
+    let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
+    let role = __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay;
+    let h = __psa_sock_handle(rec);
+    if h == 0 {
+        if kind == 1 {
+            // Not listening yet: the pending bind
+            // path (or "" when unbound).
+            let bp = __psa_sock_hgetv(rec, __psa_sock_lit_bpath());
+            if bp.tag == 6 { return bp; };
+            return __psa_str_new();
+        };
+        let hh = __psa_sock_ensure_unix_dgram(rec);
+        let outa2 = [0u64; 1];
+        let st2 = sa_std_net_unix_datagram_local_addr(hh, &outa2[0]);
+        if st2 != 0 { __psa_sock_raise(st2); };
+        let t2 = __psa_sock_unix_addr_str(outa2[0]);
+        let fr2 = sa_net_unix_addr_free(outa2[0]);
+        return t2;
+    };
+    let outa = [0u64; 1];
+    if kind == 2 {
+        let st = sa_std_net_unix_datagram_local_addr(h, &outa[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    } else {
+        if role == 1 {
+            let st = sa_std_net_unix_listener_local_addr(h, &outa[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        } else {
+            let st = sa_std_net_unix_stream_local_addr(h, &outa[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        }
+    };
+    let t = __psa_sock_unix_addr_str(outa[0]);
+    let fr = sa_net_unix_addr_free(outa[0]);
+    return t;
 }
 
 // ---- stream client / server ----
@@ -411,6 +814,9 @@ fn psa_socket_create_connection_addr_timeout(addr: PsaVal, timeout: PsaVal) -> P
 fn psa_socket_connect(sock: PsaVal, addr: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_connect(rec, addr);
+    };
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
     let host = __psa_sock_addr_host(addr);
     let port = __psa_sock_addr_port(addr);
@@ -443,7 +849,7 @@ fn psa_socket_connect(sock: PsaVal, addr: PsaVal) -> PsaVal {
         if st != 0 { __psa_sock_raise(st); };
     };
     let h = out[0];
-    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(h as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(h as i64));
     __psa_sock_apply_timeout(rec, h);
     return __psa_m_none();
 }
@@ -451,10 +857,13 @@ fn psa_socket_connect(sock: PsaVal, addr: PsaVal) -> PsaVal {
 fn psa_socket_bind(sock: PsaVal, addr: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_bind(rec, addr);
+    };
     let host = __psa_sock_addr_host(addr);
     let port = __psa_sock_addr_port(addr);
-    __psa_dict_set(rec, __psa_sock_lit_bhost(), host);
-    __psa_dict_set(rec, __psa_sock_lit_bport(), __psa_box_int(port));
+    __psa_sock_hsetv(rec, __psa_sock_lit_bhost(), host);
+    __psa_sock_hsetv(rec, __psa_sock_lit_bport(), __psa_box_int(port));
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
     if kind == 2 {
         // Datagram sockets bind eagerly (the base
@@ -474,9 +883,12 @@ fn psa_socket_listen(sock: PsaVal, backlog: PsaVal) -> PsaVal {
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
     if kind != 1 { panic(77180); };
     if backlog.tag != 0 { panic(77180); };
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_listen(rec);
+    };
     if __psa_sock_handle(rec) != 0 { panic(77182); };
-    let host = __psa_dict_get(rec, __psa_sock_lit_bhost());
-    let port = __psa_sock_get_i(rec, __psa_sock_lit_bport());
+    let host = __psa_sock_hgetv(rec, __psa_sock_lit_bhost());
+    let port = __psa_sock_hgetv(rec, __psa_sock_lit_bport()).ipay;
     let buf = [0u8; 256];
     let sni = __psa_str_bytes_len(host);
     if sni > 256 { panic(77180); };
@@ -491,9 +903,9 @@ fn psa_socket_listen(sock: PsaVal, backlog: PsaVal) -> PsaVal {
     let outp = [0u64; 1];
     let st = sa_std_net_tcp_listen(PTR_BYTE_ADD(&buf, 0), n, port as u32, &out[0], &outp[0]);
     if st != 0 { __psa_sock_raise(st); };
-    __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(out[0] as i64));
-    __psa_dict_set(rec, __psa_sock_lit_role(), __psa_box_int(1));
-    __psa_dict_set(rec, __psa_sock_lit_bport(), __psa_box_int(outp[0] as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(out[0] as i64));
+    __psa_sock_hsetv(rec, __psa_sock_lit_role(), __psa_box_int(1));
+    __psa_sock_hsetv(rec, __psa_sock_lit_bport(), __psa_box_int(outp[0] as i64));
     return __psa_m_none();
 }
 
@@ -502,15 +914,18 @@ fn psa_socket_listen(sock: PsaVal, backlog: PsaVal) -> PsaVal {
 fn psa_socket_accept(sock: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
-    if __psa_sock_get_i(rec, __psa_sock_lit_role()) != 1 { panic(77182); };
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_accept(rec);
+    };
+    if __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay != 1 { panic(77182); };
     let lh = __psa_sock_handle(rec);
     let outs = [0u64; 1];
     let outa = [0u64; 1];
     let st = sa_std_net_tcp_accept_addr(lh, &outs[0], &outa[0]);
     if st != 0 { __psa_sock_raise(st); };
     let conn = __psa_sock_new_rec(__psa_sock_get_i(rec, __psa_sock_lit_family()), 1);
-    __psa_dict_set(conn, __psa_sock_lit_handle(), __psa_box_int(outs[0] as i64));
-    __psa_dict_set(conn, __psa_sock_lit_timeout(), __psa_dict_get(rec, __psa_sock_lit_timeout()));
+    __psa_sock_hsetv(conn, __psa_sock_lit_handle(), __psa_box_int(outs[0] as i64));
+    __psa_sock_hsetv(conn, __psa_sock_lit_timeout(), __psa_sock_hgetv(rec, __psa_sock_lit_timeout()));
     __psa_sock_apply_timeout(conn, outs[0]);
     let at = __psa_sock_addr_tuple(outa[0]);
     let fr = sa_net_addr_free(outa[0]);
@@ -528,6 +943,22 @@ fn psa_socket_send(sock: PsaVal, data: PsaVal) -> PsaVal {
     if data.tag != 6 { panic(77180); };
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
     if kind == 2 {
+        if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+            // Connected unix datagram: the fd was
+            // connected by unix_datagram_connect (or
+            // is a pair end), and the base's plain
+            // udp send is a bare send() on the fd --
+            // unix datagram handles live in the same
+            // udp registry space, so it carries the
+            // connected send exactly. cpath is the
+            // connectedness marker (the peer path,
+            // or "" for a pair's unnamed peer).
+            let cp = __psa_sock_hgetv(rec, __psa_sock_lit_cpath());
+            if cp.tag != 6 { panic(77182); };
+            let h = __psa_sock_ensure_unix_dgram(rec);
+            let sent = __psa_sock_send_udp(h, data);
+            return __psa_box_int(sent);
+        };
         let h = __psa_sock_ensure_udp(rec);
         let sent = __psa_sock_send_udp(h, data);
         return __psa_box_int(sent);
@@ -573,6 +1004,12 @@ fn psa_socket_sendto(sock: PsaVal, data: PsaVal, addr: PsaVal) -> PsaVal {
         let r = psa_socket_send(rec, data);
         return r;
     };
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        let path = __psa_sock_unix_path(addr);
+        let h = __psa_sock_ensure_unix_dgram(rec);
+        let sent = __psa_sock_unix_send_to(h, data, path);
+        return __psa_box_int(sent);
+    };
     let host = __psa_sock_addr_host(addr);
     let port = __psa_sock_addr_port(addr);
     let total = __psa_str_bytes_len(data);
@@ -613,9 +1050,19 @@ fn psa_socket_recv(sock: PsaVal, bufsize: PsaVal) -> PsaVal {
     let buf = [0u8; 4096];
     let outn = [0u64; 1];
     if kind == 2 {
-        let h = __psa_sock_ensure_udp(rec);
-        let st = sa_std_net_udp_recv(h, PTR_BYTE_ADD(&buf, 0), cap as u64, &outn[0]);
-        if st != 0 { __psa_sock_raise(st); };
+        if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+            // No plain recv for unix datagrams in
+            // the base; recv_from and drop the peer.
+            let h = __psa_sock_ensure_unix_dgram(rec);
+            let outa = [0u64; 1];
+            let st = sa_std_net_unix_datagram_recv_from(h, PTR_BYTE_ADD(&buf, 0), cap as u64, &outn[0], &outa[0]);
+            if st != 0 { __psa_sock_raise(st); };
+            let fr = sa_net_unix_addr_free(outa[0]);
+        } else {
+            let h = __psa_sock_ensure_udp(rec);
+            let st = sa_std_net_udp_recv(h, PTR_BYTE_ADD(&buf, 0), cap as u64, &outn[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        }
     } else {
         let h = __psa_sock_handle(rec);
         if h == 0 { panic(77182); };
@@ -638,6 +1085,9 @@ fn psa_socket_recv(sock: PsaVal, bufsize: PsaVal) -> PsaVal {
 fn psa_socket_recvfrom(sock: PsaVal, bufsize: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_recvfrom(rec, bufsize);
+    };
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
     if kind != 2 { panic(77185); };
     if bufsize.tag != 0 { panic(77180); };
@@ -675,11 +1125,11 @@ fn psa_socket_recvfrom(sock: PsaVal, bufsize: PsaVal) -> PsaVal {
 fn psa_socket_close(sock: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     if __psa_sock_is_closed(rec) { return __psa_m_none(); };
-    __psa_dict_set(rec, __psa_sock_lit_closed(), __psa_box_int(1));
+    __psa_sock_hsetv(rec, __psa_sock_lit_closed(), __psa_box_int(1));
     let h = __psa_sock_handle(rec);
     if h != 0 {
         let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
-        let role = __psa_sock_get_i(rec, __psa_sock_lit_role());
+        let role = __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay;
         if kind == 2 {
             let _ = sa_net_udp_close(h);
         };
@@ -690,7 +1140,7 @@ fn psa_socket_close(sock: PsaVal) -> PsaVal {
                 let _ = sa_net_tcp_stream_close(h);
             }
         };
-        __psa_dict_set(rec, __psa_sock_lit_handle(), __psa_box_int(0));
+        __psa_sock_hsetv(rec, __psa_sock_lit_handle(), __psa_box_int(0));
     };
     return __psa_m_none();
 }
@@ -714,15 +1164,15 @@ fn psa_socket_shutdown(sock: PsaVal, how: PsaVal) -> PsaVal {
 fn psa_socket_settimeout(sock: PsaVal, val: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     if val.tag == 3 {
-        __psa_dict_set(rec, __psa_sock_lit_timeout(), __psa_m_none());
+        __psa_sock_hsetv(rec, __psa_sock_lit_timeout(), __psa_m_none());
     } else {
         if val.tag == 0 {
             if val.ipay < 0 { panic(77180); };
-            __psa_dict_set(rec, __psa_sock_lit_timeout(), __psa_box_float(val.ipay as f64));
+            __psa_sock_hsetv(rec, __psa_sock_lit_timeout(), __psa_box_float(val.ipay as f64));
         } else {
             if val.tag != 1 { panic(77180); };
             if val.fpay < 0.0 { panic(77180); };
-            __psa_dict_set(rec, __psa_sock_lit_timeout(), val);
+            __psa_sock_hsetv(rec, __psa_sock_lit_timeout(), val);
         }
     };
     let h = __psa_sock_handle(rec);
@@ -732,7 +1182,7 @@ fn psa_socket_settimeout(sock: PsaVal, val: PsaVal) -> PsaVal {
 
 fn psa_socket_gettimeout(sock: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
-    return __psa_dict_get(rec, __psa_sock_lit_timeout());
+    return __psa_sock_hgetv(rec, __psa_sock_lit_timeout());
 }
 
 fn psa_socket_setblocking(sock: PsaVal, flag: PsaVal) -> PsaVal {
@@ -748,9 +1198,23 @@ fn psa_socket_getpeername(sock: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
-    let role = __psa_sock_get_i(rec, __psa_sock_lit_role());
+    let role = __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay;
     let h = __psa_sock_handle(rec);
     if h == 0 { panic(77182); };
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        let outu = [0u64; 1];
+        if kind == 2 {
+            let st = sa_std_net_unix_datagram_peer_addr(h, &outu[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        } else {
+            if role == 1 { panic(77182); };
+            let st = sa_std_net_unix_stream_peer_addr(h, &outu[0]);
+            if st != 0 { __psa_sock_raise(st); };
+        };
+        let tu = __psa_sock_unix_addr_str(outu[0]);
+        let fru = sa_net_unix_addr_free(outu[0]);
+        return tu;
+    };
     let outa = [0u64; 1];
     if kind == 2 {
         let st = sa_std_net_udp_peer_addr(h, &outa[0]);
@@ -768,16 +1232,19 @@ fn psa_socket_getpeername(sock: PsaVal) -> PsaVal {
 fn psa_socket_getsockname(sock: PsaVal) -> PsaVal {
     let rec = __psa_sock_rec(sock);
     __psa_sock_check_open(rec);
+    if __psa_sock_get_i(rec, __psa_sock_lit_family()) == 1 {
+        return __psa_sock_unix_getsockname(rec);
+    };
     let kind = __psa_sock_get_i(rec, __psa_sock_lit_kind());
-    let role = __psa_sock_get_i(rec, __psa_sock_lit_role());
+    let role = __psa_sock_hgetv(rec, __psa_sock_lit_role()).ipay;
     let h = __psa_sock_handle(rec);
     if h == 0 {
         // Not materialised: the pending bind is the
         // only honest answer a stream record has.
         if kind == 1 {
             let t = __psa_tuple_new();
-            __psa_tuple_push(t, __psa_dict_get(rec, __psa_sock_lit_bhost()));
-            __psa_tuple_push(t, __psa_box_int(__psa_sock_get_i(rec, __psa_sock_lit_bport())));
+            __psa_tuple_push(t, __psa_sock_hgetv(rec, __psa_sock_lit_bhost()));
+            __psa_tuple_push(t, __psa_box_int(__psa_sock_hgetv(rec, __psa_sock_lit_bport()).ipay));
             return t;
         };
         let hh = __psa_sock_ensure_udp(rec);
@@ -1045,8 +1512,51 @@ fn psa_socket_recv_into(sock: PsaVal, buf: PsaVal) -> PsaVal {
     panic(77185);
 }
 
+// socketpair (GAP-net.md N-6 exception): the base
+// has real unix pair constructors, so the CPython
+// default (AF_UNIX, SOCK_STREAM) and the datagram
+// form are carried exactly. Non-unix families stay
+// refused (77185): the base has no inet pair.
 fn psa_socket_socketpair() -> PsaVal {
-    panic(77185);
+    return psa_socket_socketpair_type(__psa_box_int(1), __psa_box_int(1));
+}
+
+fn psa_socket_socketpair_family(family: PsaVal) -> PsaVal {
+    return psa_socket_socketpair_type(family, __psa_box_int(1));
+}
+
+fn psa_socket_socketpair_type(family: PsaVal, typ: PsaVal) -> PsaVal {
+    if family.tag != 0 { panic(77180); };
+    if typ.tag != 0 { panic(77180); };
+    if family.ipay != 1 { panic(77185); };
+    if typ.ipay != 1 {
+        if typ.ipay != 2 { panic(77180); };
+    };
+    let outl = [0u64; 1];
+    let outr = [0u64; 1];
+    if typ.ipay == 1 {
+        let st = sa_std_net_unix_pair(&outl[0], &outr[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    } else {
+        let st = sa_std_net_unix_datagram_pair(&outl[0], &outr[0]);
+        if st != 0 { __psa_sock_raise(st); };
+    };
+    let a = __psa_sock_new_rec(1, typ.ipay);
+    __psa_sock_hsetv(a, __psa_sock_lit_handle(), __psa_box_int(outl[0] as i64));
+    let b = __psa_sock_new_rec(1, typ.ipay);
+    __psa_sock_hsetv(b, __psa_sock_lit_handle(), __psa_box_int(outr[0] as i64));
+    if typ.ipay == 2 {
+        // Datagram pair ends are connected to each
+        // other at the OS level with unnamed peers;
+        // mark both records connected (cpath = "")
+        // so send() takes the connected-fd path.
+        __psa_sock_hsetv(a, __psa_sock_lit_cpath(), __psa_str_new());
+        __psa_sock_hsetv(b, __psa_sock_lit_cpath(), __psa_str_new());
+    };
+    let t = __psa_tuple_new();
+    __psa_tuple_push(t, a);
+    __psa_tuple_push(t, b);
+    return t;
 }
 
 fn psa_socket_fromfd(fd: PsaVal) -> PsaVal {

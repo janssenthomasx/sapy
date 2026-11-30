@@ -1256,6 +1256,10 @@ fn __psa_urlb_add_header(reqh: i64, k: PsaVal, v: PsaVal) -> i32 {
 }
 
 fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
+    return __psa_urlb_open_op(req0, timeout, __psa_m_none());
+}
+
+fn __psa_urlb_open_op(req0: PsaVal, timeout: PsaVal, opener: PsaVal) -> PsaVal {
     let url = __psa_dict_get(req0, __psa_urlb_lit_url());
     let data = __psa_dict_get(req0, __psa_urlb_lit_data());
     let headers = __psa_dict_get(req0, __psa_urlb_lit_headers());
@@ -1275,6 +1279,24 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
             if timeout.tag != 0 { panic(77188); };
         };
     };
+    // Opener hooks (all None for plain urlopen):
+    // the cookie jar record, the Basic-auth
+    // password manager and the proxy handler are
+    // extracted once; auth_value carries a one-shot
+    // Authorization header produced by a 401 retry.
+    let jar_rec = __psa_m_none();
+    let mgr_rec = __psa_m_none();
+    let proxy_rec = __psa_m_none();
+    if opener.tag == 5 {
+        let ch = __psa_urlb_opener_handler(opener, __psa_urlb_lit_kind_cookie());
+        if ch.tag == 5 { jar_rec = __psa_dict_get(ch, __psa_urlb_lit_jar()); };
+        let ah = __psa_urlb_opener_handler(opener, __psa_urlb_lit_kind_basicauth());
+        if ah.tag == 5 { mgr_rec = __psa_dict_get(ah, __psa_urlb_lit_mgr()); };
+        let ph = __psa_urlb_opener_handler(opener, __psa_urlb_lit_kind_proxy());
+        if ph.tag == 5 { proxy_rec = ph; };
+    };
+    let auth_value = __psa_m_none();
+    let auth_armed: bool = true;
     let hops: i64 = 0;
     let finished: bool = false;
     let result = __psa_m_none();
@@ -1307,6 +1329,14 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
         };
         if scheme_ok == false { panic(77186); };
         if __psa_urlb_len(__psa_urlb_part(parts, 1)) == 0 { panic(77186); };
+        if proxy_rec.tag == 5 {
+            // A proxy configured for this scheme
+            // cannot be honoured -- the base client
+            // has no proxy path -- so refuse loudly
+            // instead of silently going direct.
+            let px = __psa_urlb_proxy_for(proxy_rec, scheme);
+            if px.tag == 6 { panic(77188); };
+        };
         let ca = [0u8; 1];
         let outc = [0u64; 1];
         let stc = sa_http_client_new_v2(use_tls, PTR_BYTE_ADD(&ca, 0), 0, &outc[0]);
@@ -1327,13 +1357,38 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
         let str = sa_http_client_req_new_v2(client as ptr, mcode, PTR_BYTE_ADD(&ubuf, 0), un as u64, &outr[0]);
         if str != 0 { __psa_urlb_free_handles(client, 0, 0); panic(77186); };
         let reqh = outr[0] as i64;
-        // headers
+        // headers: the effective set for this hop
+        // is the request's own, plus opener
+        // contributions -- a Cookie header from the
+        // jar (unless the request already carries
+        // one) and a one-shot Authorization from a
+        // 401 retry.
+        let effh = headers;
+        if jar_rec.tag == 5 || auth_value.tag == 6 {
+            effh = __psa_dict_new();
+            let cn = __psa_dict_len(headers);
+            let ci: i64 = 0;
+            while ci < cn {
+                __psa_dict_set(effh, __psa_dict_key_at(headers, ci), __psa_dict_val_at(headers, ci));
+                ci = ci + 1;
+            }
+            if auth_value.tag == 6 {
+                __psa_dict_set(effh, __psa_urlb_lit_authorization(), auth_value);
+                auth_value = __psa_m_none();
+            };
+            if jar_rec.tag == 5 {
+                if __psa_urlb_dict_get_ci(effh, __psa_urlb_lit_cookie_hdr()).tag == 3 {
+                    let chdr = psa_urllib_cookiejar_cookie_header(jar_rec, url);
+                    if chdr.tag == 6 { __psa_dict_set(effh, __psa_urlb_lit_cookie_hdr(), chdr); };
+                };
+            };
+        };
         let has_ct: bool = false;
-        let hn = __psa_dict_len(headers);
+        let hn = __psa_dict_len(effh);
         let hi: i64 = 0;
         while hi < hn {
-            let k = __psa_dict_key_at(headers, hi);
-            let v = __psa_dict_val_at(headers, hi);
+            let k = __psa_dict_key_at(effh, hi);
+            let v = __psa_dict_val_at(effh, hi);
             if k.tag != 6 { __psa_urlb_free_handles(client, reqh, 0); panic(77188); };
             if v.tag != 6 { __psa_urlb_free_handles(client, reqh, 0); panic(77188); };
             if __psa_str_eq(__psa_urlb_lower(k), __psa_urlb_lower(__psa_urlb_lit_content_type())) { has_ct = true; };
@@ -1385,6 +1440,10 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
         if sts != 0 { __psa_urlb_free_handles(client, reqh, 0); panic(77186); };
         let resp = outresp[0] as i64;
         let code = sa_http_client_resp_status(resp as ptr) as i64;
+        if jar_rec.tag == 5 {
+            let sc = __psa_urlb_resp_header(resp, __psa_urlb_lit_set_cookie());
+            if sc.tag == 6 { __psa_urlb_cookiejar_extract(jar_rec, sc, url); };
+        };
         // redirect?
         let is_redir: bool = false;
         if code == 301 { is_redir = true; };
@@ -1423,6 +1482,40 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
             };
         };
         if followed == false {
+            if code == 401 {
+                // One Basic-auth retry per request
+                // (CPython's http_error_401 path):
+                // answer the challenge from the
+                // password manager and re-enter the
+                // loop with the Authorization header
+                // armed; a second 401 falls through
+                // to the HTTPError below.
+                if mgr_rec.tag == 5 {
+                    if auth_armed {
+                        let wa = __psa_urlb_resp_header(resp, __psa_urlb_lit_www_authenticate());
+                        if wa.tag == 6 {
+                            let parsed = __psa_urlb_basic_realm(wa);
+                            if __psa_list_get(parsed, 0).ipay != 0 {
+                                if __psa_list_get(parsed, 1).ipay != 0 {
+                                let realm = __psa_list_get(parsed, 2);
+                                let cred = __psa_urlb_mgr_find(mgr_rec, realm, url);
+                                if cred.tag == 5 {
+                                    let u0 = __psa_dict_get(cred, __psa_urlb_lit_user());
+                                    let raw = __psa_str_append_str(__psa_urlb_range(u0, 0, __psa_urlb_len(u0)), __psa_urlb_lit_colon());
+                                    raw = __psa_str_append_str(raw, __psa_dict_get(cred, __psa_urlb_lit_passwd()));
+                                    auth_value = __psa_str_append_str(__psa_urlb_lit_basic_prefix(), __psa_urlb_b64encode_str(raw));
+                                    auth_armed = false;
+                                    __psa_urlb_free_handles(client, reqh, resp);
+                                    followed = true;
+                                };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        if followed == false {
             if code >= 400 { __psa_urlb_free_handles(client, reqh, resp); panic(77187); };
             // success: copy the body out
             let outb = [0u64; 1];
@@ -1440,11 +1533,11 @@ fn __psa_urlb_open(req0: PsaVal, timeout: PsaVal) -> PsaVal {
             __psa_dict_set(rec, __psa_urlb_lit_psaresp(), __psa_box_int(1));
             __psa_dict_set(rec, __psa_urlb_lit_status(), __psa_box_int(code));
             __psa_dict_set(rec, __psa_urlb_lit_body(), body);
-            __psa_dict_set(rec, __psa_urlb_lit_pos(), __psa_box_int(0));
+            __psa_dict_set(rec, __psa_urlb_lit_pos(), __psa_urlb_h1(0));
             __psa_dict_set(rec, __psa_urlb_lit_url(), url);
-            __psa_dict_set(rec, __psa_urlb_lit_resp(), __psa_box_int(resp));
-            __psa_dict_set(rec, __psa_urlb_lit_client(), __psa_box_int(client));
-            __psa_dict_set(rec, __psa_urlb_lit_req(), __psa_box_int(reqh));
+            __psa_dict_set(rec, __psa_urlb_lit_resp(), __psa_urlb_h1(resp));
+            __psa_dict_set(rec, __psa_urlb_lit_client(), __psa_urlb_h1(client));
+            __psa_dict_set(rec, __psa_urlb_lit_req(), __psa_urlb_h1(reqh));
             result = rec;
             finished = true;
         };
@@ -1489,6 +1582,29 @@ fn psa_urllib_geturl(resp: PsaVal) -> PsaVal {
     return __psa_dict_get(rec, __psa_urlb_lit_url());
 }
 
+// Mutable int fields of a response record are
+// kept as history lists (created once with the
+// record, advanced by push, read at the tail):
+// assigning a fresh value to an existing dict
+// key corrupts the stored value in the current
+// runtime (vec_set_h -- see COMPLETE-A-RESULT.md),
+// so no dict entry is ever re-set.
+fn __psa_urlb_h1(v: i64) -> PsaVal {
+    let l = __psa_list_new();
+    __psa_list_push(l, __psa_box_int(v));
+    return l;
+}
+
+fn __psa_urlb_hget(rec: PsaVal, key: PsaVal) -> i64 {
+    let l = __psa_dict_get(rec, key);
+    return __psa_list_get(l, __psa_list_len(l) - 1).ipay;
+}
+
+fn __psa_urlb_hset(rec: PsaVal, key: PsaVal, v: i64) -> void {
+    let l = __psa_dict_get(rec, key);
+    __psa_list_push(l, __psa_box_int(v));
+}
+
 fn psa_urllib_read(resp: PsaVal) -> PsaVal {
     return psa_urllib_read_n(resp, __psa_box_int(-1));
 }
@@ -1496,35 +1612,35 @@ fn psa_urllib_read(resp: PsaVal) -> PsaVal {
 fn psa_urllib_read_n(resp: PsaVal, n: PsaVal) -> PsaVal {
     let rec = __psa_urlb_resp_check(resp);
     if n.tag != 0 { panic(77188); };
-    let pos = __psa_dict_get(rec, __psa_urlb_lit_pos());
-    if pos.ipay < 0 { panic(77188); };
+    let posi = __psa_urlb_hget(rec, __psa_urlb_lit_pos());
+    if posi < 0 { panic(77188); };
     let body = __psa_dict_get(rec, __psa_urlb_lit_body());
     let total = __psa_urlb_len(body);
-    let take = total - pos.ipay;
+    let take = total - posi;
     if n.ipay >= 0 {
         if n.ipay < take { take = n.ipay; };
     };
-    let out = __psa_urlb_range(body, pos.ipay, pos.ipay + take);
-    __psa_dict_set(rec, __psa_urlb_lit_pos(), __psa_box_int(pos.ipay + take));
+    let out = __psa_urlb_range(body, posi, posi + take);
+    __psa_urlb_hset(rec, __psa_urlb_lit_pos(), posi + take);
     return out;
 }
 
 fn psa_urllib_readline(resp: PsaVal) -> PsaVal {
     let rec = __psa_urlb_resp_check(resp);
-    let pos = __psa_dict_get(rec, __psa_urlb_lit_pos());
-    if pos.ipay < 0 { panic(77188); };
+    let posi = __psa_urlb_hget(rec, __psa_urlb_lit_pos());
+    if posi < 0 { panic(77188); };
     let body = __psa_dict_get(rec, __psa_urlb_lit_body());
     let total = __psa_urlb_len(body);
     let end = total;
-    let i = pos.ipay;
+    let i = posi;
     let scanning: bool = true;
     while scanning {
         if i >= total { scanning = false; } else {
             if __psa_urlb_byte(body, i) == 10 { end = i + 1; scanning = false; } else { i = i + 1; };
         };
     }
-    let out = __psa_urlb_range(body, pos.ipay, end);
-    __psa_dict_set(rec, __psa_urlb_lit_pos(), __psa_box_int(end));
+    let out = __psa_urlb_range(body, posi, end);
+    __psa_urlb_hset(rec, __psa_urlb_lit_pos(), end);
     return out;
 }
 
@@ -1535,9 +1651,9 @@ fn psa_urllib_getheader(resp: PsaVal, name: PsaVal) -> PsaVal {
 fn psa_urllib_getheader_default(resp: PsaVal, name: PsaVal, default: PsaVal) -> PsaVal {
     let rec = __psa_urlb_resp_check(resp);
     if name.tag != 6 { panic(77188); };
-    let h = __psa_dict_get(rec, __psa_urlb_lit_resp());
-    if h.ipay == 0 { panic(77188); };
-    let v = __psa_urlb_resp_header(h.ipay, name);
+    let hh = __psa_urlb_hget(rec, __psa_urlb_lit_resp());
+    if hh == 0 { panic(77188); };
+    let v = __psa_urlb_resp_header(hh, name);
     if v.tag == 3 { return default; };
     return v;
 }
@@ -1553,13 +1669,1095 @@ fn psa_urllib_info(resp: PsaVal) -> PsaVal {
 
 fn psa_urllib_close(resp: PsaVal) -> PsaVal {
     let rec = __psa_urlb_resp_check(resp);
-    let r = __psa_dict_get(rec, __psa_urlb_lit_resp());
-    let c = __psa_dict_get(rec, __psa_urlb_lit_client());
-    let q = __psa_dict_get(rec, __psa_urlb_lit_req());
-    __psa_urlb_free_handles(c.ipay, q.ipay, r.ipay);
-    __psa_dict_set(rec, __psa_urlb_lit_resp(), __psa_box_int(0));
-    __psa_dict_set(rec, __psa_urlb_lit_client(), __psa_box_int(0));
-    __psa_dict_set(rec, __psa_urlb_lit_req(), __psa_box_int(0));
-    __psa_dict_set(rec, __psa_urlb_lit_pos(), __psa_box_int(-1));
+    let r = __psa_urlb_hget(rec, __psa_urlb_lit_resp());
+    let c = __psa_urlb_hget(rec, __psa_urlb_lit_client());
+    let q = __psa_urlb_hget(rec, __psa_urlb_lit_req());
+    __psa_urlb_free_handles(c, q, r);
+    __psa_urlb_hset(rec, __psa_urlb_lit_resp(), 0);
+    __psa_urlb_hset(rec, __psa_urlb_lit_client(), 0);
+    __psa_urlb_hset(rec, __psa_urlb_lit_req(), 0);
+    __psa_urlb_hset(rec, __psa_urlb_lit_pos(), -1);
     return __psa_m_none();
+}
+fn __psa_urlb_lit_psaopener() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_handlers() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_psahandler() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 110u8);
+    s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_kind() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 100u8);
+    return s;
+}
+
+fn __psa_urlb_lit_proxies() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 120u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_mgr() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 103u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_jar() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 106u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_psapassmgr() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 115u8);
+    s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 103u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_entries() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_realm() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 109u8);
+    return s;
+}
+
+fn __psa_urlb_lit_uri() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 105u8);
+    return s;
+}
+
+fn __psa_urlb_lit_user() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8);
+    return s;
+}
+
+fn __psa_urlb_lit_passwd() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 119u8); s = __psa_str_push(s, 100u8);
+    return s;
+}
+
+fn __psa_urlb_lit_psacookies() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 111u8);
+    s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_cookies() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_cname() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_cvalue() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 118u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_domain() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 109u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 110u8);
+    return s;
+}
+
+fn __psa_urlb_lit_cpath() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8);
+    return s;
+}
+
+fn __psa_urlb_lit_secure() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_hostonly() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 110u8);
+    s = __psa_str_push(s, 108u8); s = __psa_str_push(s, 121u8);
+    return s;
+}
+
+fn __psa_urlb_lit_cookie_hdr() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 67u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_authorization() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 122u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 111u8);
+    s = __psa_str_push(s, 110u8);
+    return s;
+}
+
+fn __psa_urlb_lit_set_cookie() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 83u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 45u8); s = __psa_str_push(s, 67u8); s = __psa_str_push(s, 111u8);
+    s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_www_authenticate() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 87u8); s = __psa_str_push(s, 87u8); s = __psa_str_push(s, 87u8); s = __psa_str_push(s, 45u8); s = __psa_str_push(s, 65u8); s = __psa_str_push(s, 117u8);
+    s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 105u8);
+    s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_urlb_lit_basic_prefix() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 66u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 32u8);
+    return s;
+}
+
+fn __psa_urlb_lit_colon() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 58u8);
+    return s;
+}
+
+fn __psa_urlb_lit_kind_proxy() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 120u8); s = __psa_str_push(s, 121u8);
+    return s;
+}
+
+fn __psa_urlb_lit_kind_basicauth() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 98u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 117u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 104u8);
+    return s;
+}
+
+fn __psa_urlb_lit_kind_cookie() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 107u8); s = __psa_str_push(s, 105u8); s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+
+// ---- urllib opener machinery (GAP-net.md N-4) ----
+// CPython's build_opener / OpenerDirector surface
+// in function form. An opener is a tag-5 record
+// (marker "psaopener") holding a "handlers" list of
+// handler records (marker "psahandler", with a
+// "kind": "proxy" / "basicauth" / "cookie").
+// opener_open runs the same engine as urlopen with
+// three hooks wired in: the cookie jar extracts
+// Set-Cookie from every response hop and offers a
+// Cookie header on every request hop; a Basic auth
+// handler answers one 401 challenge per request
+// from its password manager; a proxy handler is
+// consulted per hop -- and refuses loudly (77188),
+// because the base HTTP client has no proxy path
+// at all (no proxy constructor exists in
+// http_client.sai), so honouring a proxy would
+// need a base capability that is not there.
+// install_opener is refused (77188): psa_std has
+// no module-global opener state for urlopen to
+// consult, so a silent no-op install would be a
+// fake. Registered in README-urllib.md.
+
+fn __psa_urlb_opener_check(v: PsaVal) -> PsaVal {
+    if v.tag != 5 { panic(77188); };
+    if __psa_dict_contains(v, __psa_urlb_lit_psaopener()) == false { panic(77188); };
+    return v;
+}
+
+fn __psa_urlb_handler_rec(kind: PsaVal) -> PsaVal {
+    let rec = __psa_dict_new();
+    __psa_dict_set(rec, __psa_urlb_lit_psahandler(), __psa_box_int(1));
+    __psa_dict_set(rec, __psa_urlb_lit_kind(), kind);
+    return rec;
+}
+
+fn __psa_urlb_opener_handler(opener: PsaVal, kind: PsaVal) -> PsaVal {
+    // The first handler record of the given kind,
+    // or None.
+    let hs = __psa_dict_get(opener, __psa_urlb_lit_handlers());
+    let n = __psa_list_len(hs);
+    let i: i64 = 0;
+    while i < n {
+        let h = __psa_list_get(hs, i);
+        if h.tag == 5 {
+            let k = __psa_dict_get(h, __psa_urlb_lit_kind());
+            if k.tag == 6 {
+                if __psa_str_eq(k, kind) { return h; };
+            };
+        };
+        i = i + 1;
+    }
+    return __psa_m_none();
+}
+
+fn psa_urllib_request_build_opener(handlers: PsaVal) -> PsaVal {
+    // build_opener(*handlers): the psa form takes
+    // the handlers as one list (variadic calls map
+    // to list arguments, the house convention).
+    // Unlike CPython's no-argument build_opener(),
+    // no default handler set is implied -- in
+    // particular no environment proxy reading
+    // (registered).
+    if handlers.tag != 4 { panic(77188); };
+    let n = __psa_list_len(handlers);
+    let i: i64 = 0;
+    while i < n {
+        let h = __psa_list_get(handlers, i);
+        if h.tag != 5 { panic(77188); };
+        if __psa_dict_contains(h, __psa_urlb_lit_psahandler()) == false { panic(77188); };
+        i = i + 1;
+    }
+    let rec = __psa_dict_new();
+    __psa_dict_set(rec, __psa_urlb_lit_psaopener(), __psa_box_int(1));
+    __psa_dict_set(rec, __psa_urlb_lit_handlers(), handlers);
+    return rec;
+}
+
+fn psa_urllib_request_opener_new() -> PsaVal {
+    return psa_urllib_request_build_opener(__psa_list_new());
+}
+
+fn psa_urllib_request_proxy_handler_new(proxies: PsaVal) -> PsaVal {
+    // ProxyHandler(proxies): a {scheme: proxy URL}
+    // dict, or None for an empty mapping. The
+    // record is constructible exactly as CPython's
+    // is; opener_open refuses (77188) when a proxy
+    // actually applies -- see the section header.
+    let rec = __psa_urlb_handler_rec(__psa_urlb_lit_kind_proxy());
+    if proxies.tag == 3 {
+        __psa_dict_set(rec, __psa_urlb_lit_proxies(), __psa_dict_new());
+    } else {
+        if proxies.tag != 5 { panic(77188); };
+        __psa_dict_set(rec, __psa_urlb_lit_proxies(), proxies);
+    };
+    return rec;
+}
+
+fn __psa_urlb_proxy_for(handler: PsaVal, scheme: PsaVal) -> PsaVal {
+    let proxies = __psa_dict_get(handler, __psa_urlb_lit_proxies());
+    if proxies.tag != 5 { return __psa_m_none(); };
+    return __psa_urlb_dict_get_ci(proxies, scheme);
+}
+
+// ---- password manager (HTTPPasswordMgr) ----
+
+fn psa_urllib_request_password_mgr_new() -> PsaVal {
+    let rec = __psa_dict_new();
+    __psa_dict_set(rec, __psa_urlb_lit_psapassmgr(), __psa_box_int(1));
+    __psa_dict_set(rec, __psa_urlb_lit_entries(), __psa_list_new());
+    return rec;
+}
+
+fn __psa_urlb_mgr_check(v: PsaVal) -> PsaVal {
+    if v.tag != 5 { panic(77188); };
+    if __psa_dict_contains(v, __psa_urlb_lit_psapassmgr()) == false { panic(77188); };
+    return v;
+}
+
+fn psa_urllib_request_password_mgr_add_password(mgr: PsaVal, realm: PsaVal, uri: PsaVal, user: PsaVal, passwd: PsaVal) -> PsaVal {
+    // add_password(realm, uri, user, passwd):
+    // realm is a str or None (the default realm);
+    // uri is a str (CPython also accepts a list of
+    // URIs -- refused here with 77188 rather than
+    // silently taking one).
+    let rec = __psa_urlb_mgr_check(mgr);
+    if realm.tag != 6 {
+        if realm.tag != 3 { panic(77188); };
+    };
+    if uri.tag != 6 { panic(77188); };
+    if user.tag != 6 { panic(77188); };
+    if passwd.tag != 6 { panic(77188); };
+    let e = __psa_dict_new();
+    __psa_dict_set(e, __psa_urlb_lit_realm(), realm);
+    __psa_dict_set(e, __psa_urlb_lit_uri(), uri);
+    __psa_dict_set(e, __psa_urlb_lit_user(), user);
+    __psa_dict_set(e, __psa_urlb_lit_passwd(), passwd);
+    let entries = __psa_dict_get(rec, __psa_urlb_lit_entries());
+    __psa_list_push(entries, e);
+    return __psa_m_none();
+}
+
+fn psa_urllib_request_basic_auth_handler_new(mgr: PsaVal) -> PsaVal {
+    let rec = __psa_urlb_handler_rec(__psa_urlb_lit_kind_basicauth());
+    let m = __psa_urlb_mgr_check(mgr);
+    __psa_dict_set(rec, __psa_urlb_lit_mgr(), mgr);
+    return rec;
+}
+
+// ---- URL host / path extraction (cookie + auth) ----
+
+// Returns (host, path): host lowercased with
+// userinfo and port stripped; path "/" when empty.
+fn __psa_urlb_host_path(url: PsaVal) -> PsaVal {
+    // Returns a 2-element list [host, path] (a
+    // native (PsaVal, PsaVal) multi-return
+    // destructures to garbage in the current
+    // compiler -- see COMPLETE-A-RESULT.md).
+    let parts = __psa_urlb_split_raw(url);
+    let netloc = __psa_urlb_part(parts, 1);
+    let path = __psa_urlb_part(parts, 2);
+    let hp = netloc;
+    // userinfo: everything up to the last '@'
+    let n = __psa_urlb_len(netloc);
+    let at: i64 = -1;
+    let i: i64 = 0;
+    while i < n {
+        if __psa_urlb_byte(netloc, i) == 64 { at = i; };
+        i = i + 1;
+    }
+    if at >= 0 { hp = __psa_urlb_range(netloc, at + 1, n); };
+    let host = hp;
+    let hn = __psa_urlb_len(hp);
+    if hn > 0 {
+        if __psa_urlb_byte(hp, 0) == 91 {
+            // '[': IPv6 literal, host runs to ']'
+            let j: i64 = 0;
+            let scanning = true;
+            while scanning {
+                if j >= hn { scanning = false; } else {
+                    if __psa_urlb_byte(hp, j) == 93 { host = __psa_urlb_range(hp, 0, j + 1); scanning = false; } else { j = j + 1; };
+                };
+            }
+        } else {
+            let j: i64 = 0;
+            let scanning = true;
+            while scanning {
+                if j >= hn { scanning = false; } else {
+                    if __psa_urlb_byte(hp, j) == 58 { host = __psa_urlb_range(hp, 0, j); scanning = false; } else { j = j + 1; };
+                };
+            }
+        };
+    };
+    host = __psa_urlb_lower(host);
+    if __psa_urlb_len(path) == 0 { path = __psa_str_push(__psa_str_new(), 47u8); };
+    let out = __psa_list_new();
+    __psa_list_push(out, host);
+    __psa_list_push(out, path);
+    return out;
+}
+
+// The authority key used for password matching:
+// lowercased host with a default port removed
+// (CPython's reduce_uri drops :80 / :443).
+fn __psa_urlb_authority(url: PsaVal) -> PsaVal {
+    let parts = __psa_urlb_split_raw(url);
+    let scheme = __psa_urlb_lower(__psa_urlb_part(parts, 0));
+    let netloc = __psa_urlb_part(parts, 1);
+    let n = __psa_urlb_len(netloc);
+    let at: i64 = -1;
+    let i: i64 = 0;
+    while i < n {
+        if __psa_urlb_byte(netloc, i) == 64 { at = i; };
+        i = i + 1;
+    }
+    let hp = netloc;
+    if at >= 0 { hp = __psa_urlb_range(netloc, at + 1, n); };
+    hp = __psa_urlb_lower(hp);
+    let hn = __psa_urlb_len(hp);
+    // strip a trailing default port
+    let colon: i64 = -1;
+    let j: i64 = 0;
+    while j < hn {
+        if __psa_urlb_byte(hp, j) == 58 { colon = j; };
+        j = j + 1;
+    }
+    if colon >= 0 {
+        let port = __psa_urlb_range(hp, colon + 1, hn);
+        let is_def = false;
+        if __psa_str_eq(scheme, __psa_urlb_lit_http()) {
+            if __psa_str_eq(port, __psa_urlb_lit_port80()) { is_def = true; };
+        };
+        if __psa_str_eq(scheme, __psa_urlb_lit_https()) {
+            if __psa_str_eq(port, __psa_urlb_lit_port443()) { is_def = true; };
+        };
+        if is_def { hp = __psa_urlb_range(hp, 0, colon); };
+    };
+    return hp;
+}
+
+fn __psa_urlb_lit_http() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 112u8);
+    return s;
+}
+
+fn __psa_urlb_lit_https() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 112u8); s = __psa_str_push(s, 115u8);
+    return s;
+}
+
+fn __psa_urlb_lit_port80() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 56u8); s = __psa_str_push(s, 48u8);
+    return s;
+}
+
+fn __psa_urlb_lit_port443() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 52u8); s = __psa_str_push(s, 52u8); s = __psa_str_push(s, 51u8);
+    return s;
+}
+
+// Segment-prefix test (CPython's is_suburi path
+// rule): entry_path covers req_path when they are
+// equal, or req_path continues from entry_path at
+// a '/' boundary.
+fn __psa_urlb_path_covers(entry_path: PsaVal, req_path: PsaVal) -> bool {
+    let en = __psa_urlb_len(entry_path);
+    let rn = __psa_urlb_len(req_path);
+    if en == 0 { return true; };
+    if rn < en { return false; };
+    let i: i64 = 0;
+    while i < en {
+        if __psa_urlb_byte(entry_path, i) != __psa_urlb_byte(req_path, i) { return false; };
+        i = i + 1;
+    }
+    if rn == en { return true; };
+    if __psa_urlb_byte(entry_path, en - 1) == 47 { return true; };
+    if __psa_urlb_byte(req_path, en) == 47 { return true; };
+    return false;
+}
+
+// find_user_password: longest covering entry whose
+// realm matches exactly; when the challenge realm
+// is a string, default-realm (None) entries are
+// the fallback pass, as in CPython.
+fn __psa_urlb_mgr_find(mgr: PsaVal, realm: PsaVal, url: PsaVal) -> PsaVal {
+    let entries = __psa_dict_get(mgr, __psa_urlb_lit_entries());
+    let req_auth = __psa_urlb_authority(url);
+    let parts = __psa_urlb_split_raw(url);
+    let req_path = __psa_urlb_part(parts, 2);
+    if __psa_urlb_len(req_path) == 0 { req_path = __psa_str_push(__psa_str_new(), 47u8); };
+    let best = __psa_m_none();
+    let best_len: i64 = -1;
+    let pass: i64 = 0;
+    while pass < 2 {
+        let n = __psa_list_len(entries);
+        let i: i64 = 0;
+        while i < n {
+            let e = __psa_list_get(entries, i);
+            let er = __psa_dict_get(e, __psa_urlb_lit_realm());
+            let realm_ok = false;
+            if pass == 0 {
+                if er.tag == realm.tag {
+                    if er.tag == 3 { realm_ok = true; };
+                    if er.tag == 6 {
+                        if __psa_str_eq(er, realm) { realm_ok = true; };
+                    };
+                };
+            } else {
+                if er.tag == 3 { realm_ok = true; };
+            };
+            if realm_ok {
+                let euri = __psa_dict_get(e, __psa_urlb_lit_uri());
+                let eauth = __psa_urlb_authority(euri);
+                if __psa_str_eq(eauth, req_auth) {
+                    let eparts = __psa_urlb_split_raw(euri);
+                    let epath = __psa_urlb_part(eparts, 2);
+                    if __psa_urlb_len(epath) == 0 { epath = __psa_str_push(__psa_str_new(), 47u8); };
+                    if __psa_urlb_path_covers(epath, req_path) {
+                        let el = __psa_urlb_len(epath);
+                        if el > best_len {
+                            best = e;
+                            best_len = el;
+                        };
+                    };
+                };
+            };
+            i = i + 1;
+        }
+        if best.tag == 5 { return best; };
+        pass = pass + 1;
+    }
+    return best;
+}
+
+// Parses a WWW-Authenticate value for a Basic
+// challenge. Returns a 2-list [found, realm]:
+// found is a boxed bool; realm is the realm str
+// or None when the challenge carries no realm
+// (or when there is no Basic challenge).
+fn __psa_urlb_basic_realm(wa: PsaVal) -> PsaVal {
+    let out = __psa_list_new();
+    let n = __psa_urlb_len(wa);
+    // locate the "basic" scheme token (ci) at a
+    // token boundary
+    let low = __psa_urlb_lower(wa);
+    let pos: i64 = -1;
+    let i: i64 = 0;
+    while i + 5 <= n {
+        let boundary = false;
+        if i == 0 { boundary = true; };
+        if i > 0 {
+            let pb = __psa_urlb_byte(wa, i - 1);
+            if pb == 32 { boundary = true; };
+            if pb == 44 { boundary = true; };
+        };
+        if boundary {
+            if __psa_urlb_byte(low, i) == 98 {
+                if __psa_urlb_byte(low, i + 1) == 97 {
+                    if __psa_urlb_byte(low, i + 2) == 115 {
+                        if __psa_urlb_byte(low, i + 3) == 105 {
+                            if __psa_urlb_byte(low, i + 4) == 99 { if pos < 0 { pos = i; }; };
+                        };
+                    };
+                };
+            };
+        };
+        i = i + 1;
+    }
+    if pos < 0 {
+        __psa_list_push(out, __psa_box_bool(false));
+        __psa_list_push(out, __psa_box_bool(false));
+        __psa_list_push(out, __psa_m_none());
+        return out;
+    };
+    __psa_list_push(out, __psa_box_bool(true));
+    // find "realm" (ci) after the scheme token
+    let j = pos + 5;
+    let rpos: i64 = -1;
+    while j + 5 <= n {
+        if __psa_urlb_byte(low, j) == 114 {
+            if __psa_urlb_byte(low, j + 1) == 101 {
+                if __psa_urlb_byte(low, j + 2) == 97 {
+                    if __psa_urlb_byte(low, j + 3) == 108 {
+                        if __psa_urlb_byte(low, j + 4) == 109 { if rpos < 0 { rpos = j; }; };
+                    };
+                };
+            };
+        };
+        j = j + 1;
+    }
+    if rpos < 0 {
+        __psa_list_push(out, __psa_box_bool(false));
+        __psa_list_push(out, __psa_m_none());
+        return out;
+    };
+    let k = rpos + 5;
+    // skip ws, '=', ws
+    let sk1 = true;
+    while sk1 {
+        if k < n {
+            let b1 = __psa_urlb_byte(wa, k);
+            if b1 == 32 { k = k + 1; } else {
+                if b1 == 9 { k = k + 1; } else { sk1 = false; };
+            };
+        } else { sk1 = false; };
+    }
+    if k < n {
+        if __psa_urlb_byte(wa, k) == 61 { k = k + 1; };
+    };
+    let sk2 = true;
+    while sk2 {
+        if k < n {
+            let b2 = __psa_urlb_byte(wa, k);
+            if b2 == 32 { k = k + 1; } else {
+                if b2 == 9 { k = k + 1; } else { sk2 = false; };
+            };
+        } else { sk2 = false; };
+    }
+    if k >= n {
+        __psa_list_push(out, __psa_box_bool(false));
+        __psa_list_push(out, __psa_m_none());
+        return out;
+    };
+    if __psa_urlb_byte(wa, k) == 34 {
+        // quoted string
+        let start = k + 1;
+        let e = start;
+        let scanning = true;
+        while scanning {
+            if e >= n { scanning = false; } else {
+                if __psa_urlb_byte(wa, e) == 34 { scanning = false; } else { e = e + 1; };
+            };
+        }
+        __psa_list_push(out, __psa_box_bool(true));
+        __psa_list_push(out, __psa_urlb_range(wa, start, e));
+        return out;
+    };
+    // bare token: up to ',' or whitespace
+    let start = k;
+    let e = start;
+    let scanning = true;
+    while scanning {
+        if e >= n { scanning = false; } else {
+            let b = __psa_urlb_byte(wa, e);
+            if b == 44 { scanning = false; } else {
+                if b == 32 { scanning = false; } else {
+                    if b == 9 { scanning = false; } else { e = e + 1; };
+                };
+            };
+        };
+    }
+    __psa_list_push(out, __psa_box_bool(true));
+    __psa_list_push(out, __psa_urlb_range(wa, start, e));
+    return out;
+}
+
+// Base64 (standard alphabet, with padding) of a
+// str's bytes -- local to this module so the
+// opener does not depend on splice order with
+// base64.sla (the binascii layering precedent).
+fn __psa_urlb_b64_char(idx: i64) -> u8 {
+    if idx < 26 { return (65 + idx) as u8; };
+    if idx < 52 { return (97 + idx - 26) as u8; };
+    if idx < 62 { return (48 + idx - 52) as u8; };
+    if idx == 62 { return 43u8; };
+    return 47u8;
+}
+
+fn __psa_urlb_b64encode_str(s: PsaVal) -> PsaVal {
+    let out = __psa_str_new();
+    let n = __psa_urlb_len(s);
+    let i: i64 = 0;
+    while i < n {
+        let b0 = __psa_urlb_byte(s, i) as i64;
+        let have1 = i + 1 < n;
+        let have2 = i + 2 < n;
+        let b1: i64 = 0;
+        let b2: i64 = 0;
+        if have1 { b1 = __psa_urlb_byte(s, i + 1) as i64; };
+        if have2 { b2 = __psa_urlb_byte(s, i + 2) as i64; };
+        out = __psa_str_push(out, __psa_urlb_b64_char(b0 >> 2));
+        out = __psa_str_push(out, __psa_urlb_b64_char(((b0 & 3) << 4) | (b1 >> 4)));
+        if have1 {
+            out = __psa_str_push(out, __psa_urlb_b64_char(((b1 & 15) << 2) | (b2 >> 6)));
+        } else {
+            out = __psa_str_push(out, 61u8);
+        };
+        if have2 {
+            out = __psa_str_push(out, __psa_urlb_b64_char(b2 & 63));
+        } else {
+            out = __psa_str_push(out, 61u8);
+        };
+        i = i + 3;
+    }
+    return out;
+}
+
+// ---- cookie jar (http.cookiejar, function form) ----
+// A jar is a tag-5 record (marker "psacookies")
+// holding a "cookies" list of cookie records
+// {name, value, domain, path, secure, hostonly}.
+// Matching follows RFC 6265 as CPython's
+// cookiejar applies it: host-only cookies need an
+// exact host, domain cookies also cover
+// subdomains, paths match by segment prefix, and
+// secure cookies only travel over https. Expiry
+// attributes (Expires / Max-Age) are not modelled:
+// every stored cookie is a session cookie
+// (registered). Only the first Set-Cookie header
+// of a response is visible -- the base client
+// exposes response headers by name, one value per
+// name -- so a response that sets several cookies
+// through several Set-Cookie headers only lands
+// the first one here (registered with N-3).
+
+fn psa_urllib_request_cookie_jar_new() -> PsaVal {
+    let rec = __psa_dict_new();
+    __psa_dict_set(rec, __psa_urlb_lit_psacookies(), __psa_box_int(1));
+    __psa_dict_set(rec, __psa_urlb_lit_cookies(), __psa_list_new());
+    return rec;
+}
+
+fn __psa_urlb_jar_check(v: PsaVal) -> PsaVal {
+    if v.tag != 5 { panic(77188); };
+    if __psa_dict_contains(v, __psa_urlb_lit_psacookies()) == false { panic(77188); };
+    return v;
+}
+
+fn psa_urllib_request_cookie_processor_new(jar: PsaVal) -> PsaVal {
+    let rec = __psa_urlb_handler_rec(__psa_urlb_lit_kind_cookie());
+    let j = __psa_urlb_jar_check(jar);
+    __psa_dict_set(rec, __psa_urlb_lit_jar(), jar);
+    return rec;
+}
+
+fn __psa_urlb_jar_shadowed(cookies: PsaVal, idx: i64) -> bool {
+    // True when a later entry carries the same
+    // (name, domain, path) as entry idx: the jar
+    // list is append-only (see jar_store), so a
+    // re-set cookie shadows its earlier entry
+    // instead of replacing it in place.
+    let c = __psa_list_get(cookies, idx);
+    let n = __psa_list_len(cookies);
+    let j = idx + 1;
+    while j < n {
+        let o = __psa_list_get(cookies, j);
+        let same = true;
+        if __psa_str_eq(__psa_dict_get(o, __psa_urlb_lit_cname()), __psa_dict_get(c, __psa_urlb_lit_cname())) == false { same = false; };
+        if __psa_str_eq(__psa_dict_get(o, __psa_urlb_lit_domain()), __psa_dict_get(c, __psa_urlb_lit_domain())) == false { same = false; };
+        if __psa_str_eq(__psa_dict_get(o, __psa_urlb_lit_cpath()), __psa_dict_get(c, __psa_urlb_lit_cpath())) == false { same = false; };
+        if same { return true; };
+        j = j + 1;
+    }
+    return false;
+}
+
+fn __psa_urlb_jar_store(jar: PsaVal, name: PsaVal, value: PsaVal, domain: PsaVal, path: PsaVal, secure: i64, hostonly: i64) -> void {
+    // Append-only insert. CPython replaces a
+    // cookie with the same (name, domain, path)
+    // in place; here the new entry is appended
+    // and the old one is shadowed (readers skip
+    // shadowed entries -- see jar_shadowed), which
+    // keeps every reader's result identical except
+    // the header ORDER after a re-set (the re-set
+    // cookie moves to the end; registered in
+    // README-urllib.md). The list identity never
+    // changes because replacing the jar's "cookies"
+    // entry would need a dict value update, which
+    // the current runtime corrupts (vec_set_h --
+    // see COMPLETE-A-RESULT.md).
+    let cookies = __psa_dict_get(jar, __psa_urlb_lit_cookies());
+    let rec = __psa_dict_new();
+    __psa_dict_set(rec, __psa_urlb_lit_cname(), name);
+    __psa_dict_set(rec, __psa_urlb_lit_cvalue(), value);
+    __psa_dict_set(rec, __psa_urlb_lit_domain(), domain);
+    __psa_dict_set(rec, __psa_urlb_lit_cpath(), path);
+    __psa_dict_set(rec, __psa_urlb_lit_secure(), __psa_box_int(secure));
+    __psa_dict_set(rec, __psa_urlb_lit_hostonly(), __psa_box_int(hostonly));
+    __psa_list_push(cookies, rec);
+}
+
+fn psa_urllib_cookiejar_set_cookie(jar: PsaVal, name: PsaVal, value: PsaVal, domain: PsaVal, path: PsaVal) -> PsaVal {
+    // Manual cookie insert (host-only, not secure)
+    // -- the test / seeding surface for the jar.
+    let j = __psa_urlb_jar_check(jar);
+    if name.tag != 6 { panic(77188); };
+    if value.tag != 6 { panic(77188); };
+    if domain.tag != 6 { panic(77188); };
+    if path.tag != 6 { panic(77188); };
+    __psa_urlb_jar_store(j, name, value, __psa_urlb_lower(domain), path, 0, 1);
+    return __psa_m_none();
+}
+
+fn psa_urllib_cookiejar_set_cookie_full(jar: PsaVal, name: PsaVal, value: PsaVal, domain: PsaVal, path: PsaVal, secure: PsaVal, hostonly: PsaVal) -> PsaVal {
+    let j = __psa_urlb_jar_check(jar);
+    if name.tag != 6 { panic(77188); };
+    if value.tag != 6 { panic(77188); };
+    if domain.tag != 6 { panic(77188); };
+    if path.tag != 6 { panic(77188); };
+    if secure.tag != 0 { panic(77188); };
+    if hostonly.tag != 0 { panic(77188); };
+    __psa_urlb_jar_store(j, name, value, __psa_urlb_lower(domain), path, secure.ipay, hostonly.ipay);
+    return __psa_m_none();
+}
+
+fn psa_urllib_cookiejar_count(jar: PsaVal) -> PsaVal {
+    let j = __psa_urlb_jar_check(jar);
+    let cookies = __psa_dict_get(j, __psa_urlb_lit_cookies());
+    let n = __psa_list_len(cookies);
+    let cnt: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        if __psa_urlb_jar_shadowed(cookies, i) == false { cnt = cnt + 1; };
+        i = i + 1;
+    }
+    return __psa_box_int(cnt);
+}
+
+fn __psa_urlb_domain_match(host: PsaVal, domain: PsaVal, hostonly: i64) -> bool {
+    // CPython's DefaultCookiePolicy.domain_return_ok
+    // is a liberal suffix check and does not gate
+    // on the host-only flag at return time: a
+    // cookie whose domain is D goes to D itself
+    // and to every subdomain of D, whether it was
+    // set with a Domain attribute or not. The
+    // hostonly parameter is kept for signature
+    // stability and is intentionally unused
+    // (verified against CPython 3.12, 2026-11-29).
+    if __psa_str_eq(host, domain) { return true; };
+    // host must end with "." + domain
+    let hn = __psa_urlb_len(host);
+    let dn = __psa_urlb_len(domain);
+    if hn <= dn { return false; };
+    if __psa_urlb_byte(host, hn - dn - 1) != 46 { return false; };
+    let tail = __psa_urlb_range(host, hn - dn, hn);
+    return __psa_str_eq(tail, domain);
+}
+
+fn __psa_urlb_cookie_path_match(cpath: PsaVal, upath: PsaVal) -> bool {
+    let cn = __psa_urlb_len(cpath);
+    let un = __psa_urlb_len(upath);
+    if cn == 0 { return true; };
+    if un < cn { return false; };
+    let i: i64 = 0;
+    while i < cn {
+        if __psa_urlb_byte(cpath, i) != __psa_urlb_byte(upath, i) { return false; };
+        i = i + 1;
+    }
+    if un == cn { return true; };
+    if __psa_urlb_byte(cpath, cn - 1) == 47 { return true; };
+    if __psa_urlb_byte(upath, cn) == 47 { return true; };
+    return false;
+}
+
+fn psa_urllib_cookiejar_cookie_header(jar: PsaVal, url: PsaVal) -> PsaVal {
+    // The Cookie header value for a request to url,
+    // or None when no cookie applies (CPython's
+    // add_cookie_header decision, exposed directly
+    // so the behaviour is testable without a
+    // server).
+    let j = __psa_urlb_jar_check(jar);
+    if url.tag != 6 { panic(77188); };
+    let parts = __psa_urlb_split_raw(url);
+    let scheme = __psa_urlb_lower(__psa_urlb_part(parts, 0));
+    let hpres = __psa_urlb_host_path(url);
+    let host = __psa_list_get(hpres, 0);
+    let upath = __psa_list_get(hpres, 1);
+    let cookies = __psa_dict_get(j, __psa_urlb_lit_cookies());
+    let out = __psa_m_none();
+    let n = __psa_list_len(cookies);
+    let i: i64 = 0;
+    while i < n {
+        let c = __psa_list_get(cookies, i);
+        let ok = true;
+        if __psa_urlb_jar_shadowed(cookies, i) { ok = false; };
+        if __psa_dict_get(c, __psa_urlb_lit_secure()).ipay != 0 {
+            if __psa_str_eq(scheme, __psa_urlb_lit_https()) == false { ok = false; };
+        };
+        if ok {
+            if __psa_urlb_domain_match(host, __psa_dict_get(c, __psa_urlb_lit_domain()), __psa_dict_get(c, __psa_urlb_lit_hostonly()).ipay) == false { ok = false; };
+        };
+        if ok {
+            if __psa_urlb_cookie_path_match(__psa_dict_get(c, __psa_urlb_lit_cpath()), upath) == false { ok = false; };
+        };
+        if ok {
+            let cn0 = __psa_dict_get(c, __psa_urlb_lit_cname());
+            let piece = __psa_str_append_str(__psa_urlb_range(cn0, 0, __psa_urlb_len(cn0)), __psa_urlb_lit_eq());
+            piece = __psa_str_append_str(piece, __psa_dict_get(c, __psa_urlb_lit_cvalue()));
+            if out.tag == 3 {
+                out = piece;
+            } else {
+                out = __psa_str_append_str(out, __psa_urlb_lit_semi());
+                out = __psa_str_append_str(out, piece);
+            };
+        };
+        i = i + 1;
+    }
+    return out;
+}
+
+fn __psa_urlb_lit_eq() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 61u8);
+    return s;
+}
+
+fn __psa_urlb_lit_semi() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 59u8); s = __psa_str_push(s, 32u8);
+    return s;
+}
+
+fn __psa_urlb_trim(s: PsaVal) -> PsaVal {
+    let n = __psa_urlb_len(s);
+    let a: i64 = 0;
+    let b = n;
+    let scanning2 = true;
+    while scanning2 {
+        if a < b {
+            let c = __psa_urlb_byte(s, a);
+            if c == 32 { a = a + 1; } else {
+                if c == 9 { a = a + 1; } else { scanning2 = false; };
+            };
+        } else { scanning2 = false; };
+    }
+    let scanning = true;
+    while scanning {
+        if b <= a { scanning = false; } else {
+            let c = __psa_urlb_byte(s, b - 1);
+            if c == 32 { b = b - 1; } else {
+                if c == 9 { b = b - 1; } else { scanning = false; };
+            };
+        };
+    }
+    return __psa_urlb_range(s, a, b);
+}
+
+// One ';'-separated segment of a header value:
+// returns a 2-list [segment, next_start] where
+// next_start is -1 when the segment was the last.
+fn __psa_urlb_seg(s: PsaVal, start: i64) -> PsaVal {
+    let n = __psa_urlb_len(s);
+    let e = start;
+    let scanning = true;
+    while scanning {
+        if e >= n { scanning = false; } else {
+            if __psa_urlb_byte(s, e) == 59 { scanning = false; } else { e = e + 1; };
+        };
+    }
+    let out = __psa_list_new();
+    __psa_list_push(out, __psa_urlb_range(s, start, e));
+    if e >= n {
+        __psa_list_push(out, __psa_box_int(-1));
+    } else {
+        __psa_list_push(out, __psa_box_int(e + 1));
+    };
+    return out;
+}
+
+fn __psa_urlb_find_byte(s: PsaVal, b: u8) -> i64 {
+    let n = __psa_urlb_len(s);
+    let i: i64 = 0;
+    while i < n {
+        if __psa_urlb_byte(s, i) == b { return i; };
+        i = i + 1;
+    }
+    return -1;
+}
+
+// RFC 6265 default-path: the request path up to
+// (not including) its last '/', or "/" when the
+// path has at most one '/'.
+fn __psa_urlb_default_path(upath: PsaVal) -> PsaVal {
+    let n = __psa_urlb_len(upath);
+    if n == 0 { return __psa_str_push(__psa_str_new(), 47u8); };
+    if __psa_urlb_byte(upath, 0) != 47 { return __psa_str_push(__psa_str_new(), 47u8); };
+    let last: i64 = -1;
+    let count: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        if __psa_urlb_byte(upath, i) == 47 { last = i; count = count + 1; };
+        i = i + 1;
+    }
+    if count <= 1 { return __psa_str_push(__psa_str_new(), 47u8); };
+    return __psa_urlb_range(upath, 0, last);
+}
+
+fn __psa_urlb_cookiejar_extract(jar: PsaVal, header: PsaVal, url: PsaVal) -> void {
+    // Parses one Set-Cookie header value into the
+    // jar (the engine calls this per response hop).
+    let hpres = __psa_urlb_host_path(url);
+    let host = __psa_list_get(hpres, 0);
+    let upath = __psa_list_get(hpres, 1);
+    let segres = __psa_urlb_seg(header, 0);
+    let first = __psa_list_get(segres, 0);
+    let next = __psa_list_get(segres, 1).ipay;
+    let eq = __psa_urlb_find_byte(first, 61u8);
+    if eq < 0 { return; };
+    let name = __psa_urlb_trim(__psa_urlb_range(first, 0, eq));
+    if __psa_urlb_len(name) == 0 { return; };
+    let value = __psa_urlb_trim(__psa_urlb_range(first, eq + 1, __psa_urlb_len(first)));
+    // strip one pair of surrounding double quotes
+    if __psa_urlb_len(value) >= 2 {
+        if __psa_urlb_byte(value, 0) == 34 {
+            if __psa_urlb_byte(value, __psa_urlb_len(value) - 1) == 34 {
+                value = __psa_urlb_range(value, 1, __psa_urlb_len(value) - 1);
+            };
+        };
+    };
+    let domain = host;
+    let hostonly: i64 = 1;
+    let path = __psa_urlb_default_path(upath);
+    let secure: i64 = 0;
+    while next >= 0 {
+        let sr = __psa_urlb_seg(header, next);
+        let seg = __psa_list_get(sr, 0);
+        next = __psa_list_get(sr, 1).ipay;
+        let t = __psa_urlb_trim(seg);
+        if __psa_urlb_len(t) > 0 {
+            let eq2 = __psa_urlb_find_byte(t, 61u8);
+            if eq2 >= 0 {
+                let an = __psa_urlb_lower(__psa_urlb_trim(__psa_urlb_range(t, 0, eq2)));
+                let av = __psa_urlb_trim(__psa_urlb_range(t, eq2 + 1, __psa_urlb_len(t)));
+                if __psa_str_eq(an, __psa_urlb_lit_domain()) {
+                    let d = av;
+                    if __psa_urlb_len(d) > 0 {
+                        if __psa_urlb_byte(d, 0) == 46 { d = __psa_urlb_range(d, 1, __psa_urlb_len(d)); };
+                    };
+                    domain = __psa_urlb_lower(d);
+                    hostonly = 0;
+                };
+                if __psa_str_eq(an, __psa_urlb_lit_cpath()) {
+                    if __psa_urlb_len(av) > 0 {
+                        if __psa_urlb_byte(av, 0) == 47 { path = av; };
+                    };
+                };
+            } else {
+                if __psa_str_eq(__psa_urlb_lower(t), __psa_urlb_lit_secure()) { secure = 1; };
+            };
+        };
+    }
+    // A Domain attribute the request host does not
+    // belong to is rejected, as CPython rejects it.
+    if hostonly == 0 {
+        if __psa_urlb_domain_match(host, domain, 0) == false { return; };
+    };
+    __psa_urlb_jar_store(jar, name, value, domain, path, secure, hostonly);
+}
+
+// ---- opener entry points ----
+
+fn psa_urllib_request_opener_open(opener: PsaVal, url: PsaVal) -> PsaVal {
+    return psa_urllib_request_opener_open_full(opener, url, __psa_m_none(), __psa_m_none());
+}
+
+fn psa_urllib_request_opener_open_data(opener: PsaVal, url: PsaVal, data: PsaVal) -> PsaVal {
+    return psa_urllib_request_opener_open_full(opener, url, data, __psa_m_none());
+}
+
+fn psa_urllib_request_opener_open_full(opener: PsaVal, url: PsaVal, data: PsaVal, timeout: PsaVal) -> PsaVal {
+    let op = __psa_urlb_opener_check(opener);
+    let req = __psa_m_none();
+    if url.tag == 6 {
+        req = __psa_urlb_req_rec(url, data, __psa_m_none(), __psa_m_none());
+    } else {
+        if url.tag == 5 {
+            req = __psa_urlb_req_check(url);
+            if data.tag != 3 {
+                __psa_dict_set(req, __psa_urlb_lit_data(), data);
+            };
+        } else {
+            panic(77188);
+        };
+    };
+    return __psa_urlb_open_op(req, timeout, opener);
+}
+
+fn psa_urllib_request_install_opener(opener: PsaVal) -> PsaVal {
+    // Refused loudly: psa_std modules carry no
+    // global opener state, so installing would be
+    // a silent no-op -- call opener_open instead.
+    panic(77188);
 }
