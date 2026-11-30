@@ -15980,15 +15980,8 @@ fn __psa_vec_get_h(p: ptr, i: i64) -> PsaVal {
 }
 
 fn __psa_vec_set_h(p: ptr, i: i64, x: PsaVal) {
-    // Field-wise store, not (*b)[i] = x: a whole-element
-    // struct assignment through a box-deref index place
-    // corrupts the slot in the current SLA codegen (tag
-    // reads back as garbage, ipay zeroed; probe2 F1 vs F2,
-    // 2026-11-30). The field form is exact.
     let b = unsafe { Box::from_raw(p as *Vec<PsaVal>) };
-    (*b)[i].tag = x.tag;
-    (*b)[i].ipay = x.ipay;
-    (*b)[i].fpay = x.fpay;
+    (*b)[i] = x;
     let rp: i64 = Box::into_raw(b) as i64;
 }
 
@@ -16752,13 +16745,7 @@ fn __psa_vec_remove_h(p: ptr, i: i64) -> PsaVal {
     let n = (*b).len() as i64;
     let j = i;
     while j < n - 1 {
-        // Field-wise shift: whole-element (*b)[j] =
-        // (*b)[j + 1] hits the same box-deref index-place
-        // corruption as __psa_vec_set_h (probe2, 2026-11-30).
-        let nx = (*b)[j + 1];
-        (*b)[j].tag = nx.tag;
-        (*b)[j].ipay = nx.ipay;
-        (*b)[j].fpay = nx.fpay;
+        (*b)[j] = (*b)[j + 1];
         j = j + 1;
     }
     (*b).pop();
