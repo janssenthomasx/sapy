@@ -19,6 +19,8 @@
 #   probe_logging_obj.psa  Logger object (+ stderr text)
 #   probe_os.psa           os module calls (fresh cwd)
 #   probe_attrs.psa        bare module constant reads
+#   probe_elif_temps.psa   elif-condition temps / walrus
+#     land on the elif path (pure computation)
 # Negative probes (probe_neg_*.psa) must FAIL at
 # `psa emit` with the pinned loud error.
 # Run on the box after syncing sapy. PSA_BIN selects the
@@ -412,6 +414,44 @@ print(plain.port)
 plain.close()
 PYEOF
 
+cat > "$WORK/mirror_elif_temps.py" <<'PYEOF'
+n = 0
+s = "b"
+if s == "a":
+    out = s + "-first"
+    print(out)
+elif s + "" == "b":
+    out = s + "-second"
+    print(out)
+else:
+    out = s + "-third"
+    print(out)
+k = "zz"
+r = k + "?"
+if n > 0:
+    r = k + "-pos"
+    print(r)
+elif k + "y" == "zzy":
+    r = k + "-elif"
+    print(r)
+else:
+    r = k + "-else"
+    print(r)
+m = 100
+w = "init"
+if n > 0:
+    w = w + "-pos"
+    print(w)
+elif (m := n + 7) == 7:
+    w = w + "-elif"
+    print(w)
+else:
+    w = w + "-else"
+    print(w)
+print(m)
+print(w)
+PYEOF
+
 run_probe probe_socket_obj "$WORK/mirror_socket_obj.py"
 run_probe probe_urllib_obj "$WORK/mirror_urllib_obj.py"
 run_probe probe_struct_obj "$WORK/mirror_struct_obj.py"
@@ -419,6 +459,7 @@ run_probe probe_httpclient_obj "$WORK/mirror_httpclient_obj.py"
 run_probe probe_argparse_obj "$WORK/mirror_argparse_obj.py"
 run_probe probe_os "$WORK/mirror_os.py" freshcwd
 run_probe probe_attrs "$WORK/mirror_attrs.py"
+run_probe probe_elif_temps "$WORK/mirror_elif_temps.py"
 
 # logging: stdout diff via run_probe, plus the log lines
 # themselves must carry the messages on stderr (format

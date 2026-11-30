@@ -1,0 +1,38 @@
+# elif-arm emission: the lines an elif condition emits (string
+# temps, a walrus store) must run on the elif path, not inside
+# the preceding arm body.
+n = 0
+s = "b"
+if s == "a":
+    out = s + "-first"
+    print(out)
+elif s + "" == "b":
+    out = s + "-second"
+    print(out)
+else:
+    out = s + "-third"
+    print(out)
+k = "zz"
+r = k + "?"
+if n > 0:
+    r = k + "-pos"
+    print(r)
+elif k + "y" == "zzy":
+    r = k + "-elif"
+    print(r)
+else:
+    r = k + "-else"
+    print(r)
+m = 100
+w = "init"
+if n > 0:
+    w = w + "-pos"
+    print(w)
+elif (m := n + 7) == 7:
+    w = w + "-elif"
+    print(w)
+else:
+    w = w + "-else"
+    print(w)
+print(m)
+print(w)

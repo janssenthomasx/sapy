@@ -8194,13 +8194,46 @@ impl Emitter {
                 Ok(())
             }
             Stmt::If { arms, els, line, anchor: _} => {
+                // An elif condition is evaluated only after every
+                // earlier condition was false, so the lines its
+                // emission produces (string temps, call staging, a
+                // walrus binding) must land on that path. They are
+                // emitted into a scratch buffer first: none means the
+                // plain `} else if c {` form; otherwise the arm is
+                // desugared to `} else { <lines> if c { ... } ... };`
+                // so the lines run inside the else block, never in
+                // the preceding arm's body.
+                let mut nested = 0usize;
                 for (i, (cond, body)) in arms.iter().enumerate() {
-                    let (ccode, cty) = self.emit_expr(ctx, cond, *line)?;
-                    let ccode = self.cond_code(ccode, cty, *line, "if condition must be bool")?;
                     if i == 0 {
+                        let (ccode, cty) = self.emit_expr(ctx, cond, *line)?;
+                        let ccode =
+                            self.cond_code(ccode, cty, *line, "if condition must be bool")?;
                         ctx.line(&format!("if {} {{", ccode));
                     } else {
-                        ctx.line(&format!("}} else if {} {{", ccode));
+                        ctx.scopes.push(ctx.vars.len());
+                        ctx.std_scopes.push(ctx.std_objs.len());
+                        let saved_out = std::mem::take(&mut ctx.out);
+                        ctx.indent += 1;
+                        let res = self.emit_expr(ctx, cond, *line);
+                        let cond_lines = std::mem::replace(&mut ctx.out, saved_out);
+                        ctx.indent -= 1;
+                        let (ccode, cty) = res?;
+                        let ccode =
+                            self.cond_code(ccode, cty, *line, "if condition must be bool")?;
+                        if cond_lines.is_empty() {
+                            let mark = ctx.scopes.pop().unwrap();
+                            ctx.vars.truncate(mark);
+                            let smark = ctx.std_scopes.pop().unwrap();
+                            ctx.std_objs.truncate(smark);
+                            ctx.line(&format!("}} else if {} {{", ccode));
+                        } else {
+                            ctx.line("} else {");
+                            ctx.indent += 1;
+                            ctx.out.append_writer(cond_lines);
+                            ctx.line(&format!("if {} {{", ccode));
+                            nested += 1;
+                        }
                     }
                     ctx.indent += 1;
                     self.emit_block(ctx, body)?;
@@ -8213,6 +8246,14 @@ impl Emitter {
                     ctx.indent -= 1;
                 }
                 ctx.line("};");
+                for _ in 0..nested {
+                    let mark = ctx.scopes.pop().unwrap();
+                    ctx.vars.truncate(mark);
+                    let smark = ctx.std_scopes.pop().unwrap();
+                    ctx.std_objs.truncate(smark);
+                    ctx.indent -= 1;
+                    ctx.line("};");
+                }
                 Ok(())
             }
             Stmt::While { cond, body, els, line, anchor: _} => {
