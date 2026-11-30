@@ -100,7 +100,7 @@ fi
 # explain: panic-code table lookups (text + JSON) and loud failure.
 # explain_cases.txt rows are pipe-separated:
 #   exp|<arg>|<rule expected in JSON>|<summary expected in text>
-while IFS='|' read -r _tag arg rule summary; do
+while IFS='|' read -r _tag arg rule summary note; do
   [ -z "${_tag:-}" ] && continue
   case "$_tag" in \#*) continue;; esac
   if [ "$rule" = "LOUDFAIL" ]; then
@@ -119,8 +119,12 @@ d=json.load(sys.stdin)
 assert d['rule']=='$rule', d
 want_code = 'PSA-R$arg' if '$arg'.isdigit() else '$arg'
 assert d['code']==want_code, d
+want_note = '$note' or None
+assert d.get('note')==want_note, d
 "; then
     note_fail "explain $arg: JSON form mismatch"
+  elif [ -n "$note" ] && ! "$PSA" explain "$arg" 2>/dev/null | grep -qF "note: $note"; then
+    note_fail "explain $arg: text output lacks note '$note'"
   else
     note_pass "explain $arg"
   fi

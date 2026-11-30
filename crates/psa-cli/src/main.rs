@@ -1934,7 +1934,7 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                     file: None,
                     sites: Vec::new(),
                     message: e.pattern.to_string(),
-                    note: None,
+                    note: e.note.map(|s| s.to_string()),
                     hint: e.hint.map(|s| s.to_string()),
                     host: None,
                     mapping: None,
@@ -1945,6 +1945,9 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                 println!("  message template: {}", e.pattern);
                 if let Some(clean) = e.clean {
                     println!("  shown as: {}", clean);
+                }
+                if let Some(n) = e.note {
+                    println!("  note: {}", n);
                 }
                 if let Some(h) = e.hint {
                     println!("  hint: {}", h);

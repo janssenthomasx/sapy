@@ -1,7 +1,12 @@
-# exp|<arg>|<rule for JSON>|<summary for text>
+# exp|<arg>|<rule for JSON>|<summary for text>[|<note>]
+# The optional 5th field pins the registry note: text output
+# must carry `note: <note>` and the JSON form must carry it
+# in the `note` field (regression: explain dropped the note
+# and rendered note: None for every registry entry).
 exp|77069|attribute-not-found|attribute not found on a dynamic value
 exp|77040|assert-failed|an assert condition was false
 exp|77100|uncaught-exception|an exception propagated out of the program
 exp|77083|modenv-not-published|the module environment was read before it was published
 exp|PSA-E1001|use-after-move|use of a name after it was moved
 exp|99999|LOUDFAIL|
+exp|PSA-E1016|move-of-borrowed-parameter|cannot move|borrows never transfer ownership
