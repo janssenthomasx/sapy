@@ -282,6 +282,28 @@ fn run(
             command.env("SA_STD_DIR", std_dir);
         }
     }
+    // Same pinning for the SLA std tree: the emitted file imports
+    // `sla_std/...`, which the host resolves through SLA_STD_DIR.
+    // Unpinned, the delegation depended on the caller's cwd
+    // ancestors happening to contain the tree, and an unreachable
+    // std import surfaced as a bogus SyntaxError on an imported
+    // struct literal (the BigInt case) instead of FileNotFound.
+    if std::env::var_os("SLA_STD_DIR").is_none() {
+        let mut found = find_sla_std(&dir);
+        if found.is_none() && Path::new(&sla_bin).is_absolute() {
+            if let Some(parent) = Path::new(&sla_bin).parent() {
+                found = find_sla_std(parent);
+            }
+        }
+        if found.is_none() {
+            if let Ok(cwd) = std::env::current_dir() {
+                found = find_sla_std(&cwd);
+            }
+        }
+        if let Some(std_dir) = found {
+            command.env("SLA_STD_DIR", std_dir);
+        }
+    }
     command.env("SLA_NO_FRESHNESS_CACHE", "1");
     // P3 (sourcemap design §3.5): capture the host's output
     // instead of inheriting stdio — psa can only map a failure
@@ -485,6 +507,18 @@ fn host_failure_diagnostic(
         diag = diag.with_mapping(m);
     }
     diag
+}
+
+fn find_sla_std(start: &Path) -> Option<PathBuf> {
+    let mut cur = Some(start.to_path_buf());
+    while let Some(d) = cur {
+        let cand = d.join("sla_std");
+        if cand.is_dir() {
+            return Some(cand);
+        }
+        cur = d.parent().map(|p| p.to_path_buf());
+    }
+    None
 }
 
 fn find_sa_std(start: &Path) -> Option<PathBuf> {
