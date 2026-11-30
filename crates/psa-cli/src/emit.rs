@@ -18480,7 +18480,9 @@ fn __psa_big_as_float(v: PsaVal) -> f64 {
         td = td + 1;
         t = t / 10;
     }
-    let d = (len(ab.mag) - 1) * 9 + td;
+    // len() is usize; the digit/exponent chain below is signed
+    // (s and sc branch on e - 52 going negative), so cast once here.
+    let d = (len(ab.mag) as i64 - 1) * 9 + td;
     let e = (d - 1) * 3321928 / 1000000;
     let p = __psa_big_pow2(e);
     while big_cmp(&ab, &p) < 0 {
