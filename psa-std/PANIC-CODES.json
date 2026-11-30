@@ -732,6 +732,41 @@
    "fix": null,
    "reserved": true
   },
+  "77191": {
+   "rule": "struct-bad-format",
+   "category": "struct",
+   "cp_surface": null,
+   "summary": "bad format string (bad char in struct format; also n/N used with a standard-size prefix)",
+   "fix": "check the format against the documented chars and prefixes"
+  },
+  "77192": {
+   "rule": "struct-size-mismatch",
+   "category": "struct",
+   "cp_surface": null,
+   "summary": "size / count mismatch (pack arg count, unpack buffer length, offset out of range, iter_unpack remainder, 'c' argument not length 1)",
+   "fix": "match the argument count and the buffer length to the format"
+  },
+  "77193": {
+   "rule": "struct-int-out-of-range",
+   "category": "struct",
+   "cp_surface": null,
+   "summary": "integer out of range for the format char",
+   "fix": "keep the value inside the format char's range or use a wider char"
+  },
+  "77194": {
+   "rule": "struct-float-overflow",
+   "category": "struct",
+   "cp_surface": "OverflowError",
+   "summary": "float too large to pack with f or e format",
+   "fix": "use a smaller value or pack with the d format"
+  },
+  "77195": {
+   "rule": "struct-unsupported-format",
+   "category": "struct",
+   "cp_surface": null,
+   "summary": "a real CPython format char or surface outside this module's covered set (P)",
+   "fix": "use one of the covered format chars (listed in the struct module header)"
+  },
   "77310": {
    "rule": "pickle-arg-type",
    "category": "pickle",
@@ -802,6 +837,34 @@
    "summary": "reserved for the pickle module",
    "fix": null,
    "reserved": true
+  },
+  "77320": {
+   "rule": "http-client-arg",
+   "category": "http-client",
+   "cp_surface": "TypeError",
+   "summary": "argument of the wrong type or value",
+   "fix": "pass values of the documented types"
+  },
+  "77321": {
+   "rule": "http-client-state",
+   "category": "http-client",
+   "cp_surface": null,
+   "summary": "bad connection state or URL (request on a closed connection, getresponse with no request sent, a URL the connection cannot address)",
+   "fix": "send a request before getresponse and do not reuse a closed connection"
+  },
+  "77322": {
+   "rule": "http-client-transport",
+   "category": "http-client",
+   "cp_surface": "OSError",
+   "summary": "transport failure inside the base client (connect / send / receive)",
+   "fix": "check the host is reachable and retry on a fresh connection"
+  },
+  "77323": {
+   "rule": "http-client-unsupported",
+   "category": "http-client",
+   "cp_surface": null,
+   "summary": "a surface the base cannot carry: getheaders() and info() (no header enumeration in the base) and reason (the base exposes the numeric status only)",
+   "fix": "use getheader(name) for a single header and the numeric status instead of reason"
   }
  }
 }
