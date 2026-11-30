@@ -53,6 +53,7 @@ enum StdObj {
     UrlRequest,
     UrlResponse,
     ArgParser,
+    ArgNamespace,
     Logger,
     StructObj,
     HttpConn,
@@ -1511,6 +1512,12 @@ fn gen_class_registry(em: &Emitter) -> String {
 fn gen_obj_machinery(em: &Emitter) -> String {
     let mut t = String::new();
     t.push_str("fn __psa_getattr(obj: PsaVal, name: PsaVal) -> PsaVal {\n    if obj.tag != 8 { panic(77069); };\n    let j = __psa_obj_find(obj, name);\n    if j >= 0 { return __psa_vec_get_h(obj.ipay as ptr, j + 1); };\n    return __psa_class_getattr(obj, name);\n}\n");
+    // R7: the argparse Namespace is a tag-5 dict of
+    // dest -> value (psa_argparse_parse_args); an
+    // attribute read on it is a key lookup whose miss
+    // is AttributeError (77069), exactly as CPython --
+    // not the dict KeyError surface (77054).
+    t.push_str("fn __psa_ns_getattr(v: PsaVal, name: PsaVal) -> PsaVal {\n    if v.tag != 5 { panic(77069); };\n    let j = __psa_dict_find(v, name);\n    if j < 0 { panic(77069); };\n    return __psa_vec_get_h(v.ipay as ptr, j + 1);\n}\n");
     t.push_str("fn __psa_class_getattr(obj: PsaVal, name: PsaVal) -> PsaVal {\n    let cid = __psa_obj_class(obj);\n");
     for ci in &em.classes {
         t.push_str(&format!(
@@ -9734,6 +9741,7 @@ impl Emitter {
     fn std_method_result_kind(&self, ctx: &Ctx, obj: &str, method: &str) -> Option<StdObj> {
         match (ctx.lookup_std_obj(obj)?, method) {
             (StdObj::HttpConn, "getresponse") => Some(StdObj::HttpResp),
+            (StdObj::ArgParser, "parse_args") => Some(StdObj::ArgNamespace),
             _ => None,
         }
     }
@@ -9833,6 +9841,11 @@ impl Emitter {
             StdObj::ArgParser => match method {
                 "format_usage" => Some(("psa_argparse_format_usage", 0)),
                 "format_help" => Some(("psa_argparse_format_help", 0)),
+                _ => None,
+            },
+            // R7: a Namespace has no fixed-shape methods;
+            // its values are read as attributes (emit_std_attr).
+            StdObj::ArgNamespace => match method {
                 _ => None,
             },
             StdObj::Logger => match method {
@@ -10159,6 +10172,7 @@ impl Emitter {
             StdObj::UrlRequest => "get_method / get_full_url / add_header / get_header",
             StdObj::UrlResponse => "read / readline / getcode / geturl / getheader / info / close",
             StdObj::ArgParser => "add_argument / parse_args / format_usage / format_help",
+            StdObj::ArgNamespace => "no methods (the parsed values are read as attributes)",
             StdObj::Logger => "debug / info / warning / error / critical / log / set_level / get_effective_level",
             StdObj::StructObj => "pack / unpack / unpack_from / pack_into / iter_unpack",
             StdObj::HttpConn => "request / getresponse / close",
@@ -10169,6 +10183,7 @@ impl Emitter {
             StdObj::UrlRequest => "urllib Request",
             StdObj::UrlResponse => "urllib response",
             StdObj::ArgParser => "argparse ArgumentParser",
+            StdObj::ArgNamespace => "argparse Namespace",
             StdObj::Logger => "logging Logger",
             StdObj::StructObj => "struct Struct",
             StdObj::HttpConn => "http.client connection",
@@ -10190,7 +10205,7 @@ impl Emitter {
         match kind {
             StdObj::Socket => self.used_psa_socket = true,
             StdObj::UrlRequest | StdObj::UrlResponse => self.used_psa_urllib = true,
-            StdObj::ArgParser => self.used_psa_argparse = true,
+            StdObj::ArgParser | StdObj::ArgNamespace => self.used_psa_argparse = true,
             StdObj::Logger => self.used_psa_logging = true,
             StdObj::StructObj => self.used_psa_struct = true,
             StdObj::HttpConn | StdObj::HttpResp => self.used_psa_httpclient = true,
@@ -10219,6 +10234,15 @@ impl Emitter {
     ) -> Result<(String, Ty), Diagnostic> {
         ctx.check_alive(obj, line, None)?;
         ctx.check_not_deleted(obj, line)?;
+        // R7: a Namespace's readable attributes are the
+        // dynamic dest names themselves, so the read
+        // wires to the namespace getattr helper rather
+        // than a fixed .sla entry point.
+        if kind == StdObj::ArgNamespace {
+            let ntmp = self.emit_str_temp(ctx, name, line)?;
+            self.mark_std_used(kind);
+            return Ok((format!("__psa_ns_getattr({}, {})", obj, ntmp), Ty::Dyn));
+        }
         let sla_fn: Option<&str> = match (kind, name) {
             (StdObj::StructObj, "size") => Some("psa_struct_struct_size"),
             (StdObj::StructObj, "format") => Some("psa_struct_struct_format"),
@@ -10240,6 +10264,7 @@ impl Emitter {
             StdObj::UrlRequest => ("urllib Request", ""),
             StdObj::UrlResponse => ("urllib response", ""),
             StdObj::ArgParser => ("argparse ArgumentParser", ""),
+            StdObj::ArgNamespace => ("argparse Namespace", ""),
             StdObj::Logger => ("logging Logger", ""),
         };
         Err(eerr(
