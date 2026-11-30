@@ -1812,11 +1812,13 @@ fn psa_re_ascii() -> PsaVal {
 }
 
 fn psa_re_verbose() -> PsaVal {
-    // The value exists (CPython's 32), but a
-    // pattern compiled with it is refused at
-    // parse time only in its (?x) spelling; the
-    // numeric bit 32 is also UNICODE for str
-    // patterns and passes as a no-op (see
-    // README-re.md).
-    return __psa_box_int(32);
+    // CPython re.VERBOSE == 64 (0x40); 32 is
+    // UNICODE's value. The constant reports the
+    // true CPython value; verbose mode itself is
+    // not supported: the (?x) spelling is refused
+    // at parse time (77172) and the numeric bit
+    // is outside the supported-flags mask, so
+    // compiling with it refuses loudly (77175)
+    // instead of silently degrading to a no-op.
+    return __psa_box_int(64);
 }

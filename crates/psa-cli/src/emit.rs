@@ -33,6 +33,32 @@ pub enum Ty {
     Dyn,
 }
 
+/// N-1 std-object kinds (GAP-net.md N-1 / BATCH-WIRING R2):
+/// a dynamic variable the emitter has proven to hold a
+/// psa_std object record (a tag-5 dict carrying the
+/// module's marker key). Method calls on such a variable
+/// dispatch at emission time to the module's function-form
+/// SLA entry point (record as first argument) instead of
+/// the generic getattr path, which cannot see the methods
+/// (they are not dict keys). Tracking is a compile-time
+/// dispatch aid only: every entry point re-checks the
+/// marker key at run time and panics with the module's
+/// code when it is absent, so a stale or wrong track can
+/// never compute a wrong result silently -- it fails
+/// loudly at the boundary, exactly like the untracked
+/// path does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StdObj {
+    Socket,
+    UrlRequest,
+    UrlResponse,
+    ArgParser,
+    Logger,
+    StructObj,
+    HttpConn,
+    HttpResp,
+}
+
 impl Ty {
     fn sla(&self) -> &'static str {
         match self {
@@ -230,6 +256,16 @@ pub struct Emitter {
     used_psa_socket: bool,
     std_urllib: bool,
     used_psa_urllib: bool,
+    /// psa_std wiring batch R1-R3: the same wiring for
+    /// `struct` and the dotted module `http.client`
+    /// (see psa-std/WIRING-struct.md and
+    /// psa-std/WIRING-httpclient.md).
+    std_struct: bool,
+    used_psa_struct: bool,
+    std_httpclient: bool,
+    used_psa_httpclient: bool,
+    std_os: bool,
+    used_psa_os: bool,
     /// D6: the program uses try/raise/with anywhere (pre-scan
     /// in emit_program). Gates the trailing pending-exception
     /// check after call-containing statements (emit_stmt),
@@ -248,6 +284,13 @@ pub struct Emitter {
 
 struct Ctx {
     vars: Vec<(String, Ty, Option<SourceAnchor>)>,
+    /// N-1 std-object tracking (see StdObj): (name, kind)
+    /// entries, innermost binding last; updated by the
+    /// binding statements in emit_stmt and truncated at
+    /// scope exit in lockstep with `vars` (std_scopes
+    /// holds the parallel marks).
+    std_objs: Vec<(String, StdObj)>,
+    std_scopes: Vec<usize>,
     /// The program's source file names, in source-id order
     /// (Program.sources); used to fill Diagnostic.file for
     /// move errors. Mirrors the Emitter's copy.
@@ -461,6 +504,25 @@ impl Ctx {
     fn lookup(&self, name: &str) -> Option<Ty> {
         self.vars.iter().rev().find(|(n, _, _)| n == name).map(|(_, t, _)| *t)
     }
+    /// N-1: the std-object kind `name` is currently tracked
+    /// as, if any (innermost entry wins, mirroring lookup).
+    fn lookup_std_obj(&self, name: &str) -> Option<StdObj> {
+        self.std_objs
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, k)| *k)
+    }
+    /// N-1: record (or, with None, clear) the std-object
+    /// kind of a binding. Rebinding a name always replaces
+    /// its entry: a name that stops holding a std object
+    /// must stop dispatching as one.
+    fn set_std_obj(&mut self, name: &str, kind: Option<StdObj>) {
+        self.std_objs.retain(|(n, _)| n != name);
+        if let Some(k) = kind {
+            self.std_objs.push((name.to_string(), k));
+        }
+    }
     /// Ruling #8: the move slot records the move site's full
     /// anchor (line + name-span column + source id), not just a
     /// line, so the E1001 diagnostic can point at both ends.
@@ -635,7 +697,12 @@ pub fn emit_program_with_map(
         // used_psa_json (json block) before the argparse
         // block runs, so the dependency is primed here at
         // construction (psa-std/BATCH-WIRING.md, R5).
-        used_psa_json: prog.std_imports.iter().any(|m| m == "argparse"),
+        // os joins the same prime: psa_os_environ parses
+        // sa_env_vars_json with psa_json_parse.
+        used_psa_json: prog
+            .std_imports
+            .iter()
+            .any(|m| m == "argparse" || m == "os"),
         std_pickle: prog.std_imports.iter().any(|m| m == "pickle"),
         used_psa_pickle: false,
         std_math: prog.std_imports.iter().any(|m| m == "math"),
@@ -668,6 +735,12 @@ pub fn emit_program_with_map(
         used_psa_socket: false,
         std_urllib: prog.std_imports.iter().any(|m| m == "urllib"),
         used_psa_urllib: false,
+        std_struct: prog.std_imports.iter().any(|m| m == "struct"),
+        used_psa_struct: false,
+        std_httpclient: prog.std_imports.iter().any(|m| m == "http.client"),
+        used_psa_httpclient: false,
+        std_os: prog.std_imports.iter().any(|m| m == "os"),
+        used_psa_os: false,
         program_exc: false,
         loop_else_stack: Vec::new(),
     };
@@ -795,6 +868,8 @@ pub fn emit_program_with_map(
     // other), then main from the top-level statements.
     let mut main_ctx = Ctx {
         vars: Vec::new(),
+        std_objs: Vec::new(),
+        std_scopes: vec![0],
         sources: prog.sources.clone(),
         scopes: vec![0],
         ret: Some(Ty::Void),
@@ -1145,6 +1220,10 @@ pub fn emit_program_with_map(
         let src = asm.add_source("psa-std/string.sla".to_string(), sha256_hex(PSA_STRING_SLA.as_bytes()));
         asm.push_std_splice(PSA_STRING_SLA, "string", src);
     }
+    if em.used_psa_struct {
+        let src = asm.add_source("psa-std/struct.sla".to_string(), sha256_hex(PSA_STRUCT_SLA.as_bytes()));
+        asm.push_std_splice(PSA_STRUCT_SLA, "struct", src);
+    }
     if em.used_psa_csv {
         let src = asm.add_source("psa-std/csv.sla".to_string(), sha256_hex(PSA_CSV_SLA.as_bytes()));
         asm.push_std_splice(PSA_CSV_SLA, "csv", src);
@@ -1196,6 +1275,14 @@ pub fn emit_program_with_map(
     if em.used_psa_urllib {
         let src = asm.add_source("psa-std/urllib.sla".to_string(), sha256_hex(PSA_URLLIB_SLA.as_bytes()));
         asm.push_std_splice(PSA_URLLIB_SLA, "urllib", src);
+    }
+    if em.used_psa_httpclient {
+        let src = asm.add_source("psa-std/httpclient.sla".to_string(), sha256_hex(PSA_HTTPCLIENT_SLA.as_bytes()));
+        asm.push_std_splice(PSA_HTTPCLIENT_SLA, "httpclient", src);
+    }
+    if em.used_psa_os {
+        let src = asm.add_source("psa-std/os.sla".to_string(), sha256_hex(PSA_OS_SLA.as_bytes()));
+        asm.push_std_splice(PSA_OS_SLA, "os", src);
     }
     for chunk in &em.emitted {
         asm.append_chunk(chunk);
@@ -4352,6 +4439,8 @@ impl Emitter {
             .collect();
         let mut ctx = Ctx {
             vars: param_vars,
+            std_objs: Vec::new(),
+            std_scopes: vec![0],
             sources: self.sources.clone(),
             scopes: vec![0],
             ret: None,
@@ -5445,6 +5534,8 @@ impl Emitter {
         let prescan_ret = {
             let mut sctx = Ctx {
                 vars: param_vars.clone(),
+                std_objs: Vec::new(),
+                std_scopes: vec![0],
                 sources: self.sources.clone(),
                 scopes: vec![0],
                 ret: None,
@@ -5488,6 +5579,8 @@ impl Emitter {
         }
         let mut ctx = Ctx {
             vars: param_vars,
+            std_objs: Vec::new(),
+            std_scopes: vec![0],
             sources: self.sources.clone(),
             scopes: vec![0],
             ret: None,
@@ -6064,9 +6157,12 @@ impl Emitter {
             CompKind::GenExp => unreachable!(),
         }
         ctx.scopes.push(ctx.vars.len());
+        ctx.std_scopes.push(ctx.std_objs.len());
         let r = self.emit_comp_clauses(ctx, clauses, 0, &res, kind, key, value.as_deref(), line);
         let mark = ctx.scopes.pop().unwrap();
         ctx.vars.truncate(mark);
+        let smark = ctx.std_scopes.pop().unwrap();
+        ctx.std_objs.truncate(smark);
         r?;
         Ok(res)
     }
@@ -7227,11 +7323,14 @@ impl Emitter {
 
     fn emit_block(&mut self, ctx: &mut Ctx, stmts: &[Stmt]) -> Result<(), Diagnostic> {
         ctx.scopes.push(ctx.vars.len());
+        ctx.std_scopes.push(ctx.std_objs.len());
         for s in stmts {
             self.emit_stmt(ctx, s)?;
         }
         let mark = ctx.scopes.pop().unwrap();
         ctx.vars.truncate(mark);
+        let smark = ctx.std_scopes.pop().unwrap();
+        ctx.std_objs.truncate(smark);
         Ok(())
     }
 
@@ -7389,13 +7488,29 @@ impl Emitter {
             }
             Stmt::Assign { name, value, line, anchor: _} => {
                 ctx.clear_deleted(name);
+                // N-1: the std-object kind this binding
+                // leaves in `name`, computed from the value
+                // shape before emission (an alias RHS reads
+                // the source's current tracking) and applied
+                // only after the binding succeeds -- a method
+                // call RHS (`s = s.recv(...)`) still sees
+                // the old tracking while it is emitted.
+                let new_kind = self.std_obj_kind_of(ctx, value);
                 // List literals are constructed statement-wise.
                 if let Expr::ListLit(elems) = value {
-                    return self.emit_list_assign(ctx, name, elems, *line);
+                    let r = self.emit_list_assign(ctx, name, elems, *line);
+                    if r.is_ok() {
+                        ctx.set_std_obj(name, None);
+                    }
+                    return r;
                 }
                 // Dict literals likewise (always dynamic, D2 slice C).
                 if let Expr::DictLit(pairs) = value {
-                    return self.emit_dict_assign(ctx, name, pairs, *line);
+                    let r = self.emit_dict_assign(ctx, name, pairs, *line);
+                    if r.is_ok() {
+                        ctx.set_std_obj(name, None);
+                    }
+                    return r;
                 }
                 // A plain string literal binds as a dynamic string
                 // (tag 6, D2 slice C); other string expressions
@@ -7530,6 +7645,7 @@ impl Emitter {
                         ctx.mark_moved(&src, src_anchor);
                     }
                 }
+                ctx.set_std_obj(name, new_kind);
                 Ok(())
             }
             Stmt::Assert { cond, line, anchor: _, msg } => {
@@ -7616,6 +7732,7 @@ impl Emitter {
                     if !ctx.deleted.iter().any(|(n, _)| n == name) {
                         ctx.deleted.push((name.clone(), *line));
                     }
+                    ctx.set_std_obj(name, None);
                 }
                 Ok(())
             }
@@ -7742,6 +7859,37 @@ impl Emitter {
                 for (j, name) in names.iter().enumerate() {
                     let el = format!("__psa_iter_get({}, {})", tmp, j);
                     self.emit_bind_dyn_code(ctx, name, &el, *line)?;
+                }
+                // N-1: unpacked elements are not std objects,
+                // with one exception -- socket.accept()
+                // returns (connected socket, address), so
+                // its first element keeps the Socket kind.
+                let accept_src = match value {
+                    Expr::MethodCall { obj, method, .. } => {
+                        method == "accept"
+                            && ctx.lookup_std_obj(obj) == Some(StdObj::Socket)
+                    }
+                    Expr::Call(callee, _, _, _) => match &**callee {
+                        Expr::Attr(base, m, _) => {
+                            m == "accept"
+                                && match &**base {
+                                    Expr::Name(n, _) => {
+                                        ctx.lookup_std_obj(n) == Some(StdObj::Socket)
+                                    }
+                                    _ => false,
+                                }
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                for (j, name) in names.iter().enumerate() {
+                    let k = if accept_src && j == 0 {
+                        Some(StdObj::Socket)
+                    } else {
+                        None
+                    };
+                    ctx.set_std_obj(name, k);
                 }
                 Ok(())
             }
@@ -7955,6 +8103,7 @@ impl Emitter {
                     // RegisterRedefinition, probes q5/q6).
                     self.emit_dyn_store(ctx, name, &code)
                         .map_err(|m| eerr(*line, &m))?;
+                    ctx.set_std_obj(name, None);
                     return Ok(());
                 }
                 // A dynamic target always routes through a temp: the
@@ -7968,6 +8117,7 @@ impl Emitter {
                     if existing == Ty::Float && ty == Ty::Int {
                         assign_line(ctx, name, &code, ty, true, needs_temp)
                             .map_err(|m| eerr(*line, &m))?;
+                        ctx.set_std_obj(name, None);
                         return Ok(());
                     }
                     return Err(eerr(
@@ -7977,6 +8127,7 @@ impl Emitter {
                 }
                 assign_line(ctx, name, &code, ty, false, needs_temp)
                     .map_err(|m| eerr(*line, &m))?;
+                ctx.set_std_obj(name, None);
                 Ok(())
             }
             Stmt::ExprStmt { value, line, anchor: _} => {
@@ -8145,6 +8296,7 @@ impl Emitter {
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());
+                ctx.std_scopes.push(ctx.std_objs.len());
                 ctx.declare(var, Ty::Int).map_err(|m| eerr(*line, &m))?;
                 // Materialise the stop value once (Python evaluates the
                 // range bound once; a bare expression in the while
@@ -8186,11 +8338,19 @@ impl Emitter {
                 }
                 let mark = ctx.scopes.pop().unwrap();
                 ctx.vars.truncate(mark);
+                let smark = ctx.std_scopes.pop().unwrap();
+                ctx.std_objs.truncate(smark);
                 ctx.indent -= 1;
                 ctx.line("}");
                 Ok(())
             }
             Stmt::ForEach { vars, iter, body, els, line, anchor: _} => {
+                // N-1: loop variables hold iterated elements,
+                // never std objects; clear any stale tracking
+                // under their names.
+                for v in vars.iter() {
+                    ctx.set_std_obj(v, None);
+                }
                 let (obj, ty) = match iter {
                     Expr::Name(n, span) => {
                         let t = ctx
@@ -8263,6 +8423,7 @@ impl Emitter {
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());
+                ctx.std_scopes.push(ctx.std_objs.len());
                 if !multi {
                     ctx.declare(&vars[0], elem_ty).map_err(|m| eerr(*line, &m))?;
                 }
@@ -8329,6 +8490,8 @@ impl Emitter {
                 }
                 let mark = ctx.scopes.pop().unwrap();
                 ctx.vars.truncate(mark);
+                let smark = ctx.std_scopes.pop().unwrap();
+                ctx.std_objs.truncate(smark);
                 ctx.indent -= 1;
                 ctx.line("}");
                 Ok(())
@@ -8634,7 +8797,9 @@ impl Emitter {
                     let t = format!("__psa_with_{}", ctx.tmp);
                     ctx.line(&format!("let {} = {};", t, code));
                     if let Some(b) = bind {
+                        let k = self.std_obj_kind_of(ctx, e);
                         self.emit_bind_dyn_code(ctx, b, &t, *line)?;
+                        ctx.set_std_obj(b, k);
                     }
                     temps.push(t);
                 }
@@ -9229,6 +9394,932 @@ impl Emitter {
         Ok(())
     }
 
+    /// psa_std struct module (R1): the shared body of
+    /// the MethodCall and Call(Attr) intercepts for
+    /// `struct.<fn>(...)` (WIRING-struct.md). The
+    /// surface is struct.sla's function set; variadic
+    /// CPython calls collect their tail into the one
+    /// list argument of the function form. Note the
+    /// pack_into argument order: CPython spells
+    /// (format, buffer, offset, *values) while the
+    /// .sla entry takes (format, values, buffer,
+    /// offset) -- the emitted call follows the .sla
+    /// signature.
+    fn emit_struct_call(
+        &mut self,
+        ctx: &mut Ctx,
+        method: &str,
+        args: &[Expr],
+        line: u32,
+    ) -> Result<(String, Ty), Diagnostic> {
+        match method {
+            "calcsize" | "pack" | "unpack" | "unpack_from" | "pack_into" | "iter_unpack"
+            | "Struct" => {}
+            _ => {
+                return Err(eerr(
+                    line,
+                    &format!(
+                        "psa_std module `struct` has no function `{}` in v1 (calcsize / pack / unpack / unpack_from / pack_into / iter_unpack / Struct)",
+                        method
+                    ),
+                ))
+            }
+        }
+        let fixed: Option<(&str, usize)> = match method {
+            "calcsize" => Some(("psa_struct_calcsize", 1)),
+            "unpack" => Some(("psa_struct_unpack", 2)),
+            "iter_unpack" => Some(("psa_struct_iter_unpack", 2)),
+            "Struct" => Some(("psa_struct_new", 1)),
+            _ => None,
+        };
+        if let Some((sla_fn, arity)) = fixed {
+            if args.len() != arity {
+                return Err(eerr(
+                    line,
+                    &format!(
+                        "struct.{} takes exactly {} positional argument(s) in v1",
+                        method, arity
+                    ),
+                ));
+            }
+            let mut acodes: Vec<String> = Vec::new();
+            for a in args {
+                acodes.push(self.emit_dyn_value(ctx, a, line)?);
+            }
+            self.used_dyn = true;
+            self.used_psa_struct = true;
+            return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+        }
+        let code = match method {
+            "pack" => {
+                if args.is_empty() {
+                    return Err(eerr(
+                        line,
+                        "struct.pack takes at least one positional argument (format, *values) in v1",
+                    ));
+                }
+                let fmtcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let listcode =
+                    self.emit_dyn_value(ctx, &Expr::ListLit(args[1..].to_vec()), line)?;
+                format!("psa_struct_pack({}, {})", fmtcode, listcode)
+            }
+            "unpack_from" => {
+                if args.len() < 2 || args.len() > 3 {
+                    return Err(eerr(
+                        line,
+                        "struct.unpack_from takes two or three positional arguments (format, buffer, offset) in v1",
+                    ));
+                }
+                let fmtcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let bufcode = self.emit_dyn_value(ctx, &args[1], line)?;
+                let offcode = if args.len() == 3 {
+                    self.emit_dyn_value(ctx, &args[2], line)?
+                } else {
+                    "__psa_box_int(0)".to_string()
+                };
+                format!(
+                    "psa_struct_unpack_from({}, {}, {})",
+                    fmtcode, bufcode, offcode
+                )
+            }
+            "pack_into" => {
+                if args.len() < 3 {
+                    return Err(eerr(
+                        line,
+                        "struct.pack_into takes at least three positional arguments (format, buffer, offset, *values) in v1",
+                    ));
+                }
+                let fmtcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let bufcode = self.emit_dyn_value(ctx, &args[1], line)?;
+                let offcode = self.emit_dyn_value(ctx, &args[2], line)?;
+                let listcode =
+                    self.emit_dyn_value(ctx, &Expr::ListLit(args[3..].to_vec()), line)?;
+                format!(
+                    "psa_struct_pack_into({}, {}, {}, {})",
+                    fmtcode, listcode, bufcode, offcode
+                )
+            }
+            _ => unreachable!(),
+        };
+        self.used_dyn = true;
+        self.used_psa_struct = true;
+        Ok((code, Ty::Dyn))
+    }
+
+    /// psa_std os module: the shared body of the
+    /// MethodCall and Call(Attr) intercepts for
+    /// `os.<fn>(...)`. The surface is os.sla's function
+    /// set (README-os); the constants name / sep are also
+    /// reachable as zero-arg calls, mirroring the other
+    /// modules, and as bare reads through the N-2 table.
+    /// os.environ() is the snapshot call form. listdir's
+    /// zero-arg form pads CPython's "." default.
+    fn emit_os_call(
+        &mut self,
+        ctx: &mut Ctx,
+        method: &str,
+        args: &[Expr],
+        line: u32,
+    ) -> Result<(String, Ty), Diagnostic> {
+        match method {
+            "getcwd" | "chdir" | "getenv" | "putenv" | "setenv" | "unsetenv" | "environ"
+            | "getpid" | "listdir" | "mkdir" | "rmdir" | "remove" | "rename" | "name"
+            | "sep" => {}
+            _ => {
+                return Err(eerr(
+                    line,
+                    &format!(
+                        "psa_std module `os` has no function `{}` in v1 (getcwd / chdir / getenv / putenv / setenv / unsetenv / environ / getpid / listdir / mkdir / rmdir / remove / rename / name / sep; os.path is a separate module and stat / urandom are registered gaps, see GAP-os.md)",
+                        method
+                    ),
+                ))
+            }
+        }
+        let mut acodes: Vec<String> = Vec::new();
+        for a in args {
+            acodes.push(self.emit_dyn_value(ctx, a, line)?);
+        }
+        let sla_fn: &str = match method {
+            "getcwd" | "environ" | "getpid" | "name" | "sep" => {
+                if !args.is_empty() {
+                    return Err(eerr(
+                        line,
+                        &format!("os.{} takes no arguments in v1", method),
+                    ));
+                }
+                match method {
+                    "getcwd" => "psa_os_getcwd",
+                    "environ" => "psa_os_environ",
+                    "getpid" => "psa_os_getpid",
+                    "name" => "psa_os_name",
+                    _ => "psa_os_sep",
+                }
+            }
+            "chdir" | "unsetenv" | "mkdir" | "rmdir" | "remove" => {
+                if args.len() != 1 {
+                    return Err(eerr(
+                        line,
+                        &format!("os.{} takes exactly one positional argument in v1", method),
+                    ));
+                }
+                match method {
+                    "chdir" => "psa_os_chdir",
+                    "unsetenv" => "psa_os_unsetenv",
+                    "mkdir" => "psa_os_mkdir",
+                    "rmdir" => "psa_os_rmdir",
+                    _ => "psa_os_remove",
+                }
+            }
+            "getenv" => match args.len() {
+                1 => "psa_os_getenv",
+                2 => "psa_os_getenv_or",
+                _ => {
+                    return Err(eerr(
+                        line,
+                        "os.getenv takes one or two positional arguments in v1",
+                    ))
+                }
+            },
+            "putenv" | "setenv" => {
+                if args.len() != 2 {
+                    return Err(eerr(
+                        line,
+                        &format!("os.{} takes exactly two positional arguments in v1", method),
+                    ));
+                }
+                "psa_os_setenv"
+            }
+            "listdir" => {
+                match args.len() {
+                    0 => {
+                        let dot = self.emit_str_temp(ctx, ".", line)?;
+                        acodes.push(dot);
+                    }
+                    1 => {}
+                    _ => {
+                        return Err(eerr(
+                            line,
+                            "os.listdir takes at most one positional argument in v1",
+                        ))
+                    }
+                }
+                "psa_os_listdir"
+            }
+            "rename" => {
+                if args.len() != 2 {
+                    return Err(eerr(
+                        line,
+                        "os.rename takes exactly two positional arguments in v1",
+                    ));
+                }
+                "psa_os_rename"
+            }
+            _ => unreachable!(),
+        };
+        self.used_dyn = true;
+        self.used_psa_os = true;
+        Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn))
+    }
+
+    /// N-1: the std-object kind produced by a module-level
+    /// constructor call `obj.method(...)` (either AST form),
+    /// or None when the call is not a tracked constructor
+    /// (including when a user variable shadows the module
+    /// name). The constructor set is exactly the set of
+    /// wired entry points whose result is a marker record:
+    /// socket.socket / socket.create_connection,
+    /// urllib.Request / urllib.urlopen,
+    /// argparse.ArgumentParser, logging.getLogger.
+    fn std_ctor_kind(&self, ctx: &Ctx, obj: &str, method: &str) -> Option<StdObj> {
+        if ctx.lookup(obj).is_some() {
+            return None;
+        }
+        match obj {
+            "socket" if self.std_socket => match method {
+                "socket" | "create_connection" => Some(StdObj::Socket),
+                _ => None,
+            },
+            "urllib" if self.std_urllib => match method {
+                "Request" => Some(StdObj::UrlRequest),
+                "urlopen" => Some(StdObj::UrlResponse),
+                _ => None,
+            },
+            "argparse" if self.std_argparse => match method {
+                "ArgumentParser" => Some(StdObj::ArgParser),
+                _ => None,
+            },
+            "logging" if self.std_logging => match method {
+                "getLogger" => Some(StdObj::Logger),
+                _ => None,
+            },
+            "struct" if self.std_struct => match method {
+                "Struct" => Some(StdObj::StructObj),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// R3: the std-object kind produced by a constructor
+    /// call through a dotted module name
+    /// (`http.client.HTTPConnection(...)`), whose callee
+    /// chain is Attr(Attr(Name(root), sub), method). The
+    /// root name must not be shadowed by a user variable.
+    fn std_ctor_kind_dotted(
+        &self,
+        ctx: &Ctx,
+        root: &str,
+        sub: &str,
+        method: &str,
+    ) -> Option<StdObj> {
+        if ctx.lookup(root).is_some() {
+            return None;
+        }
+        match (root, sub) {
+            ("http", "client") if self.std_httpclient => match method {
+                "HTTPConnection" | "HTTPSConnection" => Some(StdObj::HttpConn),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// R3: the std-object kind a tracked object's method
+    /// result carries when bound (`resp =
+    /// conn.getresponse()`). Only result kinds that are
+    /// themselves tracked objects appear here; every
+    /// other method result clears tracking, exactly like
+    /// an untracked call result.
+    fn std_method_result_kind(&self, ctx: &Ctx, obj: &str, method: &str) -> Option<StdObj> {
+        match (ctx.lookup_std_obj(obj)?, method) {
+            (StdObj::HttpConn, "getresponse") => Some(StdObj::HttpResp),
+            _ => None,
+        }
+    }
+
+    /// N-1: the std-object kind a binding expression leaves
+    /// in its target name: a tracked constructor call, an
+    /// alias of a tracked variable, or None (anything else
+    /// -- a function call, a method result, a literal --
+    /// clears the target's tracking).
+    fn std_obj_kind_of(&self, ctx: &Ctx, e: &Expr) -> Option<StdObj> {
+        match e {
+            Expr::Name(n, _) => ctx.lookup_std_obj(n),
+            Expr::MethodCall { obj, method, .. } => self
+                .std_ctor_kind(ctx, obj, method)
+                .or_else(|| self.std_method_result_kind(ctx, obj, method)),
+            Expr::Call(callee, _, _, _) => match &**callee {
+                Expr::Attr(base, m, _) => match &**base {
+                    Expr::Name(n, _) => self
+                        .std_ctor_kind(ctx, n, m)
+                        .or_else(|| self.std_method_result_kind(ctx, n, m)),
+                    Expr::Attr(b2, n2, _) => match &**b2 {
+                        Expr::Name(n1, _) => self.std_ctor_kind_dotted(ctx, n1, n2, m),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// N-1 dispatch: a method call on a tracked std object
+    /// (`obj` is the variable's own SLA name) rewrites to
+    /// the module's function-form entry point with the
+    /// record as first argument. Unknown methods and wrong
+    /// arities are loud emit errors listing the wired set,
+    /// mirroring the module intercepts. Every target entry
+    /// point re-checks the record's marker key at run time.
+    fn emit_std_method(
+        &mut self,
+        ctx: &mut Ctx,
+        obj: &str,
+        kind: StdObj,
+        method: &str,
+        args: &[Expr],
+        line: u32,
+    ) -> Result<(String, Ty), Diagnostic> {
+        ctx.check_alive(obj, line, None)?;
+        ctx.check_not_deleted(obj, line)?;
+        // Fixed-shape entries: (method, arity) -> SLA fn,
+        // called as fn(obj, args...).
+        let fixed: Option<(&str, usize)> = match kind {
+            StdObj::Socket => match method {
+                "connect" => Some(("psa_socket_connect", 1)),
+                "bind" => Some(("psa_socket_bind", 1)),
+                "accept" => Some(("psa_socket_accept", 0)),
+                "send" => Some(("psa_socket_send", 1)),
+                "sendall" => Some(("psa_socket_sendall", 1)),
+                "sendto" => Some(("psa_socket_sendto", 2)),
+                "recv" => Some(("psa_socket_recv", 1)),
+                "recvfrom" => Some(("psa_socket_recvfrom", 1)),
+                "close" => Some(("psa_socket_close", 0)),
+                "shutdown" => Some(("psa_socket_shutdown", 1)),
+                "settimeout" => Some(("psa_socket_settimeout", 1)),
+                "gettimeout" => Some(("psa_socket_gettimeout", 0)),
+                "setblocking" => Some(("psa_socket_setblocking", 1)),
+                "getpeername" => Some(("psa_socket_getpeername", 0)),
+                "getsockname" => Some(("psa_socket_getsockname", 0)),
+                // Registered base absences (GAP-net N-6):
+                // the SLA entries are loud-refusal stubs
+                // (77185); wiring them keeps the refusal
+                // honest instead of a getattr miss.
+                "dup" => Some(("psa_socket_dup", 0)),
+                "fileno" => Some(("psa_socket_fileno", 0)),
+                "recv_into" => Some(("psa_socket_recv_into", 1)),
+                "sendmsg" => Some(("psa_socket_sendmsg", 1)),
+                _ => None,
+            },
+            StdObj::UrlRequest => match method {
+                "get_method" => Some(("psa_urllib_request_get_method", 0)),
+                "get_full_url" => Some(("psa_urllib_request_full_url", 0)),
+                "add_header" => Some(("psa_urllib_request_add_header", 2)),
+                "get_header" => Some(("psa_urllib_request_get_header", 1)),
+                _ => None,
+            },
+            StdObj::UrlResponse => match method {
+                "readline" => Some(("psa_urllib_readline", 0)),
+                "getcode" => Some(("psa_urllib_getcode", 0)),
+                "geturl" => Some(("psa_urllib_geturl", 0)),
+                // info() is a registered loud refusal
+                // (77188, GAP-net N-3) inside urllib.sla.
+                "info" => Some(("psa_urllib_info", 0)),
+                "close" => Some(("psa_urllib_close", 0)),
+                _ => None,
+            },
+            StdObj::ArgParser => match method {
+                "format_usage" => Some(("psa_argparse_format_usage", 0)),
+                "format_help" => Some(("psa_argparse_format_help", 0)),
+                _ => None,
+            },
+            StdObj::Logger => match method {
+                "set_level" | "setLevel" => Some(("psa_logging_set_level", 1)),
+                "get_effective_level" | "getEffectiveLevel" => {
+                    Some(("psa_logging_get_effective_level", 0))
+                }
+                _ => None,
+            },
+            StdObj::StructObj => match method {
+                "unpack" => Some(("psa_struct_struct_unpack", 1)),
+                "iter_unpack" => Some(("psa_struct_struct_iter_unpack", 1)),
+                _ => None,
+            },
+            StdObj::HttpConn => match method {
+                "getresponse" => Some(("psa_httpclient_connection_getresponse", 0)),
+                "close" => Some(("psa_httpclient_connection_close", 0)),
+                _ => None,
+            },
+            StdObj::HttpResp => match method {
+                // getheaders() / info() are registered
+                // loud refusals (77323, GAP-net N-3)
+                // inside httpclient.sla; wiring them
+                // keeps the refusal honest instead of a
+                // getattr miss, and the corpus-side
+                // batch that lifts N-3 only has to
+                // change the .sla bodies.
+                "getheaders" => Some(("psa_httpclient_response_getheaders", 0)),
+                "info" => Some(("psa_httpclient_response_info", 0)),
+                "close" => Some(("psa_httpclient_response_close", 0)),
+                _ => None,
+            },
+        };
+        if let Some((sla_fn, arity)) = fixed {
+            if args.len() != arity {
+                return Err(eerr(
+                    line,
+                    &format!(
+                        "{}.{} takes {} positional argument(s) in v1",
+                        obj, method, arity
+                    ),
+                ));
+            }
+            let mut acodes: Vec<String> = vec![obj.to_string()];
+            for a in args {
+                acodes.push(self.emit_dyn_value(ctx, a, line)?);
+            }
+            self.mark_std_used(kind);
+            return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+        }
+        // Variable-shape entries.
+        match (kind, method) {
+            (StdObj::Socket, "listen") => {
+                // The base listen carries no backlog
+                // (GAP-net N-6); psa_socket_listen accepts
+                // and type-checks the value but does not
+                // use it, so the zero-arg form pads 0.
+                if args.len() > 1 {
+                    return Err(eerr(
+                        line,
+                        "socket listen takes at most one positional argument in v1",
+                    ));
+                }
+                let bcode = if args.len() == 1 {
+                    self.emit_dyn_value(ctx, &args[0], line)?
+                } else {
+                    "__psa_box_int(0)".to_string()
+                };
+                self.mark_std_used(kind);
+                return Ok((format!("psa_socket_listen({}, {})", obj, bcode), Ty::Dyn));
+            }
+            (StdObj::UrlResponse, "read") => {
+                let sla_fn = match args.len() {
+                    0 => "psa_urllib_read",
+                    1 => "psa_urllib_read_n",
+                    _ => {
+                        return Err(eerr(
+                            line,
+                            "response read takes at most one positional argument in v1",
+                        ))
+                    }
+                };
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                self.mark_std_used(kind);
+                return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+            }
+            (StdObj::UrlResponse, "getheader") => {
+                let sla_fn = match args.len() {
+                    1 => "psa_urllib_getheader",
+                    2 => "psa_urllib_getheader_default",
+                    _ => {
+                        return Err(eerr(
+                            line,
+                            "response getheader takes one or two positional arguments in v1",
+                        ))
+                    }
+                };
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                self.mark_std_used(kind);
+                return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+            }
+            (StdObj::ArgParser, "add_argument") => {
+                // psa form (README-argparse): the flags
+                // (one str or a list of strs) plus an opts
+                // dict over the CPython keyword set; the
+                // one-arg form pads opts with None, which
+                // the harness exercises directly. CPython's
+                // keyword spelling cannot arrive here
+                // (MethodCall carries no kwargs, R1).
+                if args.is_empty() || args.len() > 2 {
+                    return Err(eerr(
+                        line,
+                        "add_argument takes one or two positional arguments (flags, opts) in v1; CPython's keyword options go in the opts dict",
+                    ));
+                }
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                if acodes.len() == 2 {
+                    acodes.push("__psa_m_none()".to_string());
+                }
+                self.mark_std_used(kind);
+                return Ok((
+                    format!("psa_argparse_add_argument({})", acodes.join(", ")),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::ArgParser, "parse_args") => {
+                // args None -> sys.argv[1:] inside
+                // psa_argparse_parse_args (README-argparse).
+                if args.len() > 1 {
+                    return Err(eerr(
+                        line,
+                        "parse_args takes at most one positional argument in v1",
+                    ));
+                }
+                let acode = if args.len() == 1 {
+                    self.emit_dyn_value(ctx, &args[0], line)?
+                } else {
+                    "__psa_m_none()".to_string()
+                };
+                self.mark_std_used(kind);
+                return Ok((
+                    format!("psa_argparse_parse_args({}, {})", obj, acode),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::Logger, "debug" | "info" | "warning" | "error" | "critical") => {
+                // (msg, *args): trailing positionals collect
+                // into a tag-4 list, None when empty -- the
+                // logging root forms' shape (R9).
+                if args.is_empty() {
+                    return Err(eerr(
+                        line,
+                        &format!("logger.{} takes at least one positional argument (message) in v1", method),
+                    ));
+                }
+                let msgcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let argscode = if args.len() == 1 {
+                    "__psa_m_none()".to_string()
+                } else {
+                    self.emit_dyn_value(ctx, &Expr::ListLit(args[1..].to_vec()), line)?
+                };
+                self.mark_std_used(kind);
+                return Ok((
+                    format!("psa_logging_{}({}, {}, {})", method, obj, msgcode, argscode),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::Logger, "log") => {
+                if args.len() < 2 {
+                    return Err(eerr(
+                        line,
+                        "logger.log takes at least two positional arguments (level, message) in v1",
+                    ));
+                }
+                let levelcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let msgcode = self.emit_dyn_value(ctx, &args[1], line)?;
+                let argscode = if args.len() == 2 {
+                    "__psa_m_none()".to_string()
+                } else {
+                    self.emit_dyn_value(ctx, &Expr::ListLit(args[2..].to_vec()), line)?
+                };
+                self.mark_std_used(kind);
+                return Ok((
+                    format!(
+                        "psa_logging_log({}, {}, {}, {})",
+                        obj, levelcode, msgcode, argscode
+                    ),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::StructObj, "pack") => {
+                // CPython's *values collect into the one
+                // list argument of the function form (the
+                // house variadic convention).
+                let listcode = self.emit_dyn_value(ctx, &Expr::ListLit(args.to_vec()), line)?;
+                self.mark_std_used(kind);
+                return Ok((
+                    format!("psa_struct_struct_pack({}, {})", obj, listcode),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::StructObj, "pack_into") => {
+                // CPython order (buffer, offset, *values);
+                // the .sla entry takes (record, values
+                // list, buffer, offset) and returns the
+                // new buffer (README-struct divergence:
+                // psa values are immutable).
+                if args.len() < 2 {
+                    return Err(eerr(
+                        line,
+                        "Struct.pack_into takes at least two positional arguments (buffer, offset, *values) in v1",
+                    ));
+                }
+                let bufcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let offcode = self.emit_dyn_value(ctx, &args[1], line)?;
+                let listcode =
+                    self.emit_dyn_value(ctx, &Expr::ListLit(args[2..].to_vec()), line)?;
+                self.mark_std_used(kind);
+                return Ok((
+                    format!(
+                        "psa_struct_struct_pack_into({}, {}, {}, {})",
+                        obj, listcode, bufcode, offcode
+                    ),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::StructObj, "unpack_from") => {
+                if args.is_empty() || args.len() > 2 {
+                    return Err(eerr(
+                        line,
+                        "Struct.unpack_from takes one or two positional arguments (buffer, offset) in v1",
+                    ));
+                }
+                let bufcode = self.emit_dyn_value(ctx, &args[0], line)?;
+                let offcode = if args.len() == 2 {
+                    self.emit_dyn_value(ctx, &args[1], line)?
+                } else {
+                    "__psa_box_int(0)".to_string()
+                };
+                self.mark_std_used(kind);
+                return Ok((
+                    format!(
+                        "psa_struct_struct_unpack_from({}, {}, {})",
+                        obj, bufcode, offcode
+                    ),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::HttpConn, "request") => {
+                // (method, url[, body[, headers]]): the
+                // .sla entry is fixed-shape, so the absent
+                // tail pads None (CPython's defaults).
+                if args.is_empty() || args.len() > 4 {
+                    return Err(eerr(
+                        line,
+                        "connection request takes one to four positional arguments (method, url, body, headers) in v1",
+                    ));
+                }
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                while acodes.len() < 5 {
+                    acodes.push("__psa_m_none()".to_string());
+                }
+                self.mark_std_used(kind);
+                return Ok((
+                    format!(
+                        "psa_httpclient_connection_request({})",
+                        acodes.join(", ")
+                    ),
+                    Ty::Dyn,
+                ));
+            }
+            (StdObj::HttpResp, "read") => {
+                let sla_fn = match args.len() {
+                    0 => "psa_httpclient_response_read",
+                    1 => "psa_httpclient_response_read_n",
+                    _ => {
+                        return Err(eerr(
+                            line,
+                            "response read takes at most one positional argument in v1",
+                        ))
+                    }
+                };
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                self.mark_std_used(kind);
+                return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+            }
+            (StdObj::HttpResp, "getheader") => {
+                let sla_fn = match args.len() {
+                    1 => "psa_httpclient_response_getheader",
+                    2 => "psa_httpclient_response_getheader_default",
+                    _ => {
+                        return Err(eerr(
+                            line,
+                            "response getheader takes one or two positional arguments in v1",
+                        ))
+                    }
+                };
+                let mut acodes: Vec<String> = vec![obj.to_string()];
+                for a in args {
+                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                }
+                self.mark_std_used(kind);
+                return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+            }
+            _ => {}
+        }
+        let set: &str = match kind {
+            StdObj::Socket => "connect / bind / listen / accept / send / sendall / sendto / recv / recvfrom / close / shutdown / settimeout / gettimeout / setblocking / getpeername / getsockname / dup / fileno / recv_into / sendmsg",
+            StdObj::UrlRequest => "get_method / get_full_url / add_header / get_header",
+            StdObj::UrlResponse => "read / readline / getcode / geturl / getheader / info / close",
+            StdObj::ArgParser => "add_argument / parse_args / format_usage / format_help",
+            StdObj::Logger => "debug / info / warning / error / critical / log / set_level / get_effective_level",
+            StdObj::StructObj => "pack / unpack / unpack_from / pack_into / iter_unpack",
+            StdObj::HttpConn => "request / getresponse / close",
+            StdObj::HttpResp => "read / getheader / getheaders / info / close",
+        };
+        let kname: &str = match kind {
+            StdObj::Socket => "socket",
+            StdObj::UrlRequest => "urllib Request",
+            StdObj::UrlResponse => "urllib response",
+            StdObj::ArgParser => "argparse ArgumentParser",
+            StdObj::Logger => "logging Logger",
+            StdObj::StructObj => "struct Struct",
+            StdObj::HttpConn => "http.client connection",
+            StdObj::HttpResp => "http.client response",
+        };
+        Err(eerr(
+            line,
+            &format!(
+                "a psa_std {} object has no method `{}` in v1 ({})",
+                kname, method, set
+            ),
+        ))
+    }
+
+    /// N-1: flag the module text of a tracked object's
+    /// kind as used (the assembly splice keys on these).
+    fn mark_std_used(&mut self, kind: StdObj) {
+        self.used_dyn = true;
+        match kind {
+            StdObj::Socket => self.used_psa_socket = true,
+            StdObj::UrlRequest | StdObj::UrlResponse => self.used_psa_urllib = true,
+            StdObj::ArgParser => self.used_psa_argparse = true,
+            StdObj::Logger => self.used_psa_logging = true,
+            StdObj::StructObj => self.used_psa_struct = true,
+            StdObj::HttpConn | StdObj::HttpResp => self.used_psa_httpclient = true,
+        }
+    }
+
+    /// R2/R3: an attribute read on a tracked std object
+    /// (`st.size`, `conn.host`, `resp.status`) rewrites
+    /// to the module's function-form entry point with
+    /// the record as the only argument. The readable
+    /// set is exactly the attribute face of the .sla
+    /// records; anything else is a loud emit error
+    /// listing it (methods are called, not read -- the
+    /// same rule as class-side reads). `resp.reason`
+    /// wires to the .sla entry, which is a registered
+    /// loud refusal (77323, GAP-net N-3): the refusal
+    /// stays honest, and lifting N-3 only changes the
+    /// .sla body.
+    fn emit_std_attr(
+        &mut self,
+        ctx: &mut Ctx,
+        obj: &str,
+        kind: StdObj,
+        name: &str,
+        line: u32,
+    ) -> Result<(String, Ty), Diagnostic> {
+        ctx.check_alive(obj, line, None)?;
+        ctx.check_not_deleted(obj, line)?;
+        let sla_fn: Option<&str> = match (kind, name) {
+            (StdObj::StructObj, "size") => Some("psa_struct_struct_size"),
+            (StdObj::StructObj, "format") => Some("psa_struct_struct_format"),
+            (StdObj::HttpConn, "host") => Some("psa_httpclient_connection_host"),
+            (StdObj::HttpConn, "port") => Some("psa_httpclient_connection_port"),
+            (StdObj::HttpResp, "status") => Some("psa_httpclient_response_status"),
+            (StdObj::HttpResp, "reason") => Some("psa_httpclient_response_reason"),
+            _ => None,
+        };
+        if let Some(sla_fn) = sla_fn {
+            self.mark_std_used(kind);
+            return Ok((format!("{}({})", sla_fn, obj), Ty::Dyn));
+        }
+        let (kname, set): (&str, &str) = match kind {
+            StdObj::StructObj => ("struct Struct", "size / format"),
+            StdObj::HttpConn => ("http.client connection", "host / port"),
+            StdObj::HttpResp => ("http.client response", "status / reason"),
+            StdObj::Socket => ("socket", ""),
+            StdObj::UrlRequest => ("urllib Request", ""),
+            StdObj::UrlResponse => ("urllib response", ""),
+            StdObj::ArgParser => ("argparse ArgumentParser", ""),
+            StdObj::Logger => ("logging Logger", ""),
+        };
+        Err(eerr(
+            line,
+            &format!(
+                "a psa_std {} object has no attribute `{}` readable as a value in v1 ({})",
+                kname, name, set
+            ),
+        ))
+    }
+
+    /// N-2 (BATCH-WIRING R3): a bare attribute read of a
+    /// psa_std module constant (`socket.AF_INET`,
+    /// `math.pi`, `string.digits`, `os.name`, ...) rewrites
+    /// to the module's zero-argument constant entry point
+    /// -- the same mapping as the zero-arg call forms
+    /// (WIRING-socket section 7). Returns the SLA symbol
+    /// and the module key (for the used flag), or None
+    /// when (module, attr) is not a wired constant.
+    fn std_module_attr(&self, module: &str, attr: &str) -> Option<(&'static str, &'static str)> {
+        let hit: (&str, &str) = match (module, attr) {
+            ("socket", "AF_INET") => ("psa_socket_af_inet", "socket"),
+            ("socket", "AF_INET6") => ("psa_socket_af_inet6", "socket"),
+            ("socket", "SOCK_STREAM") => ("psa_socket_sock_stream", "socket"),
+            ("socket", "SOCK_DGRAM") => ("psa_socket_sock_dgram", "socket"),
+            ("socket", "SOL_SOCKET") => ("psa_socket_sol_socket", "socket"),
+            ("math", "pi") => ("psa_math_pi", "math"),
+            ("math", "e") => ("psa_math_e", "math"),
+            ("math", "tau") => ("psa_math_tau", "math"),
+            ("math", "inf") => ("psa_math_inf", "math"),
+            ("math", "nan") => ("psa_math_nan", "math"),
+            ("string", "ascii_lowercase") => ("psa_string_ascii_lowercase", "string"),
+            ("string", "ascii_uppercase") => ("psa_string_ascii_uppercase", "string"),
+            ("string", "ascii_letters") => ("psa_string_ascii_letters", "string"),
+            ("string", "digits") => ("psa_string_digits", "string"),
+            ("string", "hexdigits") => ("psa_string_hexdigits", "string"),
+            ("string", "octdigits") => ("psa_string_octdigits", "string"),
+            ("string", "punctuation") => ("psa_string_punctuation", "string"),
+            ("string", "whitespace") => ("psa_string_whitespace", "string"),
+            ("string", "printable") => ("psa_string_printable", "string"),
+            ("re", "IGNORECASE") => ("psa_re_ignorecase", "re"),
+            ("re", "MULTILINE") => ("psa_re_multiline", "re"),
+            ("re", "DOTALL") => ("psa_re_dotall", "re"),
+            ("re", "ASCII") => ("psa_re_ascii", "re"),
+            ("re", "VERBOSE") => ("psa_re_verbose", "re"),
+            // os.environ is the snapshot dict of
+            // psa_os_environ (GAP-os section 2: reads
+            // match CPython; writes do not go through --
+            // the registered divergence in README-os).
+            ("os", "environ") => ("psa_os_environ", "os"),
+            ("os", "name") => ("psa_os_name", "os"),
+            ("os", "sep") => ("psa_os_sep", "os"),
+            ("logging", "DEBUG") => ("psa_logging_level_debug", "logging"),
+            ("logging", "INFO") => ("psa_logging_level_info", "logging"),
+            ("logging", "WARNING") => ("psa_logging_level_warning", "logging"),
+            ("logging", "ERROR") => ("psa_logging_level_error", "logging"),
+            ("logging", "CRITICAL") => ("psa_logging_level_critical", "logging"),
+            _ => return None,
+        };
+        // The read only wires when the module is actually
+        // imported as a psa_std module in this program.
+        let imported = match hit.1 {
+            "socket" => self.std_socket,
+            "math" => self.std_math,
+            "string" => self.std_string,
+            "re" => self.std_re,
+            "os" => self.std_os,
+            "logging" => self.std_logging,
+            _ => false,
+        };
+        if imported {
+            Some(hit)
+        } else {
+            None
+        }
+    }
+
+    /// N-2: whether `name` is a psa_std module imported in
+    /// this program (drives the pinned loud error for an
+    /// unwired attribute read of a std module).
+    fn is_imported_std_module(&self, name: &str) -> bool {
+        match name {
+            "json" => self.std_json,
+            "math" => self.std_math,
+            "string" => self.std_string,
+            "csv" => self.std_csv,
+            "logging" => self.std_logging,
+            "argparse" => self.std_argparse,
+            "collections" => self.std_collections,
+            "itertools" => self.std_itertools,
+            "functools" => self.std_functools,
+            "bisect" => self.std_bisect,
+            "heapq" => self.std_heapq,
+            "base64" => self.std_base64,
+            "random" => self.std_random,
+            "re" => self.std_re,
+            "socket" => self.std_socket,
+            "urllib" => self.std_urllib,
+            "pickle" => self.std_pickle,
+            "os" => self.std_os,
+            "struct" => self.std_struct,
+            "http.client" => self.std_httpclient,
+            _ => false,
+        }
+    }
+
+    /// N-2: flag a module text as used from an attribute
+    /// read of one of its constants.
+    fn mark_std_attr_used(&mut self, module: &str) {
+        self.used_dyn = true;
+        match module {
+            "socket" => self.used_psa_socket = true,
+            "math" => self.used_psa_math = true,
+            "string" => self.used_psa_string = true,
+            "re" => self.used_psa_re = true,
+            "os" => self.used_psa_os = true,
+            "logging" => self.used_psa_logging = true,
+            _ => {}
+        }
+    }
+
     fn emit_expr(&mut self, ctx: &mut Ctx, e: &Expr, line: u32) -> Result<(String, Ty), Diagnostic> {
         // P1 source map: lines materialised while evaluating this
         // expression (temps) anchor to the expression's psa line
@@ -9367,6 +10458,59 @@ impl Emitter {
                 Ok(("__psa_modenv()".to_string(), Ty::Dyn))
             }
             Expr::Attr(base, name, _) => {
+                // N-2: a bare attribute read of a psa_std
+                // module (`socket.AF_INET`, `math.pi`,
+                // `string.digits`, `os.name`, ...) rewrites
+                // to the module's zero-argument constant
+                // entry point. A read of any other attribute
+                // of a std module is the one pinned loud
+                // error for the whole surface (BATCH-WIRING
+                // R3): functions are called through the
+                // module, not read as values, and submodule
+                // reads (os.path) are not values either.
+                if let Expr::Name(n, _) = &**base {
+                    if ctx.lookup(n).is_none() && !self.class_ids.contains_key(n) {
+                        if let Some((sla_fn, module)) = self.std_module_attr(n, name) {
+                            self.mark_std_attr_used(module);
+                            return Ok((format!("{}()", sla_fn), Ty::Dyn));
+                        }
+                        if self.is_imported_std_module(n) {
+                            return Err(eerr(
+                                line,
+                                &format!(
+                                    "psa_std module `{}` has no attribute `{}` readable as a value in v1 (readable constants: socket AF_INET / AF_INET6 / SOCK_STREAM / SOCK_DGRAM / SOL_SOCKET, math pi / e / tau / inf / nan, string ascii_lowercase / ascii_uppercase / ascii_letters / digits / hexdigits / octdigits / punctuation / whitespace / printable, re IGNORECASE / MULTILINE / DOTALL / ASCII / VERBOSE, os environ / name / sep, logging DEBUG / INFO / WARNING / ERROR / CRITICAL; module functions are called, not read)",
+                                    n, name
+                                ),
+                            ));
+                        }
+                        // R3: the dotted std module itself
+                        // (`http.client` read off its root
+                        // name) is not a value either; its
+                        // constructors are called through
+                        // the full dotted name.
+                        if n == "http" && name == "client" && self.std_httpclient {
+                            return Err(eerr(
+                                line,
+                                "psa_std module `http.client` is not a value in v1 (call its constructors through the full name: http.client.HTTPConnection / http.client.HTTPSConnection)",
+                            ));
+                        }
+                    }
+                }
+                // R2/R3: an attribute read on a variable
+                // tracked as holding a psa_std object
+                // (`st.size`, `conn.host`, `resp.status`)
+                // dispatches to the module's function-form
+                // entry point (WIRING-struct.md /
+                // WIRING-httpclient.md). This must precede
+                // the generic getattr path below: the
+                // attributes are not dict keys.
+                if let Expr::Name(n, _) = &**base {
+                    if ctx.lookup(n) == Some(Ty::Dyn) {
+                        if let Some(kind) = ctx.lookup_std_obj(n) {
+                            return self.emit_std_attr(ctx, n, kind, name, line);
+                        }
+                    }
+                }
                 // D6: a module attribute read through a chain
                 // (`foo.CONST`, `foo.bar.CONST`) whose root is
                 // an imported module, not a variable: the
@@ -9853,6 +10997,13 @@ impl Emitter {
                         "psa_string_capwords"
                     };
                     return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+                }
+                // psa_std R1: `struct.<fn>(...)`
+                // (WIRING-struct.md; the shared body is
+                // emit_struct_call, also used by the
+                // Call(Attr) mirror).
+                if self.std_struct && obj == "struct" && ctx.lookup(obj).is_none() {
+                    return self.emit_struct_call(ctx, method, args, line);
                 }
                 // psa_std batch 3: `csv.<fn>(...)` with
                 // `import csv` bound to the standard library,
@@ -10895,6 +12046,12 @@ impl Emitter {
                     self.used_psa_urllib = true;
                     return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
                 }
+                // psa_std: an os module call routes to the
+                // matching psa_os_* runtime entry (the same
+                // intercept shape as socket / urllib above).
+                if obj == "os" && self.std_os && ctx.lookup(obj).is_none() {
+                    return self.emit_os_call(ctx, method, args, line);
+                }
                 // D6: a method call on an imported module:
                 // `foo.bar(...)` is a call of the module def
                 // `foo.bar`; `foo.Klass(...)` constructs a
@@ -10908,6 +12065,18 @@ impl Emitter {
                     }
                     if let Some(&cid) = self.class_ids.get(method) {
                         return self.emit_construct(ctx, method, cid, args, &[], line);
+                    }
+                }
+                // N-1: a method call on a variable tracked
+                // as holding a psa_std object dispatches to
+                // the module's function-form entry point
+                // (GAP-net.md N-1 / BATCH-WIRING R2). This
+                // must precede the dynamic getattr path
+                // below: the methods are not dict keys, so
+                // getattr cannot see them.
+                if ctx.lookup(obj) == Some(Ty::Dyn) {
+                    if let Some(kind) = ctx.lookup_std_obj(obj) {
+                        return self.emit_std_method(ctx, obj, kind, method, args, line);
                     }
                 }
                 let ty = ctx
@@ -12307,6 +13476,123 @@ impl Emitter {
                         }
                     }
                 }
+                // psa_std R1 mirror: a `struct.<fn>(...)`
+                // call in Call(Attr) form routes to the
+                // same body as the MethodCall intercept.
+                if let Expr::Attr(base, mname, _) = &**callee {
+                    if let Expr::Name(n, _) = &**base {
+                        if n == "struct" && self.std_struct && ctx.lookup(n).is_none() {
+                            if !kwargs.is_empty() {
+                                return Err(eerr(
+                                    line,
+                                    &format!(
+                                        "struct.{} takes positional arguments only in v1 (the Call form refuses keywords)",
+                                        mname
+                                    ),
+                                ));
+                            }
+                            return self.emit_struct_call(ctx, mname, args, line);
+                        }
+                    }
+                }
+                // psa_std R3: an `http.client.<ctor>(...)`
+                // call -- the only dotted psa_std module,
+                // so the callee chain is two Attr levels
+                // deep. The constructor forms map to the
+                // fixed-shape .sla entries by arity; the
+                // result is tracked as an HttpConn object
+                // (std_ctor_kind_dotted). Keyword forms
+                // (port= / timeout= / source_address /
+                // blocksize) are refused loudly, as are
+                // CPython's extra constructor keywords --
+                // the substrate connection record carries
+                // host / port / timeout only.
+                if let Expr::Attr(base, mname, _) = &**callee {
+                    if let Expr::Attr(b2, sub, _) = &**base {
+                        if let Expr::Name(root, _) = &**b2 {
+                            if root == "http"
+                                && sub == "client"
+                                && self.std_httpclient
+                                && ctx.lookup(root).is_none()
+                            {
+                                if !kwargs.is_empty() {
+                                    return Err(eerr(
+                                        line,
+                                        &format!(
+                                            "http.client.{} takes positional arguments only in v1 (the Call form refuses keywords)",
+                                            mname
+                                        ),
+                                    ));
+                                }
+                                let sla_fn: &str = match (mname.as_str(), args.len()) {
+                                    ("HTTPConnection", 1) => {
+                                        "psa_httpclient_connection_new"
+                                    }
+                                    ("HTTPConnection", 2) => {
+                                        "psa_httpclient_connection_new_port"
+                                    }
+                                    ("HTTPConnection", 3) => {
+                                        "psa_httpclient_connection_new_port_timeout"
+                                    }
+                                    ("HTTPSConnection", 1) => {
+                                        "psa_httpclient_https_connection_new"
+                                    }
+                                    ("HTTPSConnection", 2) => {
+                                        "psa_httpclient_https_connection_new_port"
+                                    }
+                                    ("HTTPSConnection", 3) => {
+                                        "psa_httpclient_https_connection_new_port_timeout"
+                                    }
+                                    ("HTTPConnection", _) | ("HTTPSConnection", _) => {
+                                        return Err(eerr(
+                                            line,
+                                            &format!(
+                                                "http.client.{} takes one to three positional arguments (host, port, timeout) in v1",
+                                                mname
+                                            ),
+                                        ))
+                                    }
+                                    _ => {
+                                        return Err(eerr(
+                                            line,
+                                            &format!(
+                                                "psa_std module `http.client` has no function `{}` in v1 (HTTPConnection / HTTPSConnection; connection and response methods are called on the objects, not the module)",
+                                                mname
+                                            ),
+                                        ))
+                                    }
+                                };
+                                let mut acodes: Vec<String> = Vec::new();
+                                for a in args {
+                                    acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                                }
+                                self.used_dyn = true;
+                                self.used_psa_httpclient = true;
+                                return Ok((
+                                    format!("{}({})", sla_fn, acodes.join(", ")),
+                                    Ty::Dyn,
+                                ));
+                            }
+                        }
+                    }
+                }
+                // psa_std: an os module call in Call(Attr)
+                // form routes to the same body as the
+                // MethodCall intercept (kwargs are not
+                // supported for std module calls in v1).
+                if let Expr::Attr(base, mname, _) = &**callee {
+                    if let Expr::Name(n, _) = &**base {
+                        if n == "os" && self.std_os && ctx.lookup(n).is_none() {
+                            if !kwargs.is_empty() {
+                                return Err(eerr(
+                                    line,
+                                    "keyword arguments are not supported for psa_std module calls in v1",
+                                ));
+                            }
+                            return self.emit_os_call(ctx, mname, args, line);
+                        }
+                    }
+                }
                 // D6: a call through an attribute chain rooted
                 // at an imported module: `foo.bar.baz(...)` (a
                 // def of a dotted module) or `foo.bar.Klass(...)`
@@ -12323,6 +13609,33 @@ impl Emitter {
                     }
                     if let Some((cname, cid)) = self.module_class(ctx, callee) {
                         return self.emit_construct(ctx, &cname, cid, args, kwargs, line);
+                    }
+                }
+                // N-1 mirror: a call through an Attr whose
+                // base is a plain tracked variable (the form
+                // desugaring produces when the base was not a
+                // bare Name at parse time) dispatches exactly
+                // like the MethodCall form.
+                if let Expr::Attr(base, mname, _) = &**callee {
+                    if let Expr::Name(n, _) = &**base {
+                        if ctx.lookup(n) == Some(Ty::Dyn) {
+                            if let Some(kind) = ctx.lookup_std_obj(n) {
+                                if !kwargs.is_empty() {
+                                    return Err(eerr(
+                                        line,
+                                        "keyword arguments are not supported for psa_std object methods in v1",
+                                    ));
+                                }
+                                return self.emit_std_method(
+                                    ctx,
+                                    n,
+                                    kind,
+                                    mname,
+                                    args,
+                                    line,
+                                );
+                            }
+                        }
                     }
                 }
                 // D4: calling an attribute of a dynamic value --
@@ -14295,6 +15608,11 @@ const PSA_MATH_SLA: &str = include_str!("../../../psa-std/math.sla");
 /// repo), spliced into programs that call string.capwords.
 const PSA_STRING_SLA: &str = include_str!("../../../psa-std/string.sla");
 
+/// psa_std struct module text (psa-std/struct.sla in
+/// the repo), spliced into programs that call
+/// struct.<fn> or use a Struct object.
+const PSA_STRUCT_SLA: &str = include_str!("../../../psa-std/struct.sla");
+
 /// psa_std csv module text (psa-std/csv.sla in the repo),
 /// spliced into programs that call csv.<fn>.
 const PSA_CSV_SLA: &str = include_str!("../../../psa-std/csv.sla");
@@ -14354,6 +15672,16 @@ const PSA_SOCKET_SLA: &str = include_str!("../../../psa-std/socket.sla");
 /// the repo), spliced into programs that call
 /// urllib.<fn>.
 const PSA_URLLIB_SLA: &str = include_str!("../../../psa-std/urllib.sla");
+
+/// psa_std http.client module text
+/// (psa-std/httpclient.sla in the repo), spliced into
+/// programs that construct http.client connections.
+/// The text carries its own @import lines.
+const PSA_HTTPCLIENT_SLA: &str = include_str!("../../../psa-std/httpclient.sla");
+
+/// psa_std os module text (psa-std/os.sla in the
+/// repo), spliced into programs that call os.<fn>.
+const PSA_OS_SLA: &str = include_str!("../../../psa-std/os.sla");
 
 /// D8 closures: the runtime text spliced (after
 /// DYN_RUNTIME) only into programs that use a closure, a
@@ -14586,8 +15914,15 @@ fn __psa_vec_get_h(p: ptr, i: i64) -> PsaVal {
 }
 
 fn __psa_vec_set_h(p: ptr, i: i64, x: PsaVal) {
+    // Field-wise store, not (*b)[i] = x: a whole-element
+    // struct assignment through a box-deref index place
+    // corrupts the slot in the current SLA codegen (tag
+    // reads back as garbage, ipay zeroed; probe2 F1 vs F2,
+    // 2026-11-30). The field form is exact.
     let b = unsafe { Box::from_raw(p as *Vec<PsaVal>) };
-    (*b)[i] = x;
+    (*b)[i].tag = x.tag;
+    (*b)[i].ipay = x.ipay;
+    (*b)[i].fpay = x.fpay;
     let rp: i64 = Box::into_raw(b) as i64;
 }
 
@@ -15351,7 +16686,13 @@ fn __psa_vec_remove_h(p: ptr, i: i64) -> PsaVal {
     let n = (*b).len() as i64;
     let j = i;
     while j < n - 1 {
-        (*b)[j] = (*b)[j + 1];
+        // Field-wise shift: whole-element (*b)[j] =
+        // (*b)[j + 1] hits the same box-deref index-place
+        // corruption as __psa_vec_set_h (probe2, 2026-11-30).
+        let nx = (*b)[j + 1];
+        (*b)[j].tag = nx.tag;
+        (*b)[j].ipay = nx.ipay;
+        (*b)[j].fpay = nx.fpay;
         j = j + 1;
     }
     (*b).pop();
@@ -17303,6 +18644,26 @@ fn __psa_dyn_eq(a: PsaVal, b: PsaVal) -> bool {
 // REPLACES __psa_dyn_lt / __psa_dyn_le / __psa_dyn_gt / __psa_dyn_ge:
 // int-vs-int comparisons are exact via big_cmp whenever a tag 17
 // participates; int-vs-float uses as_float (NOTES O3 caveat).
+fn __psa_tuple_cmp(a: PsaVal, b: PsaVal) -> i64 {
+    let na = __psa_vec_len_h(a.ipay as ptr);
+    let nb = __psa_vec_len_h(b.ipay as ptr);
+    let n = na;
+    if nb < n { n = nb; };
+    let i: i64 = 0;
+    while i < n {
+        let ea = __psa_vec_get_h(a.ipay as ptr, i);
+        let eb = __psa_vec_get_h(b.ipay as ptr, i);
+        if !(__psa_dyn_eq(ea, eb)) {
+            if __psa_dyn_lt(ea, eb) { return -1; };
+            return 1;
+        };
+        i = i + 1;
+    }
+    if na < nb { return -1; };
+    if na > nb { return 1; };
+    return 0;
+}
+
 fn __psa_dyn_lt(a: PsaVal, b: PsaVal) -> bool {
     if a.tag == 17 || b.tag == 17 {
         if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) < __psa_as_float(b); };
@@ -17314,6 +18675,7 @@ fn __psa_dyn_lt(a: PsaVal, b: PsaVal) -> bool {
     };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) < 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) < 0; };
+    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) < 0; };
     panic(77012);
 }
 
@@ -17328,6 +18690,7 @@ fn __psa_dyn_le(a: PsaVal, b: PsaVal) -> bool {
     };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) <= 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) <= 0; };
+    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) <= 0; };
     panic(77012);
 }
 
@@ -17342,6 +18705,7 @@ fn __psa_dyn_gt(a: PsaVal, b: PsaVal) -> bool {
     };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) > 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) > 0; };
+    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) > 0; };
     panic(77012);
 }
 
@@ -17356,6 +18720,7 @@ fn __psa_dyn_ge(a: PsaVal, b: PsaVal) -> bool {
     };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) >= 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) >= 0; };
+    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) >= 0; };
     panic(77012);
 }
 

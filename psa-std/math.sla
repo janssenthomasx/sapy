@@ -24,6 +24,36 @@
 // returns a bigint); gcd / lcm with an i64::MIN operand
 // panic 77134 (its absolute value is not representable).
 
+// Module constants (emitter-wiring batch, N-2): CPython
+// reads math.pi / math.e / math.tau / math.inf / math.nan
+// as attributes; the emitter rewrites a bare read to these
+// zero-argument entries (and the zero-arg call form reads
+// the same symbols). pi / e / tau are the f64 values
+// nearest the mathematical constants -- bit-identical to
+// CPython's, which stores the same doubles. inf and nan
+// have no float literal form here (the SLA lexer does
+// not take a long-mantissa exponent literal), so inf is
+// computed as 1.0 / 0.0 and nan as 0.0 / 0.0 (IEEE).
+fn psa_math_pi() -> PsaVal {
+    return __psa_box_float(3.141592653589793);
+}
+
+fn psa_math_e() -> PsaVal {
+    return __psa_box_float(2.718281828459045);
+}
+
+fn psa_math_tau() -> PsaVal {
+    return __psa_box_float(6.283185307179586);
+}
+
+fn psa_math_inf() -> PsaVal {
+    return __psa_box_float(1.0 / 0.0);
+}
+
+fn psa_math_nan() -> PsaVal {
+    return __psa_box_float(0.0 / 0.0);
+}
+
 fn __psa_math_int(v: PsaVal) -> i64 {
     // CPython's integer math functions accept int (bool is
     // an int subclass); a float argument is a TypeError

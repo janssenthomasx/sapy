@@ -1,0 +1,39 @@
+import math
+import string
+import socket
+import re
+import os
+import logging
+
+print(math.pi == 3.141592653589793)
+print(math.e == 2.718281828459045)
+print(math.tau == 6.283185307179586)
+print(math.inf > 1.0)
+print((math.inf - math.inf) != (math.inf - math.inf))
+print(math.nan != math.nan)
+print(string.digits)
+print(string.ascii_lowercase)
+print(string.ascii_uppercase)
+print(string.ascii_letters)
+print(string.hexdigits)
+print(string.octdigits)
+print(string.punctuation)
+print(len(string.whitespace) == 6)
+print(len(string.printable) > 90)
+print(socket.AF_INET)
+print(socket.AF_INET6)
+print(socket.SOCK_STREAM)
+print(socket.SOCK_DGRAM)
+print(socket.SOL_SOCKET)
+print(re.IGNORECASE)
+print(re.MULTILINE)
+print(re.DOTALL)
+print(re.ASCII)
+print(re.VERBOSE)
+print(os.name)
+print(os.sep)
+print(logging.DEBUG)
+print(logging.INFO)
+print(logging.WARNING)
+print(logging.ERROR)
+print(logging.CRITICAL)

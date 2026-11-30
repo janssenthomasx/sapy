@@ -1,0 +1,20 @@
+import urllib
+
+req = urllib.Request("http://127.0.0.1:18725/hello")
+print(req.get_method())
+print(req.get_full_url())
+req.add_header("X-Probe", "1")
+print(req.get_header("X-Probe"))
+
+resp = urllib.urlopen(req)
+print(resp.getcode())
+print(resp.geturl())
+print(resp.read())
+print(resp.getheader("X-Psa"))
+print(resp.getheader("X-Missing", "dflt"))
+resp.close()
+
+r2 = urllib.urlopen("http://127.0.0.1:18725/lines")
+print(r2.readline())
+print(r2.read(3))
+r2.close()

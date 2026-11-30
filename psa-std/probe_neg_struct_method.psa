@@ -1,0 +1,4 @@
+import struct
+
+s = struct.Struct(">h")
+s.frobnicate(1)

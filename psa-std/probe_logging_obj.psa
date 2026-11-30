@@ -1,0 +1,9 @@
+import logging
+
+log = logging.getLogger("probe")
+log.set_level(logging.DEBUG)
+print(log.get_effective_level())
+log.info("hello %s", "world")
+log.warning("careful")
+log.log(logging.ERROR, "boom")
+print(logging.DEBUG)

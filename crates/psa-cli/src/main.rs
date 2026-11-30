@@ -559,13 +559,14 @@ fn merge_imports(prog: &mut ast::Program, base_dir: &Path) -> Result<(), Diagnos
 /// The psa_std modules this psa build ships (json, math,
 /// string, and the batch-3 modules csv, logging, argparse,
 /// collections, itertools, functools, bisect, heapq,
-/// base64, random, re, socket, urllib -- see
-/// psa-std/BATCH-WIRING.md).
+/// base64, random, re, socket, urllib, plus os wired by
+/// the emitter-wiring batch -- see
+/// psa-std/BATCH-WIRING.md and EMITTER-WIRING-RESULT).
 fn is_std_module(key: &str) -> bool {
     matches!(
         key,
         "json" | "math" | "string" | "csv" | "logging" | "argparse" | "collections"
-            | "itertools" | "functools" | "bisect" | "heapq" | "base64" | "random" | "re" | "socket" | "urllib" | "pickle"
+            | "itertools" | "functools" | "bisect" | "heapq" | "base64" | "random" | "re" | "socket" | "urllib" | "pickle" | "os" | "struct" | "http.client"
     )
 }
 

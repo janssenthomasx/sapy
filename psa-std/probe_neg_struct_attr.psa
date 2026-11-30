@@ -1,0 +1,4 @@
+import struct
+
+s = struct.Struct(">h")
+print(s.bogus)

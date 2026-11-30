@@ -1,0 +1,42 @@
+import socket
+
+host = "127.0.0.1"
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.bind((host, 18724))
+srv.listen(1)
+
+c = socket.socket()
+c.settimeout(2.0)
+print(c.gettimeout() == 2.0)
+c.connect((host, 18724))
+
+conn, addr = srv.accept()
+print(addr[0])
+c.sendall("ping-123")
+print(conn.recv(1024))
+conn.sendall("srv-ack")
+print(c.recv(1024))
+print(c.getpeername()[1])
+
+alias = c
+print(alias.send("ping-123"))
+print(conn.recv(1024))
+
+conn.close()
+c.close()
+srv.close()
+
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u.settimeout(2.0)
+print(u.sendto("ping-123", (host, 18722)))
+data, uaddr = u.recvfrom(1024)
+print(data)
+print(uaddr[1])
+u.close()
+
+s2 = socket.create_connection((host, 18721))
+print(s2.gettimeout())
+s2.sendall("ping-123")
+print(s2.recv(1024))
+s2.close()

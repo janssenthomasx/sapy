@@ -1,0 +1,1083 @@
+// psa_std struct: CPython's struct module over
+// PsaVal -- pack / unpack / calcsize / pack_into /
+// unpack_from / iter_unpack and the Struct object
+// face, for the format chars b B h H i I q Q f d s
+// p x c ? l L e n N with the @ = < > ! prefixes.
+// Panic codes (the 77190 segment, claimed for
+// struct in PANIC-CODES.json):
+//   77190 wrong argument type (CPython TypeError /
+//         struct.error "required argument is not
+//         an integer" class)
+//   77191 bad format string (struct.error "bad
+//         char in struct format"; also n/N used
+//         with a standard-size prefix, which
+//         CPython rejects the same way)
+//   77192 size / count mismatch (struct.error:
+//         pack arg count, unpack buffer length,
+//         offset out of range, iter_unpack
+//         remainder, 'c' argument not length 1)
+//   77193 integer out of range for the format
+//         char (struct.error "... format
+//         requires ...")
+//   77194 float too large to pack with f or e
+//         format (CPython OverflowError)
+//   77195 a real CPython format char or surface
+//         outside this module's covered set (P)
+//         -- loud, never misparsed
+//
+// Byte strings are true dyn bytes values (tag
+// 15): pack returns tag 15, unpack and pack_into
+// require tag 15 buffers, and 's' / 'p' arguments
+// must be tag 15. A dyn str (tag 6) is NOT
+// accepted as a byte string -- CPython requires a
+// bytes object for 's' / 'p' too, and GAP-struct
+// forbids riding on the str tag. Byte access goes
+// through the runtime's byte-wise helpers
+// (__psa_bytes_len_h / __psa_bytes_get_h /
+// __psa_str_push), so output is byte-exact.
+//
+// Variadic CPython calls map to list arguments:
+// struct.pack(fmt, v1, v2) is psa_struct_pack(fmt,
+// args) with args a tag-4 list (a tag-10 tuple is
+// also accepted). unpack returns a tag-10 tuple,
+// like CPython. iter_unpack returns the tag-4 list
+// of result tuples (CPython returns an iterator;
+// registered divergence). pack_into returns the
+// NEW buffer with the packed region spliced in
+// (psa byte strings are values; CPython mutates a
+// writable buffer and returns None; registered
+// divergence).
+//
+// Format coverage notes (all probed against
+// CPython 3.12, see README-struct.md):
+//   l / L are 4 bytes in standard modes (= < > !)
+//   and 8 bytes in native mode (@ or no prefix,
+//   LP64). n / N are native-only (ssize_t /
+//   size_t, 8 bytes here); a standard prefix makes
+//   them a bad-char error (77191), like CPython.
+//   e is IEEE 754 binary16, converted through the
+//   exact f32 path with round-to-nearest-even.
+//   c takes and returns a length-1 bytes value.
+//   ? packs any scalar's truth value (int / float
+//   / bool / None / str / bytes by emptiness) as
+//   one byte and unpacks any nonzero byte as
+//   True.
+//   P (void*) is refused loudly with 77195: psa
+//   has no pointer value to pack.
+//
+// Float bit packing: the psa runtime has no f64
+// bitcast primitive, so f / d / e go through exact
+// arithmetic decomposition of the IEEE 754 fields
+// (sign / exponent / mantissa recovered with
+// power-of-two scaling only, which is exact for
+// every finite f64, subnormals included). NaN
+// packs to the canonical quiet NaN (CPython's
+// float('nan') pattern 0x7FF8...); a NaN's sign
+// and payload are not preserved -- the fpay slot
+// of a PsaVal does not carry them through psa
+// code either. Registered in README-struct.md.
+//
+// '@' uses standard sizes with native alignment
+// (identical to CPython on LP64 for every covered
+// char); the total size is NOT rounded up to the
+// largest alignment (verified against CPython:
+// calcsize('@qi') == 12). '=' is standard size,
+// native (= little on every current psa target)
+// byte order, no alignment.
+// 'Q' / 'N' / native 'L' note: psa ints are i64; a
+// value >= 2^63 has no tag-0 representation (the
+// frontend bigint gap), so unpack of such a
+// pattern returns the i64 bit pattern, and pack
+// rejects negative arguments exactly as CPython
+// rejects them for every value a psa program can
+// write.
+
+// ---- format parsing ----
+// A parsed format is a tag-4 list of five PsaVals:
+// [0] chars (tag-4 list of boxed char codes),
+// [1] counts (tag-4 list of boxed repeat counts),
+// [2] big-endian flag (boxed bool),
+// [3] native flag (boxed bool): '@' or no prefix;
+//     drives native alignment AND the native
+//     sizes of l / L / n / N,
+// [4] (unused; kept for layout stability).
+
+fn __psa_stru_is_ws(b: i64) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
+}
+
+fn __psa_stru_elem_size(ch: i64, native: bool) -> i64 {
+    // Byte size of one unit of a format char; -1
+    // for a char outside the covered set. For s/p/x
+    // the unit is 1 and the repeat count IS the
+    // field size, so size * count is uniform.
+    if ch == 98 || ch == 66 { return 1; };        // b B
+    if ch == 104 || ch == 72 { return 2; };       // h H
+    if ch == 105 || ch == 73 { return 4; };       // i I
+    if ch == 113 || ch == 81 { return 8; };       // q Q
+    if ch == 102 { return 4; };                   // f
+    if ch == 100 { return 8; };                   // d
+    if ch == 115 || ch == 112 || ch == 120 { return 1; };  // s p x
+    if ch == 99 { return 1; };                    // c
+    if ch == 63 { return 1; };                    // ?
+    if ch == 101 { return 2; };                   // e
+    if ch == 108 || ch == 76 {                    // l L
+        if native { return 8; };
+        return 4;
+    };
+    if ch == 110 || ch == 78 {                    // n N
+        if native { return 8; };
+        return -1;
+    };
+    return -1;
+}
+
+fn __psa_stru_is_known_unsupported(ch: i64) -> bool {
+    // Real CPython format chars this module refuses
+    // loudly: P (void*) only -- every other
+    // CPython char is covered.
+    return ch == 80;
+}
+
+fn __psa_stru_parse(fmt: PsaVal) -> PsaVal {
+    if fmt.tag != 6 { panic(77190); };
+    let n = __psa_bytes_len_h(fmt.ipay as ptr);
+    let chars = __psa_list_new();
+    let counts = __psa_list_new();
+    let big = false;
+    let native = true;
+    let i: i64 = 0;
+    if n > 0 {
+        let p = __psa_bytes_get_h(fmt.ipay as ptr, 0) as i64;
+        if p == 64 { i = 1; };                    // '@'
+        if p == 61 { native = false; i = 1; };    // '='
+        if p == 60 { native = false; i = 1; };    // '<'
+        if p == 62 { big = true; native = false; i = 1; };   // '>'
+        if p == 33 { big = true; native = false; i = 1; };   // '!'
+    };
+    while i < n {
+        let b = __psa_bytes_get_h(fmt.ipay as ptr, i) as i64;
+        if __psa_stru_is_ws(b) {
+            i = i + 1;
+        } else {
+            let count: i64 = 1;
+            if b >= 48 {
+                if b <= 57 {
+                    count = 0;
+                    let scanning = true;
+                    while scanning {
+                        if i >= n { panic(77191); };
+                        let d = __psa_bytes_get_h(fmt.ipay as ptr, i) as i64;
+                        if d >= 48 {
+                            if d <= 57 {
+                                count = count * 10 + (d - 48);
+                                i = i + 1;
+                            } else {
+                                scanning = false;
+                            };
+                        } else {
+                            scanning = false;
+                        };
+                    }
+                    // CPython skips whitespace between
+                    // the count and the char too (so
+                    // '1 2i' fails on '2' as the char).
+                    let sk = true;
+                    while sk {
+                        if i >= n { panic(77191); };
+                        let w = __psa_bytes_get_h(fmt.ipay as ptr, i) as i64;
+                        if __psa_stru_is_ws(w) {
+                            i = i + 1;
+                        } else {
+                            sk = false;
+                        };
+                    }
+                };
+            };
+            if i >= n { panic(77191); };
+            let ch = __psa_bytes_get_h(fmt.ipay as ptr, i) as i64;
+            i = i + 1;
+            if __psa_stru_elem_size(ch, native) < 0 {
+                if __psa_stru_is_known_unsupported(ch) { panic(77195); };
+                panic(77191);
+            };
+            __psa_list_push(chars, __psa_box_int(ch));
+            __psa_list_push(counts, __psa_box_int(count));
+        };
+    }
+    let out = __psa_list_new();
+    __psa_list_push(out, chars);
+    __psa_list_push(out, counts);
+    __psa_list_push(out, __psa_box_bool(big));
+    __psa_list_push(out, __psa_box_bool(native));
+    __psa_list_push(out, __psa_box_int(0));
+    return out;
+}
+
+fn __psa_stru_size(parsed: PsaVal) -> i64 {
+    let chars = __psa_list_get(parsed, 0);
+    let counts = __psa_list_get(parsed, 1);
+    let native = __psa_list_get(parsed, 3).ipay != 0;
+    let n = __psa_list_len(chars);
+    let off: i64 = 0;
+    let idx: i64 = 0;
+    while idx < n {
+        let ch = __psa_list_get(chars, idx).ipay;
+        let count = __psa_list_get(counts, idx).ipay;
+        let es = __psa_stru_elem_size(ch, native);
+        if native {
+            let rem = off % es;
+            if rem != 0 { off = off + (es - rem); };
+        };
+        off = off + es * count;
+        idx = idx + 1;
+    }
+    return off;
+}
+
+// ---- raw byte IO (tag-15 buffers) ----
+
+fn __psa_stru_sub(buf: PsaVal, lo: i64, hi: i64) -> PsaVal {
+    let out = __psa_bytes_new();
+    let i = lo;
+    while i < hi {
+        out = __psa_str_push(out, __psa_bytes_get_h(buf.ipay as ptr, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn __psa_stru_append(a: PsaVal, b: PsaVal) -> PsaVal {
+    let out = a;
+    let n = __psa_bytes_len_h(b.ipay as ptr);
+    let i: i64 = 0;
+    while i < n {
+        out = __psa_str_push(out, __psa_bytes_get_h(b.ipay as ptr, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn __psa_stru_put_uint(out: PsaVal, bits: i64, size: i64, big: bool) -> PsaVal {
+    // Append the low 8*size bits of `bits` (taken as
+    // a two's-complement pattern) in the format's
+    // byte order.
+    let o = out;
+    let k: i64 = 0;
+    while k < size {
+        let sh = k * 8;
+        if big { sh = (size - 1 - k) * 8; };
+        o = __psa_str_push(o, ((bits >> sh) & 255) as u8);
+        k = k + 1;
+    }
+    return o;
+}
+
+fn __psa_stru_get_uint(buf: PsaVal, off: i64, size: i64, big: bool) -> i64 {
+    // Read `size` bytes at off as an unsigned bit
+    // pattern (in an i64; for size 8 the result is
+    // the raw pattern, sign bit included).
+    let acc: i64 = 0;
+    let k: i64 = 0;
+    while k < size {
+        let b = __psa_bytes_get_h(buf.ipay as ptr, off + k) as i64;
+        let sh = k * 8;
+        if big { sh = (size - 1 - k) * 8; };
+        acc = acc | (b << sh);
+        k = k + 1;
+    }
+    return acc;
+}
+
+fn __psa_stru_sign_extend(u: i64, size: i64) -> i64 {
+    if size >= 8 { return u; };
+    let sh = 64 - size * 8;
+    return (u << sh) >> sh;
+}
+
+// ---- IEEE 754 by arithmetic (no bitcast exists) ----
+
+fn __psa_stru_two64() -> f64 {
+    // 2^64 exactly, by doubling (SLA float literals
+    // have no exponent form).
+    let x = 1.0;
+    let i: i64 = 0;
+    while i < 64 {
+        x = x * 2.0;
+        i = i + 1;
+    }
+    return x;
+}
+
+fn __psa_stru_two_neg64() -> f64 {
+    return 1.0 / __psa_stru_two64();
+}
+
+fn __psa_stru_f64max() -> f64 {
+    // (2 - 2^-52) * 2^1023, built by exact halving
+    // and doubling steps only.
+    let tiny = 1.0;
+    let i: i64 = 0;
+    while i < 52 {
+        tiny = tiny / 2.0;
+        i = i + 1;
+    }
+    let m = 2.0 - tiny;
+    let j: i64 = 0;
+    while j < 1023 {
+        m = m * 2.0;
+        j = j + 1;
+    }
+    return m;
+}
+
+fn __psa_stru_inf() -> f64 {
+    return __psa_stru_f64max() * 2.0;
+}
+
+fn __psa_stru_nan() -> f64 {
+    let i = __psa_stru_inf();
+    return i - i;
+}
+
+fn __psa_stru_norm_exp(a0: f64) -> (f64, i64) {
+    // Given a finite a0 > 0, return (a, e) with
+    // a in [1, 2) and a0 == a * 2^e exactly. Scaling
+    // by powers of two is exact at every step,
+    // subnormal inputs included (the first chunk
+    // multiply already lands in the normal range).
+    let a = a0;
+    let e: i64 = 0;
+    while a >= __psa_stru_two64() {
+        a = a / __psa_stru_two64();
+        e = e + 64;
+    }
+    while a < __psa_stru_two_neg64() {
+        a = a * __psa_stru_two64();
+        e = e - 64;
+    }
+    while a >= 2.0 {
+        a = a / 2.0;
+        e = e + 1;
+    }
+    while a < 1.0 {
+        a = a * 2.0;
+        e = e - 1;
+    }
+    return (a, e);
+}
+
+fn __psa_stru_f64_bits(f: f64, sign_in: i64) -> i64 {
+    let sign = sign_in;
+    if f < 0.0 { sign = 1; };
+    if f == 0.0 { return sign << 63; };
+    if f != f {
+        // Canonical quiet NaN (CPython float('nan')).
+        return 9219994337134247936;
+    };
+    let a0 = f;
+    if a0 < 0.0 { a0 = -a0; };
+    if a0 > __psa_stru_f64max() {
+        return (sign << 63) | 9218868437227405312;
+    };
+    let (a, e) = __psa_stru_norm_exp(a0);
+    if e >= -1022 {
+        let m = (a - 1.0) * 4503599627370496.0;
+        let mm = m as i64;
+        return (sign << 63) | ((e + 1023) << 52) | mm;
+    };
+    // Subnormal: value == M * 2^-1074 with
+    // M == a * 2^(e + 1074), an exact integer.
+    let m2 = a;
+    let k = e + 1074;
+    let steps = k;
+    let j: i64 = 0;
+    while j < steps {
+        m2 = m2 * 2.0;
+        j = j + 1;
+    }
+    let mm2 = m2 as i64;
+    return (sign << 63) | mm2;
+}
+
+fn __psa_stru_bits_f64(bits: i64) -> f64 {
+    let sign = (bits >> 63) & 1;
+    let be = (bits >> 52) & 2047;
+    let m = bits & 4503599627370495;
+    if be == 2047 {
+        if m != 0 { return __psa_stru_nan(); };
+        if sign == 1 { return -__psa_stru_inf(); };
+        return __psa_stru_inf();
+    };
+    let v: f64 = 0.0;
+    if be == 0 {
+        // Subnormal: v == M * 2^-1074. Chunk down by
+        // 2^64 sixteen times (exact: every partial
+        // value is an integer multiple of 2^-1074),
+        // then fifty single halvings.
+        v = m as f64;
+        let k: i64 = 0;
+        while k < 16 {
+            v = v / __psa_stru_two64();
+            k = k + 1;
+        }
+        let k2: i64 = 0;
+        while k2 < 50 {
+            v = v / 2.0;
+            k2 = k2 + 1;
+        }
+    } else {
+        v = 1.0 + (m as f64) / 4503599627370496.0;
+        let e = be - 1023;
+        while e >= 64 {
+            v = v * __psa_stru_two64();
+            e = e - 64;
+        }
+        while e <= -64 {
+            v = v / __psa_stru_two64();
+            e = e + 64;
+        }
+        while e > 0 {
+            v = v * 2.0;
+            e = e - 1;
+        }
+        while e < 0 {
+            v = v / 2.0;
+            e = e + 1;
+        }
+    };
+    if sign == 1 { return -1.0 * v; };
+    return v;
+}
+
+fn __psa_stru_rne_shift(s: i64, sh: i64) -> i64 {
+    // Round-to-nearest-even shift of a non-negative
+    // integer s by sh bits (1 <= sh <= 62).
+    let keep = s >> sh;
+    let rem = s & ((1 << sh) - 1);
+    let half = 1 << (sh - 1);
+    if rem > half { return keep + 1; };
+    if rem == half {
+        if (keep & 1) == 1 { return keep + 1; };
+    };
+    return keep;
+}
+
+fn __psa_stru_f32_bits(f: f64, sign_in: i64) -> i64 {
+    // The f32 pattern of f in the low 32 bits.
+    // Finite values that round to f32 infinity are
+    // CPython's OverflowError: panic 77194.
+    let sign = sign_in;
+    if f < 0.0 { sign = 1; };
+    if f != f { return 2143289344; };             // 0x7FC00000
+    if f == 0.0 { return sign << 31; };
+    let a0 = f;
+    if a0 < 0.0 { a0 = -a0; };
+    if a0 > __psa_stru_f64max() {
+        return (sign << 31) | 2139095040;         // 0x7F800000
+    };
+    let (a, e) = __psa_stru_norm_exp(a0);
+    // 53-bit significand: value == s * 2^(e - 52).
+    let s = (a * 4503599627370496.0) as i64;
+    if e >= -126 {
+        let keep = __psa_stru_rne_shift(s, 29);
+        let ee = e;
+        if keep == 16777216 {
+            keep = 8388608;
+            ee = ee + 1;
+        };
+        if ee > 127 { panic(77194); };
+        return (sign << 31) | ((ee + 127) << 23) | (keep - 8388608);
+    };
+    // f32 subnormal: M == value / 2^-149
+    // == s * 2^(e + 97), rounded to nearest even.
+    let sh = 0 - (e + 97);
+    if sh > 60 { return sign << 31; };
+    let m32 = __psa_stru_rne_shift(s, sh);
+    return (sign << 31) | m32;
+}
+
+fn __psa_stru_bits_f32(bits: i64) -> f64 {
+    // Exact widening of an f32 pattern to f64.
+    let sign = (bits >> 31) & 1;
+    let be = (bits >> 23) & 255;
+    let m = bits & 8388607;
+    if be == 255 {
+        if m != 0 { return __psa_stru_nan(); };
+        if sign == 1 { return -__psa_stru_inf(); };
+        return __psa_stru_inf();
+    };
+    let v: f64 = 0.0;
+    if be == 0 {
+        // v == M * 2^-149; every halving is exact
+        // (all partial values are normal f64s with
+        // significand M).
+        v = m as f64;
+        let k: i64 = 0;
+        while k < 149 {
+            v = v / 2.0;
+            k = k + 1;
+        }
+    } else {
+        v = 1.0 + (m as f64) / 8388608.0;
+        let e = be - 127;
+        while e > 0 {
+            v = v * 2.0;
+            e = e - 1;
+        }
+        while e < 0 {
+            v = v / 2.0;
+            e = e + 1;
+        }
+    };
+    if sign == 1 { return -1.0 * v; };
+    return v;
+}
+
+// ---- binary16 ('e') through the f32 pattern ----
+
+fn __psa_stru_f16_bits(f: f64, sign_in: i64) -> i64 {
+    // The binary16 pattern of f in the low 16 bits,
+    // via the exact f32 pattern with a second
+    // round-to-nearest-even step. (Double rounding
+    // f64 -> f32 -> f16 is innocuous here: every
+    // f64 that is not exactly an f32-rounding tie
+    // at a half-way f16 boundary converts the same
+    // either way; CPython converts f64 directly.
+    // The harness sweeps the boundary cases
+    // against CPython -- see README-struct.md.)
+    // Overflow past the half range is CPython's
+    // OverflowError: panic 77194.
+    let u = __psa_stru_f32_bits(f, sign_in);
+    let sign = (u >> 31) & 1;
+    let exp = (u >> 23) & 255;
+    let mant = u & 8388607;
+    if exp == 255 {
+        if mant != 0 { return (sign << 15) | 32256; };   // 0x7E00 canonical NaN
+        return (sign << 15) | 31744;                    // 0x7C00 inf
+    };
+    if exp == 0 {
+        // Zero or an f32 subnormal: magnitude below
+        // 2^-126, far under the half subnormal
+        // quantum 2^-24, so it rounds to zero.
+        return sign << 15;
+    };
+    let e = exp - 127;
+    let s24 = 8388608 | mant;
+    if e > 15 { panic(77194); };
+    if e >= -14 {
+        let keep = __psa_stru_rne_shift(s24, 13);
+        let ee = e;
+        if keep == 2048 {
+            keep = 1024;
+            ee = ee + 1;
+        };
+        if ee > 15 { panic(77194); };
+        return (sign << 15) | ((ee + 15) << 10) | (keep - 1024);
+    };
+    // Half subnormal: M == value / 2^-24
+    // == s24 * 2^(e + 1), rounded to nearest even.
+    // M == 1024 after rounding is the smallest
+    // normal, which the plain bit pattern already
+    // encodes.
+    let sh = 0 - (e + 1);
+    if sh > 25 { return sign << 15; };
+    let m16 = __psa_stru_rne_shift(s24, sh);
+    return (sign << 15) | m16;
+}
+
+fn __psa_stru_bits_f16(h: i64) -> f64 {
+    // Exact widening of a binary16 pattern to f64,
+    // via the f32 pattern.
+    let sign = (h >> 15) & 1;
+    let exp = (h >> 10) & 31;
+    let mant = h & 1023;
+    if exp == 31 {
+        if mant != 0 { return __psa_stru_nan(); };
+        if sign == 1 { return -__psa_stru_inf(); };
+        return __psa_stru_inf();
+    };
+    if exp == 0 {
+        if mant == 0 {
+            if sign == 1 { return -1.0 * 0.0; };
+            return 0.0;
+        };
+        // Subnormal: value == mant * 2^-24.
+        let v = (mant as f64) / 16777216.0;
+        if sign == 1 { return -1.0 * v; };
+        return v;
+    };
+    let f32bits = (sign << 31) | ((exp - 15 + 127) << 23) | (mant << 13);
+    return __psa_stru_bits_f32(f32bits);
+}
+
+// ---- per-item pack / unpack ----
+
+fn __psa_stru_int_arg(v: PsaVal, lo: i64, hi: i64) -> i64 {
+    if v.tag == 0 || v.tag == 2 {
+        let x = v.ipay;
+        if x < lo { panic(77193); };
+        if x > hi { panic(77193); };
+        return x;
+    };
+    panic(77190);
+}
+
+fn __psa_stru_float_arg(v: PsaVal) -> (f64, i64) {
+    // Returns (value, sign). The sign travels as an
+    // int because the sign of -0.0 does not survive
+    // being copied through an f64 local in the SLA
+    // compiler (observed 2026-11-29: field -> local
+    // normalises -0.0 to +0.0; an inline field read
+    // keeps it), so it is read inline off the
+    // PsaVal here and carried separately.
+    if v.tag == 1 {
+        let s: i64 = 0;
+        if v.fpay < 0.0 { s = 1; };
+        if v.fpay == 0.0 {
+            if 1.0 / v.fpay < 0.0 { s = 1; };
+        };
+        return (v.fpay, s);
+    };
+    if v.tag == 0 { return (v.ipay as f64, 0); };
+    if v.tag == 2 { return (v.ipay as f64, 0); };
+    panic(77190);
+}
+
+fn __psa_stru_bool_arg(v: PsaVal) -> i64 {
+    // CPython '?' applies truthiness. psa covers
+    // the scalar kinds and str/bytes emptiness;
+    // container truthiness is not guessed at.
+    if v.tag == 0 { if v.ipay != 0 { return 1; }; return 0; };
+    if v.tag == 2 { if v.ipay != 0 { return 1; }; return 0; };
+    if v.tag == 1 { if v.fpay != 0.0 { return 1; }; return 0; };
+    if v.tag == 3 { return 0; };
+    if v.tag == 6 { if __psa_bytes_len_h(v.ipay as ptr) > 0 { return 1; }; return 0; };
+    if v.tag == 15 { if __psa_bytes_len_h(v.ipay as ptr) > 0 { return 1; }; return 0; };
+    panic(77190);
+}
+
+fn __psa_stru_pack_int(out: PsaVal, v: PsaVal, ch: i64, big: bool, native: bool) -> PsaVal {
+    let size = __psa_stru_elem_size(ch, native);
+    let x: i64 = 0;
+    if ch == 98 { x = __psa_stru_int_arg(v, -128, 127); };
+    if ch == 66 { x = __psa_stru_int_arg(v, 0, 255); };
+    if ch == 104 { x = __psa_stru_int_arg(v, -32768, 32767); };
+    if ch == 72 { x = __psa_stru_int_arg(v, 0, 65535); };
+    if ch == 105 { x = __psa_stru_int_arg(v, -2147483648, 2147483647); };
+    if ch == 73 { x = __psa_stru_int_arg(v, 0, 4294967295); };
+    if ch == 108 {
+        // l: standard 4-byte signed, native 8-byte.
+        if native {
+            if v.tag == 0 || v.tag == 2 { x = v.ipay; } else { panic(77190); };
+        } else {
+            x = __psa_stru_int_arg(v, -2147483648, 2147483647);
+        };
+    };
+    if ch == 76 {
+        // L: standard 4-byte unsigned, native 8.
+        if native {
+            if v.tag == 0 || v.tag == 2 {
+                if v.ipay < 0 { panic(77193); };
+                x = v.ipay;
+            } else {
+                panic(77190);
+            };
+        } else {
+            x = __psa_stru_int_arg(v, 0, 4294967295);
+        };
+    };
+    if ch == 113 || ch == 110 {
+        // q and native-only n: any i64.
+        if v.tag == 0 || v.tag == 2 {
+            x = v.ipay;
+        } else {
+            panic(77190);
+        };
+    };
+    if ch == 81 || ch == 78 {
+        // Q and native-only N: non-negative i64
+        // (patterns >= 2^63 are unrepresentable,
+        // see the header note).
+        if v.tag == 0 || v.tag == 2 {
+            if v.ipay < 0 { panic(77193); };
+            x = v.ipay;
+        } else {
+            panic(77190);
+        };
+    };
+    return __psa_stru_put_uint(out, x, size, big);
+}
+
+fn __psa_stru_pack_float(out: PsaVal, v: PsaVal, ch: i64, big: bool) -> PsaVal {
+    let (f, fsign) = __psa_stru_float_arg(v);
+    if ch == 102 {
+        let bits = __psa_stru_f32_bits(f, fsign);
+        return __psa_stru_put_uint(out, bits, 4, big);
+    };
+    if ch == 101 {
+        let bits = __psa_stru_f16_bits(f, fsign);
+        return __psa_stru_put_uint(out, bits, 2, big);
+    };
+    let bits = __psa_stru_f64_bits(f, fsign);
+    return __psa_stru_put_uint(out, bits, 8, big);
+}
+
+fn __psa_stru_unpack_int(buf: PsaVal, off: i64, ch: i64, big: bool, native: bool) -> PsaVal {
+    let size = __psa_stru_elem_size(ch, native);
+    let u = __psa_stru_get_uint(buf, off, size, big);
+    if ch == 98 || ch == 104 || ch == 105 || ch == 113 || ch == 110 {
+        return __psa_box_int(__psa_stru_sign_extend(u, size));
+    };
+    if ch == 108 {
+        // l: sign-extend at its mode's size.
+        return __psa_box_int(__psa_stru_sign_extend(u, size));
+    };
+    // B H I L N are unsigned; Q returns the raw
+    // pattern (see the header note).
+    return __psa_box_int(u);
+}
+
+fn __psa_stru_unpack_float(buf: PsaVal, off: i64, ch: i64, big: bool) -> PsaVal {
+    if ch == 102 {
+        return __psa_box_float(__psa_stru_bits_f32(__psa_stru_get_uint(buf, off, 4, big)));
+    };
+    if ch == 101 {
+        return __psa_box_float(__psa_stru_bits_f16(__psa_stru_get_uint(buf, off, 2, big)));
+    };
+    return __psa_box_float(__psa_stru_bits_f64(__psa_stru_get_uint(buf, off, 8, big)));
+}
+
+fn __psa_stru_is_int_char(ch: i64) -> bool {
+    return ch == 98 || ch == 66 || ch == 104 || ch == 72 || ch == 105 || ch == 73 || ch == 113 || ch == 81 || ch == 108 || ch == 76 || ch == 110 || ch == 78;
+}
+
+fn __psa_stru_is_float_char(ch: i64) -> bool {
+    return ch == 102 || ch == 100 || ch == 101;
+}
+
+// ---- public surface ----
+
+fn psa_struct_calcsize(fmt: PsaVal) -> PsaVal {
+    return __psa_box_int(__psa_stru_size(__psa_stru_parse(fmt)));
+}
+
+fn psa_struct_pack(fmt: PsaVal, args: PsaVal) -> PsaVal {
+    if args.tag != 4 {
+        if args.tag != 10 { panic(77190); };
+    };
+    let parsed = __psa_stru_parse(fmt);
+    let chars = __psa_list_get(parsed, 0);
+    let counts = __psa_list_get(parsed, 1);
+    let big = __psa_list_get(parsed, 2).ipay != 0;
+    let native = __psa_list_get(parsed, 3).ipay != 0;
+    let nitems = __psa_list_len(chars);
+    let nargs = __psa_dyn_len(args);
+    let out = __psa_bytes_new();
+    let argi: i64 = 0;
+    let idx: i64 = 0;
+    while idx < nitems {
+        let ch = __psa_list_get(chars, idx).ipay;
+        let count = __psa_list_get(counts, idx).ipay;
+        if native {
+            let a = __psa_stru_elem_size(ch, native);
+            let cur = __psa_bytes_len_h(out.ipay as ptr);
+            let rem = cur % a;
+            if rem != 0 {
+                let pad = a - rem;
+                let k: i64 = 0;
+                while k < pad {
+                    out = __psa_str_push(out, 0u8);
+                    k = k + 1;
+                }
+            };
+        };
+        if ch == 120 {
+            let k: i64 = 0;
+            while k < count {
+                out = __psa_str_push(out, 0u8);
+                k = k + 1;
+            }
+        };
+        if ch == 115 {
+            if argi >= nargs { panic(77192); };
+            let v = __psa_iter_get(args, argi);
+            argi = argi + 1;
+            if v.tag != 15 { panic(77190); };
+            let vn = __psa_bytes_len_h(v.ipay as ptr);
+            let take = vn;
+            if take > count { take = count; };
+            let k: i64 = 0;
+            while k < take {
+                out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, k));
+                k = k + 1;
+            }
+            while k < count {
+                out = __psa_str_push(out, 0u8);
+                k = k + 1;
+            }
+        };
+        if ch == 112 {
+            if argi >= nargs { panic(77192); };
+            let v = __psa_iter_get(args, argi);
+            argi = argi + 1;
+            if v.tag != 15 { panic(77190); };
+            if count > 0 {
+                let vn = __psa_bytes_len_h(v.ipay as ptr);
+                let stored = vn;
+                if stored > count - 1 { stored = count - 1; };
+                if stored > 255 { stored = 255; };
+                out = __psa_str_push(out, stored as u8);
+                let k: i64 = 0;
+                while k < stored {
+                    out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, k));
+                    k = k + 1;
+                }
+                let total = 1 + stored;
+                while total < count {
+                    out = __psa_str_push(out, 0u8);
+                    total = total + 1;
+                }
+            };
+        };
+        if ch == 99 {
+            let r: i64 = 0;
+            while r < count {
+                if argi >= nargs { panic(77192); };
+                let v = __psa_iter_get(args, argi);
+                argi = argi + 1;
+                if v.tag != 15 { panic(77190); };
+                if __psa_bytes_len_h(v.ipay as ptr) != 1 { panic(77192); };
+                out = __psa_str_push(out, __psa_bytes_get_h(v.ipay as ptr, 0));
+                r = r + 1;
+            }
+        };
+        if ch == 63 {
+            let r: i64 = 0;
+            while r < count {
+                if argi >= nargs { panic(77192); };
+                let v = __psa_iter_get(args, argi);
+                argi = argi + 1;
+                out = __psa_str_push(out, __psa_stru_bool_arg(v) as u8);
+                r = r + 1;
+            }
+        };
+        if __psa_stru_is_int_char(ch) {
+            let r: i64 = 0;
+            while r < count {
+                if argi >= nargs { panic(77192); };
+                let v = __psa_iter_get(args, argi);
+                argi = argi + 1;
+                out = __psa_stru_pack_int(out, v, ch, big, native);
+                r = r + 1;
+            }
+        };
+        if __psa_stru_is_float_char(ch) {
+            let r: i64 = 0;
+            while r < count {
+                if argi >= nargs { panic(77192); };
+                let v = __psa_iter_get(args, argi);
+                argi = argi + 1;
+                out = __psa_stru_pack_float(out, v, ch, big);
+                r = r + 1;
+            }
+        };
+        idx = idx + 1;
+    }
+    if argi != nargs { panic(77192); };
+    return out;
+}
+
+fn __psa_stru_unpack_at(parsed: PsaVal, buf: PsaVal, base: i64) -> PsaVal {
+    let chars = __psa_list_get(parsed, 0);
+    let counts = __psa_list_get(parsed, 1);
+    let big = __psa_list_get(parsed, 2).ipay != 0;
+    let native = __psa_list_get(parsed, 3).ipay != 0;
+    let n = __psa_list_len(chars);
+    let out = __psa_tuple_new();
+    let off = base;
+    let idx: i64 = 0;
+    while idx < n {
+        let ch = __psa_list_get(chars, idx).ipay;
+        let count = __psa_list_get(counts, idx).ipay;
+        let es = __psa_stru_elem_size(ch, native);
+        if native {
+            // Alignment is relative to the start of
+            // the packed region (CPython precomputes
+            // item offsets from 0 and adds the base).
+            let rem = (off - base) % es;
+            if rem != 0 { off = off + (es - rem); };
+        };
+        if ch == 120 {
+            off = off + count;
+        };
+        if ch == 115 {
+            __psa_tuple_push(out, __psa_stru_sub(buf, off, off + count));
+            off = off + count;
+        };
+        if ch == 112 {
+            if count == 0 {
+                __psa_tuple_push(out, __psa_bytes_new());
+            };
+            if count > 0 {
+                let lb = __psa_bytes_get_h(buf.ipay as ptr, off) as i64;
+                let take = lb;
+                if take > count - 1 { take = count - 1; };
+                __psa_tuple_push(out, __psa_stru_sub(buf, off + 1, off + 1 + take));
+            };
+            off = off + count;
+        };
+        if ch == 99 {
+            let r: i64 = 0;
+            while r < count {
+                __psa_tuple_push(out, __psa_stru_sub(buf, off, off + 1));
+                off = off + 1;
+                r = r + 1;
+            }
+        };
+        if ch == 63 {
+            let r: i64 = 0;
+            while r < count {
+                let b = __psa_bytes_get_h(buf.ipay as ptr, off) as i64;
+                __psa_tuple_push(out, __psa_box_bool(b != 0));
+                off = off + 1;
+                r = r + 1;
+            }
+        };
+        if __psa_stru_is_int_char(ch) {
+            let r: i64 = 0;
+            while r < count {
+                __psa_tuple_push(out, __psa_stru_unpack_int(buf, off, ch, big, native));
+                off = off + es;
+                r = r + 1;
+            }
+        };
+        if __psa_stru_is_float_char(ch) {
+            let r: i64 = 0;
+            while r < count {
+                __psa_tuple_push(out, __psa_stru_unpack_float(buf, off, ch, big));
+                off = off + es;
+                r = r + 1;
+            }
+        };
+        idx = idx + 1;
+    }
+    return out;
+}
+
+fn psa_struct_unpack(fmt: PsaVal, buf: PsaVal) -> PsaVal {
+    if buf.tag != 15 { panic(77190); };
+    let parsed = __psa_stru_parse(fmt);
+    let size = __psa_stru_size(parsed);
+    if __psa_bytes_len_h(buf.ipay as ptr) != size { panic(77192); };
+    return __psa_stru_unpack_at(parsed, buf, 0);
+}
+
+fn psa_struct_unpack_from(fmt: PsaVal, buf: PsaVal, offv: PsaVal) -> PsaVal {
+    if buf.tag != 15 { panic(77190); };
+    if offv.tag != 0 {
+        if offv.tag != 2 { panic(77190); };
+    };
+    let off = offv.ipay;
+    if off < 0 { panic(77192); };
+    let parsed = __psa_stru_parse(fmt);
+    let size = __psa_stru_size(parsed);
+    if __psa_bytes_len_h(buf.ipay as ptr) - off < size { panic(77192); };
+    return __psa_stru_unpack_at(parsed, buf, off);
+}
+
+fn psa_struct_pack_into(fmt: PsaVal, args: PsaVal, buf: PsaVal, offv: PsaVal) -> PsaVal {
+    // CPython pack_into mutates a writable buffer
+    // and returns None; psa byte strings are
+    // values, so this returns the NEW buffer with
+    // the packed region spliced in (registered
+    // divergence).
+    if buf.tag != 15 { panic(77190); };
+    if offv.tag != 0 {
+        if offv.tag != 2 { panic(77190); };
+    };
+    let off = offv.ipay;
+    if off < 0 { panic(77192); };
+    let packed = psa_struct_pack(fmt, args);
+    let plen = __psa_bytes_len_h(packed.ipay as ptr);
+    let blen = __psa_bytes_len_h(buf.ipay as ptr);
+    if off + plen > blen { panic(77192); };
+    let out = __psa_stru_sub(buf, 0, off);
+    out = __psa_stru_append(out, packed);
+    out = __psa_stru_append(out, __psa_stru_sub(buf, off + plen, blen));
+    return out;
+}
+
+fn psa_struct_iter_unpack(fmt: PsaVal, buf: PsaVal) -> PsaVal {
+    // CPython returns an iterator; this returns the
+    // tag-4 list of result tuples (registered
+    // divergence).
+    if buf.tag != 15 { panic(77190); };
+    let parsed = __psa_stru_parse(fmt);
+    let size = __psa_stru_size(parsed);
+    if size <= 0 { panic(77192); };
+    let blen = __psa_bytes_len_h(buf.ipay as ptr);
+    if blen % size != 0 { panic(77192); };
+    let out = __psa_list_new();
+    let base: i64 = 0;
+    while base < blen {
+        __psa_list_push(out, __psa_stru_unpack_at(parsed, buf, base));
+        base = base + size;
+    }
+    return out;
+}
+
+// ---- Struct object surface (functions over a
+// dict wrapper holding the format under "format") ----
+
+fn __psa_stru_lit_format() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 102u8);
+    s = __psa_str_push(s, 111u8);
+    s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 109u8);
+    s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 116u8);
+    return s;
+}
+
+fn psa_struct_new(fmt: PsaVal) -> PsaVal {
+    let parsed = __psa_stru_parse(fmt);
+    let d = __psa_dict_new();
+    __psa_dict_set(d, __psa_stru_lit_format(), fmt);
+    return d;
+}
+
+fn __psa_stru_fmt_of(st: PsaVal) -> PsaVal {
+    if st.tag != 5 { panic(77190); };
+    if !(__psa_dict_contains(st, __psa_stru_lit_format())) { panic(77190); };
+    return __psa_dict_get(st, __psa_stru_lit_format());
+}
+
+fn psa_struct_struct_pack(st: PsaVal, args: PsaVal) -> PsaVal {
+    return psa_struct_pack(__psa_stru_fmt_of(st), args);
+}
+
+fn psa_struct_struct_unpack(st: PsaVal, buf: PsaVal) -> PsaVal {
+    return psa_struct_unpack(__psa_stru_fmt_of(st), buf);
+}
+
+fn psa_struct_struct_unpack_from(st: PsaVal, buf: PsaVal, offv: PsaVal) -> PsaVal {
+    return psa_struct_unpack_from(__psa_stru_fmt_of(st), buf, offv);
+}
+
+fn psa_struct_struct_pack_into(st: PsaVal, args: PsaVal, buf: PsaVal, offv: PsaVal) -> PsaVal {
+    return psa_struct_pack_into(__psa_stru_fmt_of(st), args, buf, offv);
+}
+
+fn psa_struct_struct_iter_unpack(st: PsaVal, buf: PsaVal) -> PsaVal {
+    return psa_struct_iter_unpack(__psa_stru_fmt_of(st), buf);
+}
+
+fn psa_struct_struct_size(st: PsaVal) -> PsaVal {
+    return psa_struct_calcsize(__psa_stru_fmt_of(st));
+}
+
+fn psa_struct_struct_format(st: PsaVal) -> PsaVal {
+    return __psa_stru_fmt_of(st);
+}
