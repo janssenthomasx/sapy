@@ -22,11 +22,18 @@ print(f(1))
 
 So the refusal exists but is invisible to the structured
 diagnostics: an agent consuming `--error-format=json` learns
-nothing actionable. Suggested batch-2 fix: detect a lambda body
-referencing a non-parameter, non-global name at emit time and
-raise the already-registered PSA-E5002 with the lambda's line as
-site. Until then this case is judged at host level only and is
-excluded from the emit-level contrast suite.
+nothing actionable.
+
+Resolution (2026-11-30): PSA-E5002 is retired in place -- the
+code stays in the registry for the record and is never reused.
+The batch-2 fix once suggested here (raise PSA-E5002 at emit
+time for a lambda capturing a local) is withdrawn: the D8
+closure conversion made lambda captures legal (positive case
+cases/ok_lambda_capture.psa), so an emit-time refusal would
+contradict the language. The registry entry's note and hint
+now state the retirement. This case stays excluded from the
+emit-level contrast suite because the shape is accepted at
+emit, not refused.
 
 ## The same class covers 5 of the 13 repo `reject_*` examples
 
