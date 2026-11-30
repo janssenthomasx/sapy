@@ -1,0 +1,15 @@
+import argparse
+
+p = argparse.ArgumentParser("probe")
+p.add_argument("name")
+p.add_argument(["-n", "--num"], {"type": "int", "default": 3})
+ns = p.parse_args(["hello", "-n", "5"])
+ns.name = "changed"
+print(ns.name)
+ns.num = 42
+print(ns.num)
+ns.extra = "new"
+print(ns.extra)
+ns.num += 8
+print(ns.num)
+print(ns.name)

@@ -1518,6 +1518,12 @@ fn gen_obj_machinery(em: &Emitter) -> String {
     // is AttributeError (77069), exactly as CPython --
     // not the dict KeyError surface (77054).
     t.push_str("fn __psa_ns_getattr(v: PsaVal, name: PsaVal) -> PsaVal {\n    if v.tag != 5 { panic(77069); };\n    let j = __psa_dict_find(v, name);\n    if j < 0 { panic(77069); };\n    return __psa_vec_get_h(v.ipay as ptr, j + 1);\n}\n");
+    // TAILS: the write twin of __psa_ns_getattr -- a
+    // Namespace attribute write is a dict set on the
+    // tag-5 record (new keys included, as CPython).
+    // The tag guard mirrors __psa_setattr's 77072
+    // (attribute assignment on a non-object value).
+    t.push_str("fn __psa_ns_setattr(v: PsaVal, k: PsaVal, x: PsaVal) {\n    if v.tag != 5 { panic(77072); };\n    __psa_dict_set(v, k, x);\n}\n");
     t.push_str("fn __psa_class_getattr(obj: PsaVal, name: PsaVal) -> PsaVal {\n    let cid = __psa_obj_class(obj);\n");
     for ci in &em.classes {
         t.push_str(&format!(
@@ -7945,6 +7951,58 @@ impl Emitter {
                             }
                             return Ok(());
                         }
+                    }
+                }
+                // TAILS: an attribute write on a variable
+                // tracked as an argparse Namespace wires to
+                // the namespace setattr helper -- the
+                // Namespace is a tag-5 dict record, so the
+                // write is a dict set (CPython allows
+                // setting Namespace attributes, including
+                // new ones). This must precede the generic
+                // setattr path below: __psa_setattr only
+                // accepts tag-8 objects and panics 77072.
+                if let Expr::Name(n, _) = base {
+                    if ctx.lookup(n) == Some(Ty::Dyn)
+                        && ctx.lookup_std_obj(n) == Some(StdObj::ArgNamespace)
+                    {
+                        ctx.check_alive(n, *line, None)?;
+                        ctx.check_not_deleted(n, *line)?;
+                        self.mark_std_used(StdObj::ArgNamespace);
+                        let ntmp = self.emit_str_temp(ctx, name, *line)?;
+                        let (mut vcode, vty) = if let Expr::Str(s) = value {
+                            (self.emit_str_temp(ctx, s, *line)?, Ty::Dyn)
+                        } else if matches!(value, Expr::ListLit(_) | Expr::DictLit(_)) {
+                            (self.emit_container_temp(ctx, value, *line)?, Ty::Dyn)
+                        } else {
+                            self.emit_expr(ctx, value, *line)?
+                        };
+                        if vty != Ty::Dyn {
+                            vcode = self.box_code(vcode, vty, *line)?;
+                        }
+                        match op {
+                            None => ctx.line(&format!(
+                                "__psa_ns_setattr({}, {}, {});",
+                                n, ntmp, vcode
+                            )),
+                            Some(bop) => {
+                                let place =
+                                    format!("__psa_ns_getattr({}, {})", n, ntmp);
+                                let (code, _) = self.emit_binop(
+                                    place,
+                                    Ty::Dyn,
+                                    *bop,
+                                    vcode,
+                                    Ty::Dyn,
+                                    *line,
+                                )?;
+                                ctx.line(&format!(
+                                    "__psa_ns_setattr({}, {}, {});",
+                                    n, ntmp, code
+                                ));
+                            }
+                        }
+                        return Ok(());
                     }
                 }
                 let (bcode, bty) = self.emit_expr(ctx, base, *line)?;

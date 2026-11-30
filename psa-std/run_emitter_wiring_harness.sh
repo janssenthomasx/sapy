@@ -16,6 +16,8 @@
 #     probe_httpclient_neg_runtime.psa expecting the
 #     getheaders 77323 runtime refusal)
 #   probe_argparse_obj.psa ArgumentParser object
+#   probe_argparse_ns_write.psa Namespace attribute
+#     writes (overwrite / new key / augmented) read back
 #   probe_logging_obj.psa  Logger object (+ stderr text)
 #   probe_os.psa           os module calls (fresh cwd)
 #   probe_attrs.psa        bare module constant reads
@@ -263,6 +265,23 @@ print(len(p.format_usage()) > 0)
 print(len(p.format_help()) > 0)
 PYEOF
 
+cat > "$WORK/mirror_argparse_ns_write.py" <<'PYEOF'
+import argparse
+p = argparse.ArgumentParser("probe")
+p.add_argument("name")
+p.add_argument("-n", "--num", type=int, default=3)
+ns = p.parse_args(["hello", "-n", "5"])
+ns.name = "changed"
+print(ns.name)
+ns.num = 42
+print(ns.num)
+ns.extra = "new"
+print(ns.extra)
+ns.num += 8
+print(ns.num)
+print(ns.name)
+PYEOF
+
 cat > "$WORK/mirror_logging_obj.py" <<'PYEOF'
 import logging
 log = logging.getLogger("probe")
@@ -457,6 +476,7 @@ run_probe probe_urllib_obj "$WORK/mirror_urllib_obj.py"
 run_probe probe_struct_obj "$WORK/mirror_struct_obj.py"
 run_probe probe_httpclient_obj "$WORK/mirror_httpclient_obj.py"
 run_probe probe_argparse_obj "$WORK/mirror_argparse_obj.py"
+run_probe probe_argparse_ns_write "$WORK/mirror_argparse_ns_write.py"
 run_probe probe_os "$WORK/mirror_os.py" freshcwd
 run_probe probe_attrs "$WORK/mirror_attrs.py"
 run_probe probe_elif_temps "$WORK/mirror_elif_temps.py"
