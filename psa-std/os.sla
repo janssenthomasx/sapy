@@ -1,5 +1,6 @@
 @import "sa_std/env.sai"
 @import "sa_std/fs.sai"
+@import "sa_std/globals.sai"
 @import "sa_std/process.sai"
 
 // psa_std os (feasibility landing): the subset of
@@ -60,18 +61,17 @@ fn psa_os_chdir(path: PsaVal) -> PsaVal {
 }
 
 fn psa_os_getenv(name: PsaVal) -> PsaVal {
-    // os.getenv(name): the value, or None when the
-    // variable is not set (an empty value is a
-    // value, and returns the empty str).
+    // os.getenv(name): a lookup in the os.environ
+    // snapshot (CPython semantics: the value, or
+    // None when the variable is not in the
+    // snapshot; an empty value is a value, and
+    // returns the empty str). A variable set with
+    // os.putenv is NOT visible here, exactly as
+    // in CPython.
     __psa_os_str(name);
-    let n = __psa_str_bytes_len(name);
-    if n > 1000 { panic(77164); };
-    let buf = [0u8; 1000];
-    let i: i64 = 0;
-    while i < n { buf[i] = __psa_bytes_get_h(name.ipay as ptr, i); i = i + 1; }
-    let h = sa_env_get(PTR_BYTE_ADD(&buf, 0), n as u64);
-    if h == 0 { return PsaVal { tag: 3, ipay: 0, fpay: 0.0 }; };
-    return __psa_os_env_str(h);
+    let snap = __psa_os_env_snapshot();
+    if __psa_dict_contains(snap, name) { return __psa_dict_get(snap, name); };
+    return PsaVal { tag: 3, ipay: 0, fpay: 0.0 };
 }
 
 fn psa_os_getenv_or(name: PsaVal, fallback: PsaVal) -> PsaVal {
@@ -82,7 +82,10 @@ fn psa_os_getenv_or(name: PsaVal, fallback: PsaVal) -> PsaVal {
 }
 
 fn psa_os_setenv(name: PsaVal, value: PsaVal) -> PsaVal {
-    // os.environ[name] = value (putenv semantics).
+    // os.putenv(name, value): changes only the
+    // host environment (inherited by future
+    // subprocesses); the os.environ snapshot is
+    // NOT updated, exactly as in CPython.
     __psa_os_str(name);
     __psa_os_str(value);
     let n = __psa_str_bytes_len(name);
@@ -101,9 +104,12 @@ fn psa_os_setenv(name: PsaVal, value: PsaVal) -> PsaVal {
 }
 
 fn psa_os_unsetenv(name: PsaVal) -> PsaVal {
-    // os.unsetenv(name): removing a variable that
-    // is not set is not an error in CPython, so the
-    // host status is not consulted.
+    // os.unsetenv(name): host-only, like putenv;
+    // the snapshot is not updated either (a
+    // snapshot key therefore stays visible to
+    // getenv, as in CPython). Removing a variable
+    // that is not set is not an error in CPython,
+    // so the host status is not consulted.
     __psa_os_str(name);
     let n = __psa_str_bytes_len(name);
     if n > 1000 { panic(77164); };
@@ -114,18 +120,91 @@ fn psa_os_unsetenv(name: PsaVal) -> PsaVal {
     return PsaVal { tag: 3, ipay: 0, fpay: 0.0 };
 }
 
-fn psa_os_environ() -> PsaVal {
-    // A snapshot of os.environ as a tag-5 dict,
-    // parsed from sa_env_vars_json by the json
-    // module (this function therefore requires
-    // json.sla to be spliced into the same program;
-    // see README-os.md).
+fn __psa_os_lit_key() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 107u8);
+    s = __psa_str_push(s, 101u8);
+    s = __psa_str_push(s, 121u8);
+    return s;
+}
+
+fn __psa_os_lit_value() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 118u8);
+    s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 108u8);
+    s = __psa_str_push(s, 117u8);
+    s = __psa_str_push(s, 101u8);
+    return s;
+}
+
+fn __psa_os_environ_build() -> PsaVal {
+    // A snapshot of os.environ as a tag-5 dict.
+    // sa_env_vars_json emits a JSON array of
+    // {"key": ..., "value": ...} objects in
+    // environ order (the sa_std env contract),
+    // not a JSON object, so the parsed pairs are
+    // folded into a dict here; a repeated key
+    // keeps its last value, as in CPython. A
+    // top-level JSON object is also accepted as
+    // already being the dict. Any other shape
+    // fails loudly (77164). This function
+    // therefore requires json.sla to be spliced
+    // into the same program; see README-os.md.
     let h = sa_env_vars_json();
     if h == 0 { panic(77164); };
     let text = __psa_os_env_str(h);
     let d = psa_json_parse(text);
-    if d.tag != 5 { panic(77164); };
-    return d;
+    if d.tag == 5 { return d; };
+    if d.tag != 4 { panic(77164); };
+    let out = __psa_dict_new();
+    let n = __psa_vec_len_h(d.ipay as ptr);
+    let i: i64 = 0;
+    while i < n {
+        let e = __psa_vec_get_h(d.ipay as ptr, i);
+        if e.tag != 5 { panic(77164); };
+        if !(__psa_dict_contains(e, __psa_os_lit_key())) { panic(77164); };
+        if !(__psa_dict_contains(e, __psa_os_lit_value())) { panic(77164); };
+        let k = __psa_dict_get(e, __psa_os_lit_key());
+        let v = __psa_dict_get(e, __psa_os_lit_value());
+        if k.tag != 6 { panic(77164); };
+        if v.tag != 6 { panic(77164); };
+        __psa_dict_set(out, k, v);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn __psa_os_env_snapshot() -> PsaVal {
+    // The os.environ snapshot dict, built once on
+    // first use and kept in the sa_std globals
+    // cell "psa.envsnap" (the same globals-cell
+    // machinery the logging registry uses).
+    // Building lazily on first use rather than at
+    // program start is the one approximation of
+    // CPython's startup snapshot: a putenv issued
+    // before the first getenv / environ() call
+    // would be captured by the build.
+    let out = [0u64; 1];
+    let rc = sa_global_u64_get(STR_PTR("psa.envsnap"), STR_LEN("psa.envsnap"), &out[0]);
+    if rc == 0 { return PsaVal { tag: 5, ipay: out[0] as i64, fpay: 0.0 }; };
+    let snap = __psa_os_environ_build();
+    let already = [0u64; 1];
+    let rc2 = sa_global_u64_set_once(STR_PTR("psa.envsnap"), STR_LEN("psa.envsnap"), snap.ipay as u64, &already[0]);
+    if rc2 == 0 {
+        if already[0] == 0 { return snap; };
+    };
+    let out2 = [0u64; 1];
+    let rc3 = sa_global_u64_get(STR_PTR("psa.envsnap"), STR_LEN("psa.envsnap"), &out2[0]);
+    if rc3 != 0 { return snap; };
+    return PsaVal { tag: 5, ipay: out2[0] as i64, fpay: 0.0 };
+}
+
+fn psa_os_environ() -> PsaVal {
+    // os.environ: the snapshot dict (shared, as
+    // in CPython -- item assignment on it is
+    // visible to later getenv calls).
+    return __psa_os_env_snapshot();
 }
 
 fn psa_os_getpid() -> PsaVal {
