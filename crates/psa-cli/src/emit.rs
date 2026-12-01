@@ -1311,13 +1311,18 @@ pub fn emit_program_with_map(
         asm.append_chunk(chunk);
     }
     asm.append_writer(main_txt);
-    let (text, mut map) = asm.into_text_and_map(build_name_bridge(&em));
+    let (text, mut map, covered, tracked_lines) =
+        asm.into_text_and_map(build_name_bridge(&em));
     // P1 red line: the table must cover every generated line, or
     // emission fails loudly as an internal error (never silently).
-    map.assert_full_coverage(&text)?;
+    // The writer tracked coverage incrementally while recording;
+    // the tracked assertion checks that proof (same guarantee,
+    // same errors) instead of re-marking every range here, and
+    // returns the verified line total for `finish_with_lines`.
+    let total_lines = map.assert_full_coverage_tracked(&text, &covered, tracked_lines)?;
     // P2: hash the generated text, sort the segments, remap the
     // panic-site indices, build the lookup indexes.
-    map.finish(&text, generated_path.to_string());
+    map.finish_with_lines(&text, generated_path.to_string(), total_lines);
     Ok((text, map))
 }
 

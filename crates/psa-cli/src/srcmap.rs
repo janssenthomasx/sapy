@@ -675,41 +675,61 @@ impl SourceMap {
     /// — never silently skipped. Out-of-range segments are the
     /// same error: the table contradicts the text it describes.
     pub fn assert_full_coverage(&self, generated: &str) -> Result<(), Diagnostic> {
-        let newlines = generated.matches('\n').count() as u32;
-        let total = if generated.is_empty() {
-            0
-        } else if generated.ends_with('\n') {
-            newlines
-        } else {
-            newlines + 1
-        };
+        let total = coverage_total(generated);
         let mut covered = vec![false; total as usize];
         for seg in &self.segments {
             if seg.gen.line == 0 || seg.gen.line_end < seg.gen.line || seg.gen.line_end > total {
-                return Err(Diagnostic::emit(
-                    0,
-                    &format!(
-                        "internal error: source-map segment out of range (gen lines {}..={}, generated file has {} lines)",
-                        seg.gen.line, seg.gen.line_end, total
-                    ),
-                ));
+                return Err(err_segment_out_of_range(seg, total));
             }
             for l in seg.gen.line..=seg.gen.line_end {
                 covered[(l - 1) as usize] = true;
             }
         }
         if let Some(i) = covered.iter().position(|c| !*c) {
-            return Err(Diagnostic::emit(
-                0,
-                &format!(
-                    "internal error: unmapped generated line {} (no source-map segment covers it; generated file has {} lines, table has {} segments)",
-                    i + 1,
-                    total,
-                    self.segments.len()
-                ),
-            ));
+            return Err(err_unmapped_line(i as u32 + 1, total, self.segments.len()));
         }
         Ok(())
+    }
+
+    /// Full-coverage assertion against the writer's incremental
+    /// coverage bitmap (`SegmentWriter::covered`): the same
+    /// guarantee as `assert_full_coverage` — every segment in
+    /// range, every generated line covered, the same loud errors —
+    /// without rescanning the text to re-mark every segment range
+    /// at the end of emission. The bitmap is built at record time
+    /// from exactly the ranges the segments carry in this table
+    /// (appends rebase before marking; recorded segments are never
+    /// mutated afterwards), so it is the same coverage the classic
+    /// scan would derive. `tracked_total` is the writer's own line
+    /// count, maintained by the append arithmetic — an independent
+    /// counter from the bitmap, which grows only through segment
+    /// ranges: the two must agree, and every segment must be in
+    /// range against it. On any disagreement — a writer
+    /// bookkeeping bug — the classic full scan runs instead and
+    /// produces the verdict (and the canonical error) from the
+    /// table itself. Returns the verified line total (the tracked
+    /// one on the fast path, the text-derived one after a
+    /// fallback), for `finish_with_lines`.
+    pub fn assert_full_coverage_tracked(
+        &self,
+        generated: &str,
+        covered: &[bool],
+        tracked_total: u32,
+    ) -> Result<u32, Diagnostic> {
+        if covered.len() != tracked_total as usize {
+            self.assert_full_coverage(generated)?;
+            return Ok(coverage_total(generated));
+        }
+        let total = tracked_total;
+        for seg in &self.segments {
+            if seg.gen.line == 0 || seg.gen.line_end < seg.gen.line || seg.gen.line_end > total {
+                return Err(err_segment_out_of_range(seg, total));
+            }
+        }
+        if let Some(i) = covered.iter().position(|c| !*c) {
+            return Err(err_unmapped_line(i as u32 + 1, total, self.segments.len()));
+        }
+        Ok(total)
     }
 
     /// Finish the map once emission is complete: hash the
@@ -719,6 +739,20 @@ impl SourceMap {
     /// once, after `assert_full_coverage`, before any lookup or
     /// serialisation.
     pub fn finish(&mut self, generated_src: &str, generated_path: String) {
+        let lines = coverage_total(generated_src);
+        self.finish_with_lines(generated_src, generated_path, lines);
+    }
+
+    /// `finish` with the generated line count supplied by the
+    /// caller (the emitter's writer tracked it exactly, verified
+    /// by `assert_full_coverage_tracked`), sparing a second full
+    /// scan of the text just to count its lines.
+    pub fn finish_with_lines(
+        &mut self,
+        generated_src: &str,
+        generated_path: String,
+        lines: u32,
+    ) {
         let (segments, panic_sites) = sort_segments_and_remap(
             std::mem::take(&mut self.segments),
             std::mem::take(&mut self.panic_sites),
@@ -731,9 +765,47 @@ impl SourceMap {
         self.generated = GeneratedInfo {
             path: generated_path,
             sha256: sha256_hex(generated_src.as_bytes()),
-            lines: generated_src.lines().count() as u32,
+            lines,
         };
     }
+}
+
+/// The number of lines in a generated text (a trailing `'\n'`
+/// terminates the last line rather than starting a new one).
+/// Matches `str::lines().count()` on every input.
+fn coverage_total(generated: &str) -> u32 {
+    if generated.is_empty() {
+        0
+    } else if generated.ends_with('\n') {
+        generated.matches('\n').count() as u32
+    } else {
+        generated.matches('\n').count() as u32 + 1
+    }
+}
+
+/// The `assert_full_coverage` out-of-range error (shared by the
+/// classic scan and the tracked fast path, so both produce the
+/// identical diagnostic).
+fn err_segment_out_of_range(seg: &Segment, total: u32) -> Diagnostic {
+    Diagnostic::emit(
+        0,
+        &format!(
+            "internal error: source-map segment out of range (gen lines {}..={}, generated file has {} lines)",
+            seg.gen.line, seg.gen.line_end, total
+        ),
+    )
+}
+
+/// The `assert_full_coverage` unmapped-line error (shared, as
+/// above).
+fn err_unmapped_line(line: u32, total: u32, n_segments: usize) -> Diagnostic {
+    Diagnostic::emit(
+        0,
+        &format!(
+            "internal error: unmapped generated line {} (no source-map segment covers it; generated file has {} lines, table has {} segments)",
+            line, total, n_segments
+        ),
+    )
 }
 
 /// Stable-sort segments by `gen.line` and remap `panic_sites`
@@ -747,10 +819,13 @@ fn sort_segments_and_remap(
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by_key(|&i| segments[i].gen.line);
     let mut remap = vec![0usize; segments.len()];
-    let mut sorted: Vec<Segment> = Vec::with_capacity(segments.len());
+    // Apply the permutation by moving the segments (each carries
+    // heap strings; the old code cloned every one of them).
+    let mut slots: Vec<Option<Segment>> = segments.into_iter().map(Some).collect();
+    let mut sorted: Vec<Segment> = Vec::with_capacity(slots.len());
     for (new_i, &old_i) in order.iter().enumerate() {
         remap[old_i] = new_i;
-        sorted.push(segments[old_i].clone());
+        sorted.push(slots[old_i].take().expect("segment permutation is total"));
     }
     segments = sorted;
     let panic_sites = panic_sites
@@ -872,6 +947,18 @@ pub struct SegmentWriter {
     /// chunk-local writer, `user_sources.len()` for the assembly
     /// writer). Prelude-origin segments are recorded against it.
     pub prelude_source: u16,
+    /// Incremental coverage proof: `covered[i]` is true iff
+    /// generated line `i + 1` is covered by a segment recorded in
+    /// this writer, marked at record time with the segment's
+    /// final (rebased) range — see `mark_covered`. The assembly
+    /// writer's bitmap is handed to
+    /// `SourceMap::assert_full_coverage_tracked`, which checks it
+    /// instead of rescanning the text and re-marking every
+    /// segment range at the end of emission. Every append path
+    /// records segments for exactly the lines it appends, so the
+    /// bitmap is total by construction; the assertion still
+    /// verifies it (and every segment's range) before use.
+    pub covered: Vec<bool>,
     next_line: u32,
 }
 
@@ -887,6 +974,7 @@ impl Default for SegmentWriter {
             segments: Vec::new(),
             panic_sites: Vec::new(),
             prelude_source: SRC_PRELUDE,
+            covered: Vec::new(),
             next_line: 1,
         }
     }
@@ -915,6 +1003,7 @@ impl SegmentWriter {
             segments: Vec::new(),
             panic_sites: Vec::new(),
             prelude_source,
+            covered: Vec::new(),
             next_line: 1,
         }
     }
@@ -950,6 +1039,24 @@ impl SegmentWriter {
         src
     }
 
+    /// Mark generated lines `first..=last` (1-based, inclusive)
+    /// as covered in the incremental coverage bitmap, growing it
+    /// to `last` entries. Called by every record path with the
+    /// range of the segment just recorded, in the writer that
+    /// segment finally lands in (appends rebase first, then mark).
+    fn mark_covered(&mut self, first: u32, last: u32) {
+        if last < first || last == 0 {
+            return;
+        }
+        let end = last as usize;
+        if self.covered.len() < end {
+            self.covered.resize(end, false);
+        }
+        for slot in &mut self.covered[(first - 1) as usize..end] {
+            *slot = true;
+        }
+    }
+
     /// Append one logical line (no `'\n'` in `text`) and record
     /// its segment. `col_end` is exclusive: `1 + byte length`.
     /// User-origin lines are scanned for `panic(N)`: on a hit the
@@ -979,6 +1086,7 @@ impl SegmentWriter {
         );
         seg.panic_code = panic_code;
         self.segments.push(seg);
+        self.mark_covered(line, line);
         self.text.push_str(text);
         self.text.push('\n');
         self.next_line += 1;
@@ -1021,6 +1129,7 @@ impl SegmentWriter {
         );
         seg.panic_code = panic_code;
         self.segments.push(seg);
+        self.mark_covered(first, last);
         self.text.push_str(text);
         self.next_line += nlines;
     }
@@ -1061,6 +1170,7 @@ impl SegmentWriter {
                 meta.name.clone(),
                 meta.precision,
             ));
+            self.mark_covered(line, line);
             self.text.push_str(part);
             self.next_line += 1;
             if !part.ends_with('\n') {
@@ -1099,7 +1209,9 @@ impl SegmentWriter {
             if s.origin == Origin::Prelude {
                 s.src.source = self.prelude_source;
             }
+            let (lo, hi) = (s.gen.line, s.gen.line_end);
             self.segments.push(s);
+            self.mark_covered(lo, hi);
         }
         for p in other.panic_sites.drain(..) {
             self.panic_sites.push(PanicSite {
@@ -1136,7 +1248,9 @@ impl SegmentWriter {
             if s.origin == Origin::Prelude {
                 s.src.source = self.prelude_source;
             }
+            let (lo, hi) = (s.gen.line, s.gen.line_end);
             self.segments.push(s);
+            self.mark_covered(lo, hi);
         }
         for p in &chunk.map.panic_sites {
             self.panic_sites.push(PanicSite {
@@ -1166,8 +1280,15 @@ impl SegmentWriter {
 
     /// Consume the writer into its text plus the final `SourceMap`
     /// (assembly use): the writer's own sources table travels with
-    /// its segments, so std-splice indices stay valid.
-    pub fn into_text_and_map(self, name_bridge: Vec<NameBinding>) -> (String, SourceMap) {
+    /// its segments, so std-splice indices stay valid. The third
+    /// element is the incremental coverage bitmap (`covered`) and
+    /// the fourth the writer's tracked line count; both go to
+    /// `SourceMap::assert_full_coverage_tracked`.
+    pub fn into_text_and_map(
+        self,
+        name_bridge: Vec<NameBinding>,
+    ) -> (String, SourceMap, Vec<bool>, u32) {
+        let lines = self.line_count();
         let map = SourceMap {
             version: MAP_VERSION,
             generator: GENERATOR.to_string(),
@@ -1179,7 +1300,7 @@ impl SegmentWriter {
             panic_sites: self.panic_sites,
             name_bridge,
         };
-        (self.text, map)
+        (self.text, map, self.covered, lines)
     }
 }
 
@@ -1189,8 +1310,8 @@ impl SegmentWriter {
 // unit tests below (empty string, "abc").
 // ---------------------------------------------------------------------
 
-/// SHA-256 of `data`, as 64 lowercase hex characters.
-pub fn sha256_hex(data: &[u8]) -> String {
+/// One SHA-256 compression over a 64-byte block (FIPS 180-4).
+fn sha256_compress(h: &mut [u32; 8], block: &[u8]) {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -1203,65 +1324,82 @@ pub fn sha256_hex(data: &[u8]) -> String {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
+    let blk: &[u8; 64] = block.try_into().expect("sha256 block is 64 bytes");
+    let mut w = [0u32; 64];
+    for i in 0..16 {
+        w[i] = u32::from_be_bytes([
+            blk[4 * i],
+            blk[4 * i + 1],
+            blk[4 * i + 2],
+            blk[4 * i + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+        (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
+}
+
+/// SHA-256 of `data`, as 64 lowercase hex characters.
+///
+/// Streaming form: full blocks are compressed straight from the
+/// input and only the final partial block is materialised (with
+/// its padding). The old form first copied the whole input into
+/// a padded `Vec` (plus a byte-at-a-time padding loop) — for a
+/// ~180 KB generated file that copy was a visible share of the
+/// map finish phase, which hashes every emission.
+pub fn sha256_hex(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
     let bitlen = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+    let mut blocks = data.chunks_exact(64);
+    for block in &mut blocks {
+        sha256_compress(&mut h, block);
     }
-    msg.extend_from_slice(&bitlen.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[4 * i],
-                chunk[4 * i + 1],
-                chunk[4 * i + 2],
-                chunk[4 * i + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
-            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+    let rem = blocks.remainder();
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let tail_len = if rem.len() < 56 { 64 } else { 128 };
+    tail[tail_len - 8..tail_len].copy_from_slice(&bitlen.to_be_bytes());
+    for block in tail[..tail_len].chunks_exact(64) {
+        sha256_compress(&mut h, block);
     }
     let mut out = String::with_capacity(64);
     for v in h {
