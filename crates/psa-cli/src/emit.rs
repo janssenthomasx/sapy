@@ -194,6 +194,14 @@ pub struct Emitter {
     used_floormod: bool,
     used_vec: bool,
     used_ipow: bool,
+    /// B_panic ruling (R1964): static Int +, -, * lower to the
+    /// checked helpers __psa_iadd / __psa_isub / __psa_imul in
+    /// the runtime module; these flags gate their emission
+    /// (imul is also emitted whenever __psa_ipow is, since the
+    /// checked pow loop multiplies through it).
+    used_iadd: bool,
+    used_isub: bool,
+    used_imul: bool,
     used_math: bool,
     used_dyn: bool,
     used_file: bool,
@@ -696,6 +704,9 @@ pub fn emit_program_with_map(
         used_floormod: false,
         used_vec: false,
         used_ipow: false,
+        used_iadd: false,
+        used_isub: false,
+        used_imul: false,
         used_math: false,
         used_dyn: false,
         used_file: false,
@@ -1186,9 +1197,32 @@ pub fn emit_program_with_map(
     if em.used_dyn {
         runtime.push_str("@derive(copy)\nstruct PsaVal { tag: i64, ipay: i64, fpay: f64 }\n\nstruct PsaStage { tag: i64, ipay: i64, fpay: f64 }\n\n");
     }
-    if em.used_ipow || em.used_dyn {
+    if em.used_iadd {
         runtime.push_str(
-            "fn __psa_ipow(a: i64, e: i64) -> i64 {\n    let r = 1;\n    let b = a;\n    let n = e;\n    while n > 0 {\n        if (n & 1) == 1 { r = r * b; };\n        b = b * b;\n        n = n >> 1;\n    }\n    return r;\n}\n\n",
+            "fn __psa_iadd(a: i64, b: i64) -> i64 {\n    if b > 0 && a > 9223372036854775807 - b { panic(77080); };\n    if b < 0 && a < -9223372036854775807 - 1 - b { panic(77080); };\n    return a + b;\n}\n\n",
+        );
+    }
+    if em.used_isub {
+        runtime.push_str(
+            "fn __psa_isub(a: i64, b: i64) -> i64 {\n    if b < 0 && a > 9223372036854775807 + b { panic(77080); };\n    if b > 0 && a < -9223372036854775807 - 1 + b { panic(77080); };\n    return a - b;\n}\n\n",
+        );
+    }
+    if em.used_imul || em.used_ipow || em.used_dyn {
+        // The overflow test is the __psa_ipow2 idiom (divide the
+        // wrapped product back), with the -1 x INT_MIN corners
+        // panic-checked first so the division itself cannot trap.
+        runtime.push_str(
+            "fn __psa_imul(a: i64, b: i64) -> i64 {\n    if a == 0 || b == 0 { return 0; };\n    if a == -1 && b == -9223372036854775807 - 1 { panic(77080); };\n    if b == -1 && a == -9223372036854775807 - 1 { panic(77080); };\n    if a == -1 { return -b; };\n    if b == -1 { return -a; };\n    let r = a * b;\n    if r / a != b { panic(77080); };\n    return r;\n}\n\n",
+        );
+    }
+    if em.used_ipow || em.used_dyn {
+        // Checked (B_panic ruling, R1964): every multiply goes
+        // through __psa_imul, and the base is squared only when
+        // exponent bits remain — the old loop's final square was
+        // discarded, and checking it would falsely panic on
+        // in-range results such as 2 ** 62 (mirrors __psa_ipow2).
+        runtime.push_str(
+            "fn __psa_ipow(a: i64, e: i64) -> i64 {\n    let r = 1;\n    let b = a;\n    let n = e;\n    while n > 0 {\n        if (n & 1) == 1 { r = __psa_imul(r, b); };\n        n = n >> 1;\n        if n > 0 { b = __psa_imul(b, b); };\n    }\n    return r;\n}\n\n",
         );
     }
     if em.used_floordiv || em.used_dyn {
@@ -8241,7 +8275,12 @@ impl Emitter {
                 // result is a runtime call that mentions the target,
                 // which is exactly the register-leak shape of defect
                 // (xxvi) when assigned directly.
+                // Static Int +, -, * join //, %, ** here: they
+                // lower to helper calls that mention the target,
+                // the same register-leak shape as (xxvi).
                 let needs_temp = matches!(op, BinOp::FloorDiv | BinOp::Mod | BinOp::Pow)
+                    || (existing == Ty::Int
+                        && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul))
                     || expr_has_call(value)
                     || existing == Ty::Dyn;
                 if ty != existing {
@@ -12369,7 +12408,12 @@ impl Emitter {
                 match op {
                     UnOp::Neg => {
                         if ty == Ty::Int {
-                            Ok((format!("-({})", code), ty))
+                            // The `-` arm of the B_panic family:
+                            // negating INT_MIN overflows, so a
+                            // static Int negation is a checked
+                            // subtraction from zero (panic 77080).
+                            self.used_isub = true;
+                            Ok((format!("__psa_isub(0, {})", code), ty))
                         } else if ty == Ty::Float {
                             // True IEEE negation: SLA lowers `-(x)`
                             // to fsub(0, x), which maps +0.0 to
@@ -14773,7 +14817,26 @@ impl Emitter {
                     _ => "*",
                 };
                 match (lt, rt) {
-                    (Ty::Int, Ty::Int) => Ok((format!("({} {} {})", lc, sym, rc), Ty::Int)),
+                    // B_panic ruling (R1964): static Int arithmetic
+                    // is checked — overflow panics 77080
+                    // (OverflowError), exactly like the INT_MIN / -1
+                    // guard in __psa_floordiv. The dynamic face
+                    // (emit_dyn_binop, which promotes to bigint) and
+                    // the float arms keep their existing semantics.
+                    (Ty::Int, Ty::Int) => match op {
+                        BinOp::Add => {
+                            self.used_iadd = true;
+                            Ok((format!("__psa_iadd({}, {})", lc, rc), Ty::Int))
+                        }
+                        BinOp::Sub => {
+                            self.used_isub = true;
+                            Ok((format!("__psa_isub({}, {})", lc, rc), Ty::Int))
+                        }
+                        _ => {
+                            self.used_imul = true;
+                            Ok((format!("__psa_imul({}, {})", lc, rc), Ty::Int))
+                        }
+                    },
                     (Ty::Float, Ty::Float) => Ok((format!("({} {} {})", lc, sym, rc), Ty::Float)),
                     (Ty::Int, Ty::Float) => {
                         Ok((format!("(({} as f64) {} {})", lc, sym, rc), Ty::Float))
@@ -15455,13 +15518,19 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
 }
 
 /// Does the expression contain a call — including the helper calls that
-/// `//`, `%` (on ints) and `**` lower to?
+/// `//`, `%` (on ints) and `**` lower to, and the checked
+/// __psa_iadd / __psa_isub / __psa_imul helpers that static Int
+/// `+`, `-`, `*` lower to (float operands keep the bare operator,
+/// so counting those ops unconditionally stays a harmless
+/// over-approximation, as stmt_may_call's contract allows)?
 fn expr_has_call(e: &Expr) -> bool {
     match e {
         Expr::Call(..) | Expr::MethodCall { .. } => true,
         Expr::Bin(a, op, b) => {
-            matches!(op, BinOp::FloorDiv | BinOp::Mod | BinOp::Pow)
-                || expr_has_call(a)
+            matches!(
+                op,
+                BinOp::FloorDiv | BinOp::Mod | BinOp::Pow | BinOp::Add | BinOp::Sub | BinOp::Mul
+            ) || expr_has_call(a)
                 || expr_has_call(b)
         }
         Expr::Unary(_, a) => expr_has_call(a),
@@ -21140,4 +21209,72 @@ fn escape_sla_str(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod pow_fix_tests {
+    use super::emit_program;
+
+    fn emit(src: &str) -> (String, String) {
+        let toks = crate::lexer::lex(src).unwrap();
+        let mut p = crate::parser::Parser::new(toks);
+        let prog = p.parse_program().unwrap();
+        emit_program(&prog).unwrap()
+    }
+
+    #[test]
+    fn static_add_lowers_to_checked_helper() {
+        let (prog, runtime) = emit("x = 9223372036854775807\ny = x + 1\nprint(y)\n");
+        assert!(prog.contains("__psa_iadd(x, 1)"), "program: {}", prog);
+        assert!(
+            runtime.contains("fn __psa_iadd(a: i64, b: i64) -> i64"),
+            "runtime missing __psa_iadd"
+        );
+        assert!(runtime.contains("panic(77080)"));
+    }
+
+    #[test]
+    fn static_mul_lowers_to_checked_helper() {
+        let (prog, runtime) = emit("x = 3037000500\ny = x * x\nprint(y)\n");
+        assert!(prog.contains("__psa_imul(x, x)"), "program: {}", prog);
+        assert!(
+            runtime.contains("fn __psa_imul(a: i64, b: i64) -> i64"),
+            "runtime missing __psa_imul"
+        );
+    }
+
+    #[test]
+    fn static_pow_multiplies_through_checked_imul() {
+        let (prog, runtime) = emit("print(2 ** 100)\n");
+        assert!(prog.contains("__psa_ipow(2, 100)"), "program: {}", prog);
+        assert!(
+            runtime.contains("r = __psa_imul(r, b)"),
+            "checked __psa_ipow must multiply through __psa_imul"
+        );
+        assert!(
+            runtime.contains("fn __psa_imul(a: i64, b: i64) -> i64"),
+            "ipow must pull in __psa_imul"
+        );
+    }
+
+    #[test]
+    fn static_sub_and_unary_neg_lower_to_checked_isub() {
+        let (prog, runtime) = emit("x = 5\ny = x - 2\nz = -x\nprint(y)\nprint(z)\n");
+        assert!(prog.contains("__psa_isub(x, 2)"), "program: {}", prog);
+        assert!(prog.contains("__psa_isub(0, x)"), "program: {}", prog);
+        assert!(
+            runtime.contains("fn __psa_isub(a: i64, b: i64) -> i64"),
+            "runtime missing __psa_isub"
+        );
+    }
+
+    #[test]
+    fn float_add_keeps_bare_operator_and_no_helper() {
+        let (prog, runtime) = emit("x = 1.5\ny = x + 2.5\nprint(y)\n");
+        assert!(prog.contains("(x + 2.5)"), "program: {}", prog);
+        assert!(
+            !runtime.contains("fn __psa_iadd"),
+            "a float-only program must not pull the int helper"
+        );
+    }
 }
