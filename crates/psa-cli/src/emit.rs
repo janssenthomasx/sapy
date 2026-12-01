@@ -4550,7 +4550,7 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor.line)?;
+        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor)?;
         let sig = self.sigs.get(name).expect("ensure_fn registers a signature");
         // Parameters must be all-dynamic: the generated
         // adapter passes PsaVal arguments straight through.
@@ -4632,7 +4632,7 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor.line)?;
+        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor)?;
         let sig = self.sigs.get(name).expect("ensure_fn registers a signature");
         let ret_ok = matches!(
             sig.ret,
@@ -4695,7 +4695,7 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(key, &vec![Ty::Dyn; n], anchor.line)?;
+        self.ensure_fn(key, &vec![Ty::Dyn; n], anchor)?;
         let sig = self.sigs.get(key).expect("ensure_fn registers a signature");
         if sig.params.iter().any(|t| *t != Ty::Dyn) {
             return Err(eerr_at(Some(anchor),
@@ -4911,8 +4911,7 @@ impl Emitter {
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
         {
-            return Err(eerr(
-                def.line,
+            return Err(eerr_at(Some(def.anchor),
                 &format!(
                     "async function `{}` uses defaults or *args/**kwargs parameters, which the coroutine adapter cannot bind in psa v1 (D7)",
                     name
@@ -4928,7 +4927,7 @@ impl Emitter {
         self.defs.insert(worker_key.clone(), worker);
         self.sla_names
             .insert(worker_key.clone(), format!("{}__coro", self.sla_name(&name)));
-        self.ensure_fn(&worker_key, &vec![Ty::Dyn; n], def.line)?;
+        self.ensure_fn(&worker_key, &vec![Ty::Dyn; n], def.anchor)?;
         let id = self.register_callable(&worker_key);
         self.sigs.insert(
             name.clone(),
@@ -5725,7 +5724,11 @@ impl Emitter {
                 }
                 self.used_dyn = true;
                 let c = self.emit_dyn_value(ctx, &args[0], line)?;
-                let code = self.emit_isinstance_check(&c, &args[1], line)?;
+                let code = self.emit_isinstance_check(
+                    &c,
+                    &args[1],
+                    expr_span_start(&args[1]).unwrap_or_else(|| SourceAnchor::at(line, 0, None)),
+                )?;
                 Ok(Some((code, Ty::Bool)))
             }
             _ => unreachable!(),
@@ -5739,7 +5742,7 @@ impl Emitter {
         &self,
         code: &str,
         t: &Expr,
-        line: u32,
+        anchor: SourceAnchor,
     ) -> Result<String, Diagnostic> {
         match t {
             Expr::TupleLit(elems) => {
@@ -5748,11 +5751,15 @@ impl Emitter {
                 }
                 let mut parts = Vec::new();
                 for e in elems {
-                    parts.push(self.emit_isinstance_check(code, e, line)?);
+                    parts.push(self.emit_isinstance_check(
+                        code,
+                        e,
+                        expr_span_start(e).unwrap_or_else(|| SourceAnchor::at(anchor.line, 0, None)),
+                    )?);
                 }
                 Ok(parts.join(" || "))
             }
-            Expr::Name(n, _) => {
+            Expr::Name(n, span) => {
                 if let Some(&cid) = self.class_ids.get(n) {
                     let target = cid as i64;
                     let mut parts = Vec::new();
@@ -5779,8 +5786,8 @@ impl Emitter {
                 };
                 match bcode {
                     Some(bc) => Ok(format!("__psa_is_type({}, {})", code, bc)),
-                    None => Err(eerr(
-                        line,
+                    None => Err(eerr_at(
+                        Some(span.start),
                         &format!(
                             "isinstance() target `{}` is not a class or a builtin type name in v1",
                             n
@@ -5788,8 +5795,8 @@ impl Emitter {
                     )),
                 }
             }
-            _ => Err(eerr(
-                line,
+            _ => Err(eerr_at(
+                Some(anchor),
                 "isinstance() target must be a class, a builtin type name, or a tuple of them in v1",
             )),
         }
@@ -5841,7 +5848,7 @@ impl Emitter {
         tmp
     }
 
-    fn ensure_fn(&mut self, name: &str, arg_tys: &[Ty], line: u32) -> Result<Sig, Diagnostic> {
+    fn ensure_fn(&mut self, name: &str, arg_tys: &[Ty], anchor: SourceAnchor) -> Result<Sig, Diagnostic> {
         if let Some(sig) = self.sigs.get(name) {
             let compatible = sig.params.len() == arg_tys.len()
                 && sig
@@ -5850,8 +5857,7 @@ impl Emitter {
                     .zip(arg_tys.iter())
                     .all(|(p, a)| sig_param_compatible(*p, *a));
             if !compatible {
-                return Err(eerr(
-                    line,
+                return Err(eerr_at(Some(anchor),
                     &format!(
                         "function `{}` called with argument types {:?} but earlier inferred as {:?} (v0.1 is monomorphic: one signature per function)",
                         name, arg_tys, sig.params
@@ -5863,12 +5869,11 @@ impl Emitter {
         let def = match self.defs.get(name) {
             Some(d) => d.clone(),
             None => {
-                return Err(eerr(line, &format!("call to undefined function `{}`", name)));
+                return Err(eerr_at(Some(anchor), &format!("call to undefined function `{}`", name)));
             }
         };
         if def.param_count() != arg_tys.len() {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` takes {} arguments, called with {}",
                     name,
@@ -5878,8 +5883,7 @@ impl Emitter {
             ));
         }
         if arg_tys.iter().any(|t| *t == Ty::Str) {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 "passing a string value to a function is blocked by upstream defect (xxv): string bindings cannot be lowered on the Rust sla build-exe route (see README)",
             ));
         }
@@ -6027,8 +6031,7 @@ impl Emitter {
             // refuse loudly rather than miscompile.
             if def_calls(&def.body, name) && ret_ty != Ty::Void {
                 self.sigs.remove(name);
-                return Err(eerr(
-                    def.line,
+                return Err(eerr_at(Some(def.anchor),
                     &format!(
                         "recursive function `{}` has inferred return type {:?}; v0.1 supports recursive returns of Int only",
                         name, ret_ty
@@ -14454,7 +14457,11 @@ impl Emitter {
                     arg_codes.push(c);
                     arg_tys.push(t);
                 }
-                let sig = self.ensure_fn(&fname, &arg_tys, line)?;
+                let sig = self.ensure_fn(
+                    &fname,
+                    &arg_tys,
+                    expr_span_start(&callee).unwrap_or_else(|| SourceAnchor::at(line, 0, None)),
+                )?;
                 let ret = sig.ret.unwrap_or(Ty::Void);
                 // Static/dynamic boundary (design s3): a dynamic
                 // parameter takes any D1 scalar, boxed here; a scalar
