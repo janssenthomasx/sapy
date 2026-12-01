@@ -1057,15 +1057,18 @@ pub fn emit_program_with_map(
     // unused ones (a v1 tightening in CPython's whole-module
     // compile spirit, and loud rather than silent).
     {
-        let mut pins: Vec<(String, u32)> = Vec::new();
+        let mut pins: Vec<(String, SourceAnchor)> = Vec::new();
         for ci in &em.classes {
             for (_, key) in &ci.flat_methods {
-                let l = em.defs.get(key).map(|d| d.line).unwrap_or(0);
-                pins.push((key.clone(), l));
+                let a = em.defs
+                    .get(key)
+                    .map(|d| d.anchor)
+                    .unwrap_or_else(SourceAnchor::synthetic);
+                pins.push((key.clone(), a));
             }
         }
-        for (key, l) in &pins {
-            em.method_callable_id(key, *l)?;
+        for (key, a) in &pins {
+            em.method_callable_id(key, *a)?;
         }
     }
 
@@ -4357,17 +4360,15 @@ fn walk_stmts_match_captures(stmts: &[Stmt], out: &mut std::collections::HashSet
 fn build_class_registry(em: &mut Emitter, prog: &Program) -> Result<(), Diagnostic> {
     for c in &prog.classes {
         if em.class_ids.contains_key(&c.name) {
-            return Err(eerr(c.line, &format!("duplicate class definition `{}`", c.name)));
+            return Err(eerr_at(Some(c.anchor), &format!("duplicate class definition `{}`", c.name)));
         }
         if em.defs.contains_key(&c.name) {
-            return Err(eerr(
-                c.line,
+            return Err(eerr_at(Some(c.anchor),
                 &format!("class `{}` collides with a function of the same name (D4 v1)", c.name),
             ));
         }
         if matches!(c.name.as_str(), "print" | "range" | "len") {
-            return Err(eerr(
-                c.line,
+            return Err(eerr_at(Some(c.anchor),
                 &format!("class name `{}` collides with a builtin (D4 v1)", c.name),
             ));
         }
@@ -4375,8 +4376,7 @@ fn build_class_registry(em: &mut Emitter, prog: &Program) -> Result<(), Diagnost
             match &c.base {
                 Some(b) => {
                     let bid = em.class_ids.get(b).ok_or_else(|| {
-                        eerr(
-                            c.line,
+                        eerr_at(Some(c.anchor),
                             &format!(
                                 "base class `{}` of class `{}` is not defined yet (define the base before the subclass)",
                                 b, c.name
@@ -4392,8 +4392,7 @@ fn build_class_registry(em: &mut Emitter, prog: &Program) -> Result<(), Diagnost
             match ae {
                 Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::NoneLit => {}
                 _ => {
-                    return Err(eerr(
-                        c.line,
+                    return Err(eerr_at(Some(c.anchor),
                         &format!(
                             "class attribute `{}` of class `{}` must be a scalar literal in v1 (the runtime registry stores literals; computed class attributes are refused)",
                             an, c.name
@@ -4523,17 +4522,16 @@ impl Emitter {
     /// loud error. Functions with defaults or collection
     /// parameters cannot be values in v1 (an adapter could not
     /// bind them); direct calls to them are unaffected.
-    fn fn_val_code(&mut self, name: &str, line: u32) -> Result<(String, Ty), Diagnostic> {
+    fn fn_val_code(&mut self, name: &str, anchor: SourceAnchor) -> Result<(String, Ty), Diagnostic> {
         let def = match self.defs.get(name) {
             Some(d) => d.clone(),
-            None => return Err(eerr(line, &format!("undefined function `{}`", name))),
+            None => return Err(eerr_at(Some(anchor), &format!("undefined function `{}`", name))),
         };
         if def.vararg.is_some()
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
         {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` has defaults or *args/**kwargs parameters and cannot be used as a value yet (D3 v1 callable slice)",
                     name
@@ -4541,7 +4539,7 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(name, &vec![Ty::Dyn; n], line)?;
+        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor.line)?;
         let sig = self.sigs.get(name).expect("ensure_fn registers a signature");
         // Parameters must be all-dynamic: the generated
         // adapter passes PsaVal arguments straight through.
@@ -4558,8 +4556,7 @@ impl Emitter {
                 | Some(Ty::Void)
         );
         if sig.params.iter().any(|t| *t != Ty::Dyn) || !ret_ok {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` cannot be used as a value: callable functions are pinned to all-dynamic parameters, but it was already emitted with a different one",
                     name
@@ -4606,18 +4603,17 @@ impl Emitter {
         &mut self,
         name: &str,
         env_code: &str,
-        line: u32,
+        anchor: SourceAnchor,
     ) -> Result<(String, Ty), Diagnostic> {
         let def = match self.defs.get(name) {
             Some(d) => d.clone(),
-            None => return Err(eerr(line, &format!("undefined function `{}`", name))),
+            None => return Err(eerr_at(Some(anchor), &format!("undefined function `{}`", name))),
         };
         if def.vararg.is_some()
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
         {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` has defaults or *args/**kwargs parameters and cannot be used as a closure value yet (D8 v1 closure slice)",
                     name
@@ -4625,7 +4621,7 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(name, &vec![Ty::Dyn; n], line)?;
+        self.ensure_fn(name, &vec![Ty::Dyn; n], anchor.line)?;
         let sig = self.sigs.get(name).expect("ensure_fn registers a signature");
         let ret_ok = matches!(
             sig.ret,
@@ -4636,8 +4632,7 @@ impl Emitter {
                 | Some(Ty::Void)
         );
         if sig.params.iter().any(|t| *t != Ty::Dyn) || !ret_ok {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` cannot be used as a closure value: closure functions are pinned to all-dynamic parameters, but it was already emitted with a different one",
                     name
@@ -4672,17 +4667,16 @@ impl Emitter {
     /// the return may be Void or a static scalar -- the adapter
     /// normalises it to a dynamic value -- because methods are
     /// routinely written for effect (`__init__`, mutators).
-    fn method_callable_id(&mut self, key: &str, line: u32) -> Result<i64, Diagnostic> {
+    fn method_callable_id(&mut self, key: &str, anchor: SourceAnchor) -> Result<i64, Diagnostic> {
         let def = match self.defs.get(key) {
             Some(d) => d.clone(),
-            None => return Err(eerr(line, &format!("undefined method `{}`", key))),
+            None => return Err(eerr_at(Some(anchor), &format!("undefined method `{}`", key))),
         };
         if def.vararg.is_some()
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
         {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "method `{}` has defaults or *args/**kwargs parameters and cannot be bound as a method value yet (D4 v1 method slice; explicit base calls still work)",
                     key
@@ -4690,11 +4684,10 @@ impl Emitter {
             ));
         }
         let n = def.param_count();
-        self.ensure_fn(key, &vec![Ty::Dyn; n], line)?;
+        self.ensure_fn(key, &vec![Ty::Dyn; n], anchor.line)?;
         let sig = self.sigs.get(key).expect("ensure_fn registers a signature");
         if sig.params.iter().any(|t| *t != Ty::Dyn) {
-            return Err(eerr(
-                line,
+            return Err(eerr_at(Some(anchor),
                 &format!(
                     "method `{}` cannot be bound: it was already emitted with a non-dynamic signature",
                     key
@@ -4704,8 +4697,7 @@ impl Emitter {
         match sig.ret {
             Some(Ty::Dyn) | Some(Ty::Void) | Some(Ty::Int) | Some(Ty::Float) | Some(Ty::Bool) => {}
             other => {
-                return Err(eerr(
-                    line,
+                return Err(eerr_at(Some(anchor),
                     &format!(
                         "method `{}` returns {:?}, which cannot be normalised to a dynamic value (D4 v1)",
                         key, other
@@ -5281,7 +5273,7 @@ impl Emitter {
                         ),
                     ));
                 }
-                self.method_callable_id(&key, line)?;
+                self.method_callable_id(&key, def.anchor)?;
                 let ret = self.sigs.get(&key).and_then(|s| s.ret);
                 let mut call = format!("{}({}", self.sla_name(&key), inst);
                 for c in &codes {
@@ -10914,7 +10906,7 @@ impl Emitter {
                         // A def name in value position is a
                         // function value (D3), not a variable.
                         if self.defs.contains_key(n) {
-                            self.fn_val_code(n, line)
+                            self.fn_val_code(n, span.start)
                         } else if let Some(lit) = self.const_names.get(n).cloned() {
                             // D6: a literal name bound by a
                             // from-import evaluates at the read.
@@ -10931,7 +10923,7 @@ impl Emitter {
                     }
                 }
             }
-            Expr::FnVal(n) => self.fn_val_code(n, line),
+            Expr::FnVal(n) => self.fn_val_code(n, SourceAnchor::at(line, 0, None)),
             // D8 closures: the cell and environment nodes
             // produced by the closure-conversion pass. A
             // cell's contents are always dynamic: the stored
@@ -10964,7 +10956,7 @@ impl Emitter {
                 // positions (v0.3 gate), which is exactly the
                 // position a closure value is built in.
                 let env_code = self.emit_dyn_value(ctx, env, line)?;
-                self.closure_val_code(n, &env_code, line)
+                self.closure_val_code(n, &env_code, SourceAnchor::at(line, 0, None))
             }
             Expr::ModEnv => {
                 self.used_dyn = true;
