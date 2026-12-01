@@ -129,6 +129,35 @@ check_one_negative() {
   rm -rf "$tmp"
 }
 
+# check_one_negative_nohint <psa-file> <label> <code> <kind> <site-spec>
+# Like check_one_negative but without the hint assertions:
+# for unclassified diagnostics (PSA-E9000 & friends), which
+# carry no hint by design (no registry entry). Pins the
+# code/kind and the exact sites (line:col:role) in JSON and
+# error[<code>]: in text. Used by the block-3 desugar
+# section (desugar_cases.txt), which pins positions of
+# closure-conversion rejections.
+check_one_negative_nohint() {
+  local src="$1" label="$2" code="$3" kind="$4" spec="$5"
+  local tmp; tmp="$(mktemp -d)"
+  cp "$src" "$tmp/case.psa"
+  if (cd "$tmp" && "$PSA" emit case.psa >/dev/null 2>t.err); then
+    note_fail "$label: negative accepted in text mode"
+  elif ! head -1 "$tmp/t.err" | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 "$tmp/t.err")"
+  else
+    note_pass "$label text"
+  fi
+  if (cd "$tmp" && "$PSA" --error-format=json emit case.psa >/dev/null 2>j.err); then
+    note_fail "$label: negative accepted in JSON mode"
+  elif ! check_json_diag "$tmp/j.err" "$code" "$kind" 1 "$spec"; then
+    note_fail "$label: JSON diagnostic mismatch ($(head -c 200 "$tmp/j.err"))"
+  else
+    note_pass "$label json"
+  fi
+  rm -rf "$tmp"
+}
+
 # check_one_clean <psa-file> <label>
 # Asserts the file emits cleanly (rc=0, empty stderr) in both
 # formats, run in a scratch dir.
@@ -158,6 +187,21 @@ while read -r _tag name code kind spec; do
   check_one_negative "$neg" "$name" "$code" "$kind" "${spec:-}"
   check_one_clean "$ok" "$name legal-twin"
 done < cases.txt
+
+# ---- block 3 slice 2: desugar-stage (closure-conversion)
+# negatives (desugar_cases.txt). The messages are
+# unclassified (PSA-E9000 -- no registry entry, hence no
+# hint by design), so this section pins position only:
+# code/kind/exact sites with columns, in both formats,
+# plus each legal twin emitting cleanly.
+while IFS='|' read -r tag name code kind spec; do
+  [ -z "${tag:-}" ] && continue
+  case "$tag" in \#*) continue;; esac
+  if [ "$tag" = "neg" ]; then
+    check_one_negative_nohint "cases/neg_${name}.psa" "desugar $name" "$code" "$kind" "$spec"
+    check_one_clean "cases/ok_${name}.psa" "desugar $name legal-twin"
+  fi
+done < desugar_cases.txt
 
 # ---- batch 2: bench corpus rejects, pinned at the corpus files
 CORPUS="${PSA_CORPUS:-/media/vdb/psa-bench/corpus}"

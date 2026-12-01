@@ -707,6 +707,32 @@ fn eerr_ctx(ctx: &Ctx, line: u32, msg: &str) -> Diagnostic {
     }
 }
 
+/// `eerr` with the position of the AST node that offends
+/// (diag block 3, desugar group): the closure-conversion
+/// passes (`convert_scope` / `convert_function` / the `Rw`
+/// rewriter) run before any `Ctx` exists, so the column
+/// cannot come from `Ctx.diag_anchor` the way `eerr_ctx`
+/// gets it -- the nodes themselves carry the anchor
+/// (`Stmt::anchor`, `Func::anchor`, or a declaring statement
+/// found again by `declared_anchor` / `match_capture_anchor`).
+/// The guard is the whole contract, same discipline as
+/// `eerr_ctx`: a synthetic anchor (line 0 -- the node was
+/// compiler-built, e.g. `PublishModEnv`) or a column-less
+/// anchor (col 0 -- a lambda's line-only position) never
+/// yields a column, and a missing anchor (the finder could
+/// not locate the node) keeps the diagnostic position-less.
+/// A position is never invented for a node the parser did
+/// not anchor.
+fn eerr_at(anchor: Option<SourceAnchor>, msg: &str) -> Diagnostic {
+    match anchor {
+        Some(a) if !a.is_synthetic() && a.col >= 1 => {
+            Diagnostic::emit(a.line, msg).with_col(a.col)
+        }
+        Some(a) if !a.is_synthetic() => Diagnostic::emit(a.line, msg),
+        _ => Diagnostic::emit(0, msg),
+    }
+}
+
 /// Stage B: the runtime module every emitted program imports.
 /// The driver (main.rs) writes this text beside the emitted
 /// `.sla` under RUNTIME_FILE_NAME; its first line is
@@ -2863,6 +2889,187 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     }
 }
 
+/// D8 (diag block 3): the anchor of the first `global` /
+/// `nonlocal` statement, in `collect_declared` traversal
+/// order, that declares `name` -- or, with `name == None`,
+/// the first statement of the selected kind at all. The
+/// scope-analysis rejections in `convert_scope` are about
+/// a declaration the parser anchored; this finds that node
+/// again so the diagnostic can point at it. Returns `None`
+/// when no such statement exists (not expected for names
+/// out of `collect_declared` over the same body; the caller
+/// then keeps the diagnostic position-less rather than
+/// inventing a position).
+fn declared_anchor(
+    stmts: &[Stmt],
+    name: Option<&str>,
+    want_nonlocal: bool,
+) -> Option<SourceAnchor> {
+    let declares = |names: &[String]| -> bool {
+        match name {
+            None => true,
+            Some(n) => names.iter().any(|x| x.as_str() == n),
+        }
+    };
+    for s in stmts {
+        match s {
+            Stmt::Global { names, anchor, .. } if !want_nonlocal && declares(names) => {
+                return Some(*anchor);
+            }
+            Stmt::Nonlocal { names, anchor, .. } if want_nonlocal && declares(names) => {
+                return Some(*anchor);
+            }
+            Stmt::If { arms, els, .. } => {
+                for (_, b) in arms {
+                    if let Some(a) = declared_anchor(b, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = els {
+                    if let Some(a) = declared_anchor(b, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::While { body, els, .. }
+            | Stmt::ForRange { body, els, .. }
+            | Stmt::ForEach { body, els, .. } => {
+                if let Some(a) = declared_anchor(body, name, want_nonlocal) {
+                    return Some(a);
+                }
+                if let Some(b) = els {
+                    if let Some(a) = declared_anchor(b, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::With { body, .. } => {
+                if let Some(a) = declared_anchor(body, name, want_nonlocal) {
+                    return Some(a);
+                }
+            }
+            Stmt::Try {
+                body,
+                handlers,
+                els,
+                finally,
+                ..
+            } => {
+                if let Some(a) = declared_anchor(body, name, want_nonlocal) {
+                    return Some(a);
+                }
+                for h in handlers {
+                    if let Some(a) = declared_anchor(&h.body, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = els {
+                    if let Some(a) = declared_anchor(b, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = finally {
+                    if let Some(a) = declared_anchor(b, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::Match { cases, .. } => {
+                for c in cases {
+                    if let Some(a) = declared_anchor(&c.body, name, want_nonlocal) {
+                        return Some(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// D8 (diag block 3): the anchor of the first `match`
+/// statement, in `walk_stmts_match_captures` traversal
+/// order, one of whose case patterns captures `name` --
+/// the offending node for `convert_scope`'s rejection of
+/// a match capture that is also captured by a nested
+/// function. Returns `None` when no such statement exists
+/// (the caller then keeps the diagnostic position-less).
+fn match_capture_anchor(stmts: &[Stmt], name: &str) -> Option<SourceAnchor> {
+    for s in stmts {
+        match s {
+            Stmt::Match {
+                cases, anchor, ..
+            } => {
+                for c in cases {
+                    if pattern_captures(&c.pattern).iter().any(|n| n.as_str() == name) {
+                        return Some(*anchor);
+                    }
+                    if let Some(a) = match_capture_anchor(&c.body, name) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::If { arms, els, .. } => {
+                for (_, b) in arms {
+                    if let Some(a) = match_capture_anchor(b, name) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = els {
+                    if let Some(a) = match_capture_anchor(b, name) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::While { body, els, .. }
+            | Stmt::ForRange { body, els, .. }
+            | Stmt::ForEach { body, els, .. } => {
+                if let Some(a) = match_capture_anchor(body, name) {
+                    return Some(a);
+                }
+                if let Some(b) = els {
+                    if let Some(a) = match_capture_anchor(b, name) {
+                        return Some(a);
+                    }
+                }
+            }
+            Stmt::With { body, .. } => {
+                if let Some(a) = match_capture_anchor(body, name) {
+                    return Some(a);
+                }
+            }
+            Stmt::Try {
+                body,
+                handlers,
+                els,
+                finally,
+                ..
+            } => {
+                if let Some(a) = match_capture_anchor(body, name) {
+                    return Some(a);
+                }
+                for h in handlers {
+                    if let Some(a) = match_capture_anchor(&h.body, name) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = els {
+                    if let Some(a) = match_capture_anchor(b, name) {
+                        return Some(a);
+                    }
+                }
+                if let Some(b) = finally {
+                    if let Some(a) = match_capture_anchor(b, name) {
+                        return Some(a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// D8: convert one scope (a function body, or the module
 /// top level when `is_module`). `chain` holds the enclosing
 /// scopes' bound sets, module first; it is empty for the
@@ -2887,30 +3094,30 @@ fn convert_scope(
     collect_declared(&body, &mut dglobal, &mut dnonlocal);
     for n in &dglobal {
         if dnonlocal.contains(n) {
-            return Err(eerr(
-                0,
+            return Err(eerr_at(
+                declared_anchor(&body, Some(n.as_str()), false),
                 &format!("name `{}` is both global and nonlocal (CPython raises SyntaxError)", n),
             ));
         }
         if params.iter().any(|p| p == n) {
-            return Err(eerr(
-                0,
+            return Err(eerr_at(
+                declared_anchor(&body, Some(n.as_str()), false),
                 &format!("name `{}` is a parameter and declared global (CPython raises SyntaxError)", n),
             ));
         }
     }
     for n in &dnonlocal {
         if params.iter().any(|p| p == n) {
-            return Err(eerr(
-                0,
+            return Err(eerr_at(
+                declared_anchor(&body, Some(n.as_str()), true),
                 &format!("name `{}` is a parameter and declared nonlocal (CPython raises SyntaxError)", n),
             ));
         }
     }
     if is_module {
         if !dnonlocal.is_empty() {
-            return Err(eerr(
-                0,
+            return Err(eerr_at(
+                declared_anchor(&body, None, true),
                 "nonlocal declaration not allowed at module level (CPython raises SyntaxError)",
             ));
         }
@@ -2922,8 +3129,8 @@ fn convert_scope(
     }
     for n in &dnonlocal {
         if resolve_chain(chain, n) != 1 {
-            return Err(eerr(
-                0,
+            return Err(eerr_at(
+                declared_anchor(&body, Some(n.as_str()), true),
                 &format!(
                     "no binding for nonlocal `{}` found in any enclosing function scope (CPython raises SyntaxError)",
                     n
@@ -2969,8 +3176,8 @@ fn convert_scope(
                 }
                 Site::Def(f) => {
                     if f.is_async {
-                        return Err(eerr(
-                            f.line,
+                        return Err(eerr_at(
+                            Some(f.anchor),
                             &format!(
                                 "nested async def `{}` is not supported yet (D8 v1 closures)",
                                 f.name
@@ -2978,8 +3185,8 @@ fn convert_scope(
                         ));
                     }
                     if func_is_generator(f) {
-                        return Err(eerr(
-                            f.line,
+                        return Err(eerr_at(
+                            Some(f.anchor),
                             &format!(
                                 "nested generator def `{}` cannot capture yet (D8 v1 closures)",
                                 f.name
@@ -2989,6 +3196,7 @@ fn convert_scope(
                     (f.clone(), f.name.clone(), true, f.line)
                 }
             };
+            let site_anchor = raw.anchor;
             let (mut cfunc, cneeded, cglobals) =
                 convert_function(conv, raw, &child_chain, module_bound)?;
             for n in cglobals {
@@ -3025,8 +3233,8 @@ fn convert_scope(
                         needed.push(n.clone());
                     }
                 } else {
-                    return Err(eerr(
-                        line,
+                    return Err(eerr_at(
+                        Some(site_anchor),
                         "internal error: a nested function needs a name that resolves nowhere",
                     ));
                 }
@@ -3122,8 +3330,8 @@ fn convert_scope(
         walk_stmts_match_captures(&body, &mut caps);
         for n in &caps {
             if cellified.contains(n) {
-                return Err(eerr(
-                    0,
+                return Err(eerr_at(
+                    match_capture_anchor(&body, n),
                     &format!(
                         "match pattern captures `{}`, which is also captured by a nested function; binding a cell variable through a match pattern is not supported yet (D8 v1)",
                         n
@@ -3230,8 +3438,8 @@ fn convert_function(
                 }
             });
             if has_lambda {
-                return Err(eerr(
-                    nf.line,
+                return Err(eerr_at(
+                    Some(nf.anchor),
                     "a lambda in a parameter default value is not supported yet (D8 v1 closures)",
                 ));
             }
@@ -3245,8 +3453,8 @@ fn convert_function(
     nf.body = body;
     if !out.needed.is_empty() {
         if nf.params.iter().any(|(n, _)| n == ENV_PARAM) {
-            return Err(eerr(
-                nf.line,
+            return Err(eerr_at(
+                Some(nf.anchor),
                 "a function that captures cannot have a parameter named `__psa_env` (reserved for the closure environment)",
             ));
         }
@@ -3717,8 +3925,8 @@ impl<'a> Rw<'a> {
                 let mut new_targets: Vec<(String, Option<Expr>)> = Vec::new();
                 for (n, idx) in targets {
                     if !matches!(self.classify(&n), Cl::Plain) {
-                        return Err(eerr(
-                            line,
+                        return Err(eerr_at(
+                            Some(anchor),
                             &format!(
                                 "`del {}` on a captured, global or nonlocal variable is not supported yet (D8 v1 closures)",
                                 n
@@ -3821,8 +4029,8 @@ impl<'a> Rw<'a> {
             Stmt::Def(f) => {
                 let cr = self.take_site(true, f.line)?;
                 if cr.src_name != f.name {
-                    return Err(eerr(
-                        f.line,
+                    return Err(eerr_at(
+                        Some(f.anchor),
                         "internal error: closure conversion def site name mismatch",
                     ));
                 }
@@ -3836,9 +4044,9 @@ impl<'a> Rw<'a> {
             Stmt::Break { line, anchor} => main.push(Stmt::Break { line, anchor}),
             Stmt::Continue { line, anchor} => main.push(Stmt::Continue { line, anchor}),
             Stmt::Pass { line, anchor} => main.push(Stmt::Pass { line, anchor}),
-            Stmt::PublishModEnv { .. } => {
-                return Err(eerr(
-                    0,
+            Stmt::PublishModEnv { anchor, .. } => {
+                return Err(eerr_at(
+                    Some(anchor),
                     "internal error: PublishModEnv reached the closure rewriter (it is produced after rewriting)",
                 ));
             }

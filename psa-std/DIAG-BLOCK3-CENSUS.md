@@ -6,6 +6,10 @@ site 的 `col` 为 null（或无列）的存量。方法：逐 funnel 静态普�
 （构造点按其包装函数归类，emit.rs 另按「包围函数是否有 `ctx: &mut Ctx`」细分），
 并以 tests-diag 13 个钉死负例的 JSON 输出做运行时对照。
 
+第 2 切片（desugar 组 16 点）已于同日在分支 `diag-block3-slice2`
+（基线 b6029761）处置：13 点改从节点 anchor 取位、3 点逐点登记理由
+保留，保留总账 160 → **147**。详见 §3 与 DIAG-BLOCK3-SLICE2-RESULT.md。
+
 ## 1. 基线总账（018386d）
 
 | # | 构造 funnel | 构造点数 | 基线列状态 | 本块处置 |
@@ -22,7 +26,9 @@ site 的 `col` 为 null（或无列）的存量。方法：逐 funnel 静态普�
 | 10 | hostdiag.rs `MappingOutcome.psa_col: None` | 2 构造 | 设计如此 | 非诊断 site：Unmapped/FunctionLevel 即「未能定点」；可映射时由 segment 填列（hostdiag.rs:806） |
 
 合计「构造时列缺失」点位：363 + 79 + 1 + 65 + 7 + 7 + 2 = **524**。
-本块修复 **364**（#1 的 363 + #3 的 1 个构造/4 个调用点），保留 **160**。
+第 1 切片修复 **364**（#1 的 363 + #3 的 1 个构造/4 个调用点），保留 160；
+第 2 切片（desugar 组，属 #2 的子集）再修复 **13**，累计修复 **377**，
+保留 **147**。
 
 ## 2. 本块修复面
 
@@ -66,7 +72,28 @@ site 的 `col` 为 null（或无列）的存量。方法：逐 funnel 静态普�
   cases.txt 保持 `4:error` 行级钉法。闭包转换/desugar 组 16
   （convert_scope 10、convert_function 2、rewrite_stmt 3、rewrite_expr 1）
   在任何 Ctx 存在之前跑 AST，节点 anchor 尚在但修复形态不同（从节点取
-  anchor 而非 Ctx）。程序级 3（emit_program_with_map 的重复 def/class，
+  anchor 而非 Ctx）——**第 2 切片已处置**（分支 `diag-block3-slice2`，
+  DIAG-BLOCK3-SLICE2-RESULT.md）：新增 `eerr_at(Option<SourceAnchor>)`
+  （与 eerr_ctx 同守卫：synthetic / col = 0 / 无 anchor 一律不给列），
+  13 点改从节点 anchor 取位（声明类 5 点经 `declared_anchor` 按
+  collect_declared 同序遍历找回声明语句；match 捕获 1 点经
+  `match_capture_anchor` 找回 match 语句；嵌套 def 2 点与子作用域
+  resolves-nowhere 1 点用 `Func::anchor`；convert_function 2 点用
+  `Func::anchor`；rewrite_stmt 的 del 1 点用语句 anchor、def 错位
+  1 点用 `Func::anchor`）。3 点保留 null，逐点理由：其一
+  convert_scope 的 site count mismatch（内部遍历发散不变量，作用域
+  整体无单一肇事节点，给任何节点位置都是编造）；其二 rewrite_stmt
+  的 PublishModEnv 内部错（该节点由 convert_scope 以 synthetic
+  anchor 构造、无用户源码位，已改走 `eerr_at(Some(anchor))`、由守卫
+  结构性保持无位）；其三 rewrite_expr 的 MethodCall 捕获变量错
+  （`Expr::MethodCall` 节点本身无 span、obj 只是字符串，包围语句
+  anchor 未穿线进 rewrite_expr——属 span-threading 形态，留待后续
+  切片）。desugar 组运行时实证（JSON，基线 b6029761 → 修复后）：
+  param+global 0/null → 2:5、nonlocal 无绑定 0/null → 2:5、
+  global+nonlocal 0/null → 2:5、模块级 nonlocal 0/null → 1:1、
+  del 捕获变量 5/null → 5:5、参数默认值 lambda 1/null → 1:1；
+  tests-diag 新增 desugar 段钉死 param_global `2:5:error`
+  （基线二进制下该钉 FAIL、修复后 PASS）。程序级 3（emit_program_with_map 的重复 def/class，
   节点有 Stmt::anchor 可用，属可做的小跟进）。另 14 点为普查脚本把
   生成代码模板串误判为函数名（`__psa_*` 7）与包围判定失败（7），
   实体同属帮手/代码生成组，处置相同。
