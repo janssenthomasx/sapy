@@ -364,7 +364,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     }
                     let text: String = src[start..pos].chars().filter(|&ch| ch != '_').collect();
                     if is_float {
-                        let v: f64 = text.parse().map_err(|_| err(tok_line, "bad float literal"))?;
+                        let v: f64 = text.parse().map_err(|_| err_at(tok_line, tok_col, src, "bad float literal"))?;
                         out.push(Token { tok: Tok::Float(v), line: tok_line, col: tok_col, col_byte: tok_col_byte });
                     } else {
                         match text.parse::<i64>() {
@@ -863,8 +863,10 @@ fn scan_bytes_literal(
                         ndig += 1;
                     }
                     if v > 255 {
-                        return Err(err(
+                        return Err(err_at(
                             start_line,
+                            start_col,
+                            src,
                             "octal escape in bytes literal is larger than \\377 (one byte)",
                         ));
                     }
@@ -1108,7 +1110,7 @@ fn scan_fstring_body(
             if !lit.is_empty() {
                 parts.push(FPart::Lit(std::mem::take(&mut lit)));
             }
-            parts.push(split_fstr_field(&src[start..i - 1], marker, line)?);
+            parts.push(split_fstr_field(&src[start..i - 1], marker, line, col_at(src, start).0, src)?);
             *pos = i;
             continue;
         }
@@ -1139,13 +1141,15 @@ fn split_fstr_field(
     field: &str,
     marker: Option<(usize, u8)>,
     line: u32,
+    field_col: u32,
+    src: &str,
 ) -> Result<FPart, Diagnostic> {
     let (at, kind) = match marker {
         Some(m) => m,
         None => {
             let expr_src = field.trim().to_string();
             if expr_src.is_empty() {
-                return Err(err(line, "empty {} in f-string"));
+                return Err(err_at(line, field_col, src, "empty {} in f-string"));
             }
             return Ok(FPart::Expr(expr_src));
         }
@@ -1156,7 +1160,7 @@ fn split_fstr_field(
     // every slice here lands on a char boundary.
     let expr_src = field[..at].trim().to_string();
     if expr_src.is_empty() {
-        return Err(err(line, "empty {} in f-string"));
+        return Err(err_at(line, field_col, src, "empty {} in f-string"));
     }
     // Parse a conversion tail (the text just after a '!'):
     // exactly one of r/s/a, then either the end of the field
@@ -1164,11 +1168,15 @@ fn split_fstr_field(
     fn parse_conv_tail(
         tail: &str,
         line: u32,
+        conv_col: u32,
+        src: &str,
     ) -> Result<(char, Option<String>), Diagnostic> {
         let tb = tail.as_bytes();
         if tb.is_empty() || !matches!(tb[0], b'r' | b's' | b'a') {
-            return Err(err(
+            return Err(err_at(
                 line,
+                conv_col,
+                src,
                 "invalid f-string conversion (only !r, !s and !a are supported)",
             ));
         }
@@ -1179,7 +1187,7 @@ fn split_fstr_field(
         } else if let Some(spec) = rest.strip_prefix(':') {
             Ok((conv, Some(spec.to_string())))
         } else {
-            Err(err(line, "expected ':' or '}' after f-string conversion"))
+            Err(err_at(line, conv_col + 1, src, "expected ':' or '}' after f-string conversion"))
         }
     }
     match kind {
@@ -1190,7 +1198,7 @@ fn split_fstr_field(
             spec: Some(field[at + 1..].to_string()),
         }),
         b'!' => {
-            let (conv, spec) = parse_conv_tail(&field[at + 1..], line)?;
+            let (conv, spec) = parse_conv_tail(&field[at + 1..], line, field_col + field[..at + 1].chars().count() as u32, src)?;
             Ok(FPart::Fmt {
                 src: expr_src,
                 conv: Some(conv),
@@ -1214,7 +1222,7 @@ fn split_fstr_field(
                     spec: None,
                 })
             } else if let Some(ct) = tail.strip_prefix('!') {
-                let (conv, spec) = parse_conv_tail(ct, line)?;
+                let (conv, spec) = parse_conv_tail(ct, line, field_col + field[..field.len() - tail.len() + 1].chars().count() as u32, src)?;
                 Ok(FPart::Fmt {
                     src: expr_src,
                     conv: Some(conv),
@@ -1229,8 +1237,10 @@ fn split_fstr_field(
                     spec: Some(spec.to_string()),
                 })
             } else {
-                Err(err(
+                Err(err_at(
                     line,
+                    field_col + field[..field.len() - tail.len()].chars().count() as u32,
+                    src,
                     "expected '!', ':' or '}' after '=' in f-string debug field",
                 ))
             }
