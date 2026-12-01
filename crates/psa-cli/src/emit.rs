@@ -2450,6 +2450,7 @@ struct ChildResult {
     is_def: bool,
     src_name: String,
     line: u32,
+    anchor: SourceAnchor,
 }
 
 fn scan_stmts(
@@ -3225,6 +3226,7 @@ fn convert_scope(
                 is_def,
                 src_name,
                 line,
+                anchor: site_anchor,
             });
             for n in &cneeded {
                 if bound_ref.contains(n) {
@@ -3379,6 +3381,7 @@ fn convert_scope(
         site_idx: 0,
         shadow: Vec::new(),
         hoist_forbidden: false,
+        hoist_anchor: SourceAnchor::synthetic(),
     };
     let new_body = rw.rewrite_stmts(body)?;
     let needed = rw.needed;
@@ -3554,6 +3557,7 @@ struct Rw<'a> {
     site_idx: usize,
     shadow: Vec<std::collections::HashSet<String>>,
     hoist_forbidden: bool,
+    hoist_anchor: SourceAnchor,
 }
 
 impl<'a> Rw<'a> {
@@ -3665,8 +3669,7 @@ impl<'a> Rw<'a> {
                     Box::new(Expr::Int(i as i64)),
                 ExprSpan::synthetic()));
             } else {
-                return Err(eerr(
-                    cr.line,
+                return Err(eerr_at(Some(cr.anchor),
                     "internal error: a nested function's capture resolves in no enclosing scope",
                 ));
             }
@@ -3674,13 +3677,13 @@ impl<'a> Rw<'a> {
         Ok(Expr::ClosureVal(cr.key.clone(), Box::new(Expr::ListLit(elems))))
     }
 
-    fn take_site(&mut self, is_def: bool, line: u32) -> Result<ChildResult, Diagnostic> {
+    fn take_site(&mut self, is_def: bool, anchor: SourceAnchor) -> Result<ChildResult, Diagnostic> {
         let cr = self.sites.get(self.site_idx).ok_or_else(|| {
-            eerr(line, "internal error: closure conversion ran out of child sites")
+            eerr_at(Some(anchor), "internal error: closure conversion ran out of child sites")
         })?;
-        if cr.is_def != is_def || cr.line != line {
-            return Err(eerr(
-                line,
+        if cr.is_def != is_def || cr.line != anchor.line {
+            return Err(eerr_at(
+                Some(anchor),
                 "internal error: closure conversion site order mismatch (scanner/rewriter traversal diverged)",
             ));
         }
@@ -3691,6 +3694,7 @@ impl<'a> Rw<'a> {
             is_def: cr.is_def,
             src_name: cr.src_name.clone(),
             line: cr.line,
+            anchor: cr.anchor,
         })
     }
 
@@ -3773,9 +3777,12 @@ impl<'a> Rw<'a> {
             }
             Stmt::While { cond, body, els, line, anchor} => {
                 let saved = self.hoist_forbidden;
+                let saved_anchor = self.hoist_anchor;
                 self.hoist_forbidden = true;
+                self.hoist_anchor = anchor;
                 let c = self.rewrite_expr(cond, &mut pre);
                 self.hoist_forbidden = saved;
+                self.hoist_anchor = saved_anchor;
                 let c = c?;
                 let b = self.rewrite_stmts(body)?;
                 let els = match els {
@@ -4010,19 +4017,23 @@ impl<'a> Rw<'a> {
                 let mut new_cases: Vec<MatchCase> = Vec::new();
                 for c in cases {
                     let saved = self.hoist_forbidden;
+                    let saved_anchor = self.hoist_anchor;
                     self.hoist_forbidden = true;
+                    self.hoist_anchor = c.anchor;
                     let pat = self.rewrite_pattern(c.pattern, &mut pre);
                     let guard = match c.guard {
                         Some(g) => match self.rewrite_expr(g, &mut pre) {
                             Ok(g2) => Some(g2),
                             Err(e) => {
                                 self.hoist_forbidden = saved;
+                                self.hoist_anchor = saved_anchor;
                                 return Err(e);
                             }
                         },
                         None => None,
                     };
                     self.hoist_forbidden = saved;
+                    self.hoist_anchor = saved_anchor;
                     let pat = pat?;
                     let b = self.rewrite_stmts(c.body)?;
                     new_cases.push(MatchCase { pattern: pat, guard, body: b, line: c.line, anchor: c.anchor });
@@ -4030,7 +4041,7 @@ impl<'a> Rw<'a> {
                 main.push(Stmt::Match { subject: subj, cases: new_cases, line, anchor});
             }
             Stmt::Def(f) => {
-                let cr = self.take_site(true, f.line)?;
+                let cr = self.take_site(true, f.anchor)?;
                 if cr.src_name != f.name {
                     return Err(eerr_at(
                         Some(f.anchor),
@@ -4193,8 +4204,8 @@ impl<'a> Rw<'a> {
                     Cl::Plain => obj,
                     cl => {
                         if self.hoist_forbidden {
-                            return Err(eerr(
-                                0,
+                            return Err(eerr_at(
+                                Some(self.hoist_anchor),
                                 &format!(
                                     "method call on captured variable `{}` in a while condition, match guard or match pattern is not supported yet (D8 v1 closures); bind it to a plain local first",
                                     obj
@@ -4261,7 +4272,7 @@ impl<'a> Rw<'a> {
             }
             Expr::Await(a) => Expr::Await(Box::new(self.rewrite_expr(*a, pre)?)),
             Expr::Lambda { line, .. } => {
-                let cr = self.take_site(false, line)?;
+                let cr = self.take_site(false, SourceAnchor::at(line, 0, None))?;
                 self.site_value(&cr)?
             }
             Expr::CellNew(a) => Expr::CellNew(Box::new(self.rewrite_expr(*a, pre)?)),
