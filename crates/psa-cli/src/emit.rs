@@ -6209,7 +6209,7 @@ impl Emitter {
             Expr::TupleLit(elems) => self.emit_tuple_temp(ctx, elems, line),
             Expr::SetLit(elems) => self.emit_set_temp(ctx, elems, line),
             Expr::Comp { .. } => self.emit_comp(ctx, e, line),
-            _ => Err(eerr(line, "internal error: not a container literal")),
+            _ => Err(eerr_ctx(ctx, line, "internal error: not a container literal")),
         }
     }
 
@@ -7246,30 +7246,30 @@ impl Emitter {
         &mut self,
         ctx: &mut Ctx,
         value: &Option<Expr>,
-        line: u32,
+        anchor: SourceAnchor,
     ) -> Result<(), Diagnostic> {
         let (code, slot_ty): (Option<String>, Ty) = match value {
             None => {
                 if ctx.fname != "main" {
                     if ctx.dyn_ret {
-                        unify_ret(ctx, Ty::Dyn, line)?;
+                        unify_ret(ctx, Ty::Dyn, anchor)?;
                     } else {
-                        unify_ret(ctx, Ty::Void, line)?;
+                        unify_ret(ctx, Ty::Void, anchor)?;
                     }
                 }
                 (None, Ty::Void)
             }
             Some(e) => {
-                let (mut code, ty) = self.return_value_code(ctx, e, line)?;
+                let (mut code, ty) = self.return_value_code(ctx, e, anchor.line)?;
                 if ctx.fname == "main" {
                     if ty != Ty::Int {
-                        return Err(eerr_ctx(ctx, line, "main must return an int"));
+                        return Err(eerr_ctx(ctx, anchor.line, "main must return an int"));
                     }
                     (Some(code), Ty::Int)
                 } else {
-                    unify_ret(ctx, ty, line)?;
+                    unify_ret(ctx, ty, anchor)?;
                     let sty = if ctx.dyn_ret && ty != Ty::Dyn {
-                        code = self.box_code(code, ty, line)?;
+                        code = self.box_code(code, ty, anchor.line)?;
                         Ty::Dyn
                     } else {
                         ty
@@ -7292,7 +7292,7 @@ impl Emitter {
                         true
                     } else if frame.ret_ty != Some(slot_ty) {
                         return Err(eerr_ctx(ctx, 
-                            line,
+                            anchor.line,
                             "returns crossing a try block must agree on one type in v1 (the deferred-return slot is monomorphic; make the returns dynamic or restructure)",
                         ));
                     } else {
@@ -7313,7 +7313,7 @@ impl Emitter {
         if let Some(code) = &code {
             if slot_ty == Ty::Dyn {
                 self.emit_dyn_store(ctx, &slot_name, code)
-                    .map_err(|m| eerr_ctx(ctx, line, &m))?;
+                    .map_err(|m| eerr_ctx(ctx, anchor.line, &m))?;
             } else {
                 ctx.line(&format!("{} = {};", slot_name, code));
             }
@@ -7603,15 +7603,13 @@ impl Emitter {
             let cid = match self.class_ids.get(cname) {
                 Some(&i) => i as i64,
                 None => {
-                    return Err(eerr(
-                        h.line,
+                    return Err(eerr_at(Some(h.anchor),
                         &format!("except clause names unknown class `{}`", cname),
                     ))
                 }
             };
             if !self.classes[cid as usize].ancestors.contains(&0) {
-                return Err(eerr(
-                    h.line,
+                return Err(eerr_at(Some(h.anchor),
                     &format!(
                         "except clause class `{}` does not derive from Exception",
                         cname
@@ -7849,23 +7847,23 @@ impl Emitter {
                 self.emit_continue_through(ctx);
                 Ok(())
             }
-            Stmt::Return { value, line, anchor: _} => {
+            Stmt::Return { value, line, anchor} => {
                 // D6: a return crossing a try frame is deferred
                 // through the frame's flag/slot machinery, so
                 // every enclosing finally runs before the return
                 // takes effect (innermost first, by propagation).
                 if !ctx.try_stack.is_empty() {
-                    return self.emit_return_intercepted(ctx, value, *line);
+                    return self.emit_return_intercepted(ctx, value, *anchor);
                 }
                 match value {
                     None => {
                         if ctx.fname == "main" {
                             ctx.line("return 0;");
                         } else if ctx.dyn_ret {
-                            unify_ret(ctx, Ty::Dyn, *line)?;
+                            unify_ret(ctx, Ty::Dyn, *anchor)?;
                             ctx.line(&format!("return {};", Ty::Dyn.default_lit()));
                         } else {
-                            unify_ret(ctx, Ty::Void, *line)?;
+                            unify_ret(ctx, Ty::Void, *anchor)?;
                             ctx.line(&format!("return {};", Ty::Void.default_lit()));
                         }
                     }
@@ -7877,7 +7875,7 @@ impl Emitter {
                             }
                             ctx.line(&format!("return {} as i32;", code));
                         } else {
-                            unify_ret(ctx, ty, *line)?;
+                            unify_ret(ctx, ty, *anchor)?;
                             if ctx.dyn_ret && ty != Ty::Dyn {
                                 code = self.box_code(code, ty, *line)?;
                             }
@@ -8995,8 +8993,8 @@ impl Emitter {
                 ctx.line("}");
                 Ok(())
             }
-            Stmt::Try { body, handlers, els, finally, line, anchor: _} => {
-                validate_try(handlers, finally, *line)?;
+            Stmt::Try { body, handlers, els, finally, line, anchor} => {
+                validate_try(handlers, finally, *anchor)?;
                 self.begin_try(ctx);
                 // The body runs inside a single-iteration guard
                 // wrapper; the per-statement guards (emit_stmt)
@@ -15467,11 +15465,10 @@ fn func_is_generator(f: &Func) -> bool {
 fn gen_check_returns(stmts: &[Stmt], fname: &str, line: u32) -> Result<(), Diagnostic> {
     for s in stmts {
         match s {
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, anchor, .. } => {
                 if let Some(e) = value {
                     if !matches!(e, Expr::NoneLit) {
-                        return Err(eerr(
-                            line,
+                        return Err(eerr_at(Some(*anchor),
                             &format!(
                                 "generator `{}` returns a value; psa v1 generators may only return bare / None (the value would be StopIteration's payload)",
                                 fname
@@ -15545,7 +15542,7 @@ fn pattern_captures(p: &Pattern) -> Vec<String> {
     out
 }
 
-fn unify_ret(ctx: &mut Ctx, ty: Ty, line: u32) -> Result<(), Diagnostic> {
+fn unify_ret(ctx: &mut Ctx, ty: Ty, anchor: SourceAnchor) -> Result<(), Diagnostic> {
     match ctx.ret {
         None => {
             ctx.ret = Some(ty);
@@ -15576,8 +15573,7 @@ fn unify_ret(ctx: &mut Ctx, ty: Ty, line: u32) -> Result<(), Diagnostic> {
                 ctx.ret = Some(Ty::Dyn);
                 Ok(())
             } else {
-                Err(eerr(
-                    line,
+                Err(eerr_at(Some(anchor),
                     &format!("return type mismatch in `{}`: {:?} vs {:?}", ctx.fname, existing, ty),
                 ))
             }
@@ -15619,15 +15615,14 @@ fn deep_has_raise(s: &Stmt) -> bool {
 fn validate_try(
     handlers: &[ExcHandler],
     finally: &Option<Vec<Stmt>>,
-    line: u32,
+    anchor: SourceAnchor,
 ) -> Result<(), Diagnostic> {
     for h in handlers {
         let n = h.body.len();
         for (i, s) in h.body.iter().enumerate() {
             if i + 1 < n {
                 if deep_has_raise(s) {
-                    return Err(eerr(
-                        h.line,
+                    return Err(eerr_at(Some(h.anchor),
                         "`raise` inside an except handler is only allowed as the handler's final bare `raise` in v1 (D6)",
                     ));
                 }
@@ -15635,15 +15630,13 @@ fn validate_try(
                 match s {
                     Stmt::Raise { value: None, .. } => {}
                     Stmt::Raise { .. } => {
-                        return Err(eerr(
-                            h.line,
+                        return Err(eerr_at(Some(h.anchor),
                             "only a bare `raise` (re-raising the caught exception) is allowed inside an except handler in v1 (D6)",
                         ));
                     }
                     other => {
                         if deep_has_raise(other) {
-                            return Err(eerr(
-                                h.line,
+                            return Err(eerr_at(Some(h.anchor),
                                 "`raise` inside an except handler is only allowed as the handler's final bare `raise` in v1 (D6)",
                             ));
                         }
@@ -15655,8 +15648,7 @@ fn validate_try(
     if let Some(fin) = finally {
         for s in fin {
             if deep_has_raise(s) {
-                return Err(eerr(
-                    line,
+                return Err(eerr_at(Some(anchor),
                     "`raise` inside a finally block is not supported in v1 (D6)",
                 ));
             }
