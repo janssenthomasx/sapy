@@ -867,7 +867,7 @@ pub fn emit_program_with_map(
         || stmts_use_exc(&prog.top);
     for (i, f) in prog.funcs.iter().enumerate() {
         if em.defs.insert(f.name.clone(), f.clone()).is_some() {
-            return Err(eerr(f.line, &format!("duplicate function definition `{}`", f.name)));
+            return Err(eerr_at(Some(f.anchor), &format!("duplicate function definition `{}`", f.name)));
         }
         // D6: a merged module def's key is dotted (`foo.bar`),
         // which is not a valid SLA identifier; assign it an
@@ -931,8 +931,8 @@ pub fn emit_program_with_map(
         for f in &tops {
             let is_gen = func_is_generator(f);
             if f.is_async && is_gen {
-                return Err(eerr(
-                    f.line,
+                return Err(eerr_at(
+                    Some(f.anchor),
                     &format!(
                         "async generator function `{}` is not supported in psa v1 (D7)",
                         f.name
@@ -973,8 +973,8 @@ pub fn emit_program_with_map(
             prog.funcs.iter().map(|f| f.name.as_str()).collect();
         for (key, d) in &em.defs {
             if !top_names.contains(key.as_str()) && (d.is_async || func_is_generator(d)) {
-                return Err(eerr(
-                    d.line,
+                return Err(eerr_at(
+                    Some(d.anchor),
                     &format!(
                         "method `{}` may not be a generator or async in psa v1 (D7)",
                         key
