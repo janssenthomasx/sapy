@@ -21,6 +21,25 @@ fn anchor_of(t: &Token) -> SourceAnchor {
     SourceAnchor { source: 0, line: t.line, col: t.col, col_byte: Some(t.col_byte) }
 }
 
+/// `perr` with the column of the offending token (diag block 3,
+/// slice 3c). Callers pass the anchor of the token the judgement
+/// is about: the token just consumed (`anchor_of(self.prev_tok())`
+/// for `found {:?}` sites), the current token (`self.anchor()`
+/// for peek-driven and construct-current sites), or the saved
+/// anchor of the construct's head token. The guard is the whole
+/// contract, same discipline as emit's `eerr_ctx`: the column is
+/// attached only when the anchor sits on the diagnostic's own
+/// line and is not synthetic -- a column is never projected
+/// across lines or invented for a position the parser did not
+/// anchor.
+fn perr_at(line: u32, anchor: SourceAnchor, msg: &str) -> Diagnostic {
+    if anchor.line == line && !anchor.is_synthetic() && anchor.col >= 1 {
+        Diagnostic::parse_col(line, anchor.col, msg)
+    } else {
+        perr(line, msg)
+    }
+}
+
 /// Human wording for a token, for `expected X, found Y` messages:
 /// grammar words instead of the Tok enum's Debug names (census
 /// section 3: the `{:?}` leak made parse errors unreadable).
@@ -258,8 +277,7 @@ impl Parser {
         let name = match self.bump() {
             Tok::Ident(n) => n,
             t => {
-                return Err(perr(
-                    line,
+                return Err(perr_at(line, anchor_of(self.prev_tok()),
                     &format!("expected a class name after `class`, found {:?}", t),
                 ))
             }
@@ -270,15 +288,13 @@ impl Parser {
             base = Some(match self.bump() {
                 Tok::Ident(n) => n,
                 t => {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, anchor_of(self.prev_tok()),
                         &format!("expected a base class name, found {:?}", t),
                     ))
                 }
             });
             if matches!(self.peek(), Tok::Comma) {
-                return Err(perr(
-                    line,
+                return Err(perr_at(line, self.anchor(),
                     "multiple inheritance is not supported (single inheritance only, D4)",
                 ));
             }
@@ -287,8 +303,7 @@ impl Parser {
         self.expect(&Tok::Colon)?;
         // Body: an indented block of defs and attribute assignments.
         if !matches!(self.peek(), Tok::Newline) {
-            return Err(perr(
-                line,
+            return Err(perr_at(line, self.anchor(),
                 "a class body must be an indented block in v1 (no one-line class suites)",
             ));
         }
@@ -315,8 +330,7 @@ impl Parser {
             let aname = match self.bump() {
                 Tok::Ident(n) => n,
                 t => {
-                    return Err(perr(
-                        aline,
+                    return Err(perr_at(aline, anchor_of(self.prev_tok()),
                         &format!(
                             "a class body may contain only method definitions and attribute assignments, found {:?}",
                             t
@@ -325,8 +339,7 @@ impl Parser {
                 }
             };
             if !matches!(self.peek(), Tok::Assign) {
-                return Err(perr(
-                    aline,
+                return Err(perr_at(aline, self.anchor(),
                     "a class body may contain only method definitions and attribute assignments (`name = value`)",
                 ));
             }
@@ -348,7 +361,7 @@ impl Parser {
         self.expect(&Tok::Def)?;
         let name = match self.bump() {
             Tok::Ident(n) => n,
-            t => return Err(perr(line, &format!("expected function name, found {:?}", t))),
+            t => return Err(perr_at(line, anchor_of(self.prev_tok()), &format!("expected function name, found {:?}", t))),
         };
         self.expect(&Tok::LParen)?;
         let mut params: Vec<(String, Option<Expr>)> = Vec::new();
@@ -360,18 +373,17 @@ impl Parser {
                 if matches!(self.peek(), Tok::Star) {
                     self.bump();
                     if kwarg.is_some() {
-                        return Err(perr(line, "parameter follows **kwargs parameter"));
+                        return Err(perr_at(line, anchor_of(self.prev_tok()), "parameter follows **kwargs parameter"));
                     }
                     match self.bump() {
                         Tok::Ident(n) => {
                             if vararg.is_some() {
-                                return Err(perr(line, "duplicate *args parameter"));
+                                return Err(perr_at(line, anchor_of(self.prev_tok()), "duplicate *args parameter"));
                             }
                             vararg = Some(n);
                         }
                         _ => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 "a bare * (keyword-only marker) is not supported yet (D3 later item)",
                             ))
                         }
@@ -383,27 +395,24 @@ impl Parser {
                             kwarg = Some(n);
                         }
                         t => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 &format!("expected **kwargs parameter name, found {:?}", t),
                             ))
                         }
                     }
                 } else {
                     if kwarg.is_some() {
-                        return Err(perr(line, "parameter follows **kwargs parameter"));
+                        return Err(perr_at(line, self.anchor(), "parameter follows **kwargs parameter"));
                     }
                     if vararg.is_some() {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, self.anchor(),
                             "keyword-only parameters after *args are not supported yet (D3 later item)",
                         ));
                     }
                     let pname = match self.bump() {
                         Tok::Ident(n) => n,
                         t => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 &format!("expected parameter name, found {:?} (annotations are not supported)", t),
                             ))
                         }
@@ -414,8 +423,7 @@ impl Parser {
                         Some(self.parse_expr()?)
                     } else {
                         if seen_default {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 &format!("non-default parameter `{}` follows a default parameter", pname),
                             ));
                         }
@@ -452,7 +460,7 @@ impl Parser {
             }
             self.expect(&Tok::Dedent)?;
             if stmts.is_empty() {
-                return Err(perr(self.line(), "empty block; use pass"));
+                return Err(perr_at(self.line(), self.anchor(), "empty block; use pass"));
             }
             Ok(stmts)
         } else {
@@ -485,8 +493,7 @@ impl Parser {
                 let f = self.parse_func(true)?;
                 Ok(Stmt::Def(f))
             }
-            Tok::Import | Tok::From => Err(perr(
-                self.line(),
+            Tok::Import | Tok::From => Err(perr_at(self.line(), self.anchor(),
                 "import is only allowed at the top level of a module in v1 (D6)",
             )),
             Tok::While => {
@@ -552,7 +559,7 @@ impl Parser {
         loop {
             match self.bump() {
                 Tok::Ident(n) => vars.push(n),
-                t => return Err(perr(line, &format!("expected loop variable, found {:?}", t))),
+                t => return Err(perr_at(line, anchor_of(self.prev_tok()), &format!("expected loop variable, found {:?}", t))),
             }
             if matches!(self.peek(), Tok::Comma) {
                 self.bump();
@@ -568,8 +575,7 @@ impl Parser {
             self.expect(&Tok::Colon)?;
             let body = self.parse_block()?;
             if contains_continue(&body) {
-                return Err(perr(
-                    line,
+                return Err(perr_at(line, anchor,
                     "continue inside a for-each loop is not supported in v0.7 (use while)",
                 ));
             }
@@ -577,8 +583,7 @@ impl Parser {
             return Ok(Stmt::ForEach { vars, iter, body, els, line, anchor });
         }
         if vars.len() > 1 {
-            return Err(perr(
-                line,
+            return Err(perr_at(line, anchor,
                 "multiple loop targets need a sequence iterable (range() yields plain ints)",
             ));
         }
@@ -586,8 +591,7 @@ impl Parser {
         match self.bump() {
             Tok::Ident(n) if n == "range" => {}
             t => {
-                return Err(perr(
-                    line,
+                return Err(perr_at(line, anchor_of(self.prev_tok()),
                     &format!("for loops iterate range(...) or a list variable, found {:?}", t),
                 ))
             }
@@ -598,7 +602,7 @@ impl Parser {
             self.bump();
             let stop = self.parse_expr()?;
             if matches!(self.peek(), Tok::Comma) {
-                return Err(perr(line, "range() with a step is not supported in v0.1"));
+                return Err(perr_at(line, self.anchor(), "range() with a step is not supported in v0.1"));
             }
             (Some(first), stop)
         } else {
@@ -610,8 +614,7 @@ impl Parser {
         // `continue` inside a for body would skip the increment in the
         // while-lowering; reject loudly instead of miscompiling.
         if contains_continue(&body) {
-            return Err(perr(
-                line,
+            return Err(perr_at(line, anchor,
                 "continue inside a for-range loop is not supported in v0.1 (use while)",
             ));
         }
@@ -628,8 +631,7 @@ impl Parser {
             self.bump();
             let module = self.parse_module_path(line)?;
             if matches!(self.peek(), Tok::Ident(n) if n == "as") {
-                return Err(perr(
-                    line,
+                return Err(perr_at(line, self.anchor(),
                     "module aliasing (`import a as b`) is not supported yet (D6 v1)",
                 ));
             }
@@ -640,15 +642,14 @@ impl Parser {
         let module = self.parse_module_path(line)?;
         self.expect(&Tok::Import)?;
         if matches!(self.peek(), Tok::Star) {
-            return Err(perr(line, "star imports (`from a import *`) are not supported (D6 v1)"));
+            return Err(perr_at(line, self.anchor(), "star imports (`from a import *`) are not supported (D6 v1)"));
         }
         let mut names = Vec::new();
         loop {
             let name = match self.bump() {
                 Tok::Ident(n) => n,
                 t => {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, anchor_of(self.prev_tok()),
                         &format!("expected a name in the from-import list, found {:?}", t),
                     ))
                 }
@@ -658,8 +659,7 @@ impl Parser {
                 match self.bump() {
                     Tok::Ident(n) => Some(n),
                     t => {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, anchor_of(self.prev_tok()),
                             &format!("expected an alias name after `as`, found {:?}", t),
                         ))
                     }
@@ -685,8 +685,7 @@ impl Parser {
             match self.bump() {
                 Tok::Ident(n) => parts.push(n),
                 t => {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, anchor_of(self.prev_tok()),
                         &format!("expected a module name, found {:?}", t),
                     ))
                 }
@@ -724,8 +723,7 @@ impl Parser {
         let subject = self.parse_expr()?;
         self.expect(&Tok::Colon)?;
         if !matches!(self.peek(), Tok::Newline) {
-            return Err(perr(
-                line,
+            return Err(perr_at(line, self.anchor(),
                 "a match body must be an indented block in v1 (no one-line match suites)",
             ));
         }
@@ -742,8 +740,7 @@ impl Parser {
             match self.bump() {
                 Tok::Ident(n) if n == "case" => {}
                 t => {
-                    return Err(perr(
-                        cline,
+                    return Err(perr_at(cline, anchor_of(self.prev_tok()),
                         &format!("expected `case` in a match block, found {:?}", t),
                     ))
                 }
@@ -761,7 +758,7 @@ impl Parser {
         }
         self.expect(&Tok::Dedent)?;
         if cases.is_empty() {
-            return Err(perr(line, "a match statement needs at least one case"));
+            return Err(perr_at(line, anchor, "a match statement needs at least one case"));
         }
         Ok(Stmt::Match { subject, cases, line, anchor })
     }
@@ -857,8 +854,7 @@ impl Parser {
                     // to a tag-0 value).
                     Tok::BigInt(s) => Ok(Pattern::Lit(Expr::BigInt(format!("-{s}")))),
                     Tok::Float(v) => Ok(Pattern::Lit(Expr::Float(-v))),
-                    t => Err(perr(
-                        line,
+                    t => Err(perr_at(line, anchor_of(self.prev_tok()),
                         &format!("expected a number after `-` in a pattern, found {:?}", t),
                     )),
                 }
@@ -869,35 +865,29 @@ impl Parser {
                     return Ok(Pattern::Wildcard);
                 }
                 if matches!(self.peek(), Tok::Dot) {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, self.anchor(),
                         "value patterns (dotted names) are not supported in v1 (D7); a bare name is a capture",
                     ));
                 }
                 if matches!(self.peek(), Tok::LParen) {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, self.anchor(),
                         "class patterns are not supported in v1 (D7)",
                     ));
                 }
                 if matches!(self.peek(), Tok::Assign) {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, self.anchor(),
                         "pattern assignment (`as` patterns use the `as` keyword, and walrus patterns are not supported) in v1 (D7)",
                     ));
                 }
                 Ok(Pattern::Capture(n))
             }
-            Tok::Star => Err(perr(
-                line,
+            Tok::Star => Err(perr_at(line, self.anchor(),
                 "star patterns are not supported in v1 (D7)",
             )),
-            Tok::LBrace => Err(perr(
-                line,
+            Tok::LBrace => Err(perr_at(line, self.anchor(),
                 "mapping patterns are not supported in v1 (D7)",
             )),
-            t => Err(perr(
-                line,
+            t => Err(perr_at(line, self.anchor(),
                 &format!("unsupported pattern starting with {:?}", t),
             )),
         }
@@ -952,8 +942,7 @@ impl Parser {
                             match self.bump() {
                                 Tok::Ident(n) => classes.push(n),
                                 t => {
-                                    return Err(perr(
-                                        hline,
+                                    return Err(perr_at(hline, anchor_of(self.prev_tok()),
                                         &format!(
                                             "expected an exception class name in the except tuple, found {:?}",
                                             t
@@ -979,8 +968,7 @@ impl Parser {
                         match self.bump() {
                             Tok::Ident(n) => Some(n),
                             t => {
-                                return Err(perr(
-                                    hline,
+                                return Err(perr_at(hline, anchor_of(self.prev_tok()),
                                     &format!(
                                         "expected a name after `as` in the except clause, found {:?}",
                                         t
@@ -1013,14 +1001,14 @@ impl Parser {
             }
         }
         if handlers.is_empty() && finally.is_none() {
-            return Err(perr(line, "a try statement needs at least one except clause or a finally block"));
+            return Err(perr_at(line, anchor, "a try statement needs at least one except clause or a finally block"));
         }
         if els.is_some() && handlers.is_empty() {
-            return Err(perr(line, "a try else clause needs at least one except clause"));
+            return Err(perr_at(line, anchor, "a try else clause needs at least one except clause"));
         }
         if let Some(pos) = handlers.iter().position(|h| h.classes.is_empty()) {
             if pos != handlers.len() - 1 {
-                return Err(perr(line, "a bare `except:` clause must be the last except clause"));
+                return Err(perr_at(line, anchor, "a bare `except:` clause must be the last except clause"));
             }
         }
         Ok(Stmt::Try { body, handlers, els, finally, line, anchor })
@@ -1040,8 +1028,7 @@ impl Parser {
                 match self.bump() {
                     Tok::Ident(n) => Some(n),
                     t => {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, anchor_of(self.prev_tok()),
                             &format!("expected a name after `as` in the with item, found {:?}", t),
                         ))
                     }
@@ -1081,8 +1068,7 @@ impl Parser {
                 } else {
                     let v = self.parse_expr()?;
                     if matches!(self.peek(), Tok::From) {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, self.anchor(),
                             "exception chaining (`raise X from Y`) is not supported yet (D6 v1)",
                         ));
                     }
@@ -1138,8 +1124,7 @@ impl Parser {
                     match self.bump() {
                         Tok::Ident(n) => names.push(n),
                         t => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 &format!(
                                     "expected a name in a {} declaration, found {:?}",
                                     if is_global { "global" } else { "nonlocal" },
@@ -1173,8 +1158,7 @@ impl Parser {
                     match self.parse_expr()? {
                         Expr::Str(s) => msg = Some(s),
                         _ => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor,
                                 "assert message must be a string literal in v1 (it is a diagnostic label; psa panics with a code)",
                             ));
                         }
@@ -1195,8 +1179,7 @@ impl Parser {
                         && matches!(t2, Some(Tok::Ident(_)))
                     {
                         if matches!(t3, Some(Tok::Comma)) {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(&self.toks[self.pos + 3]),
                                 "del of an attribute cannot be combined with other del targets in v1",
                             ));
                         }
@@ -1215,8 +1198,7 @@ impl Parser {
                             let n = match self.bump() {
                                 Tok::Ident(n) => n,
                                 t => {
-                                    return Err(perr(
-                                        line,
+                                    return Err(perr_at(line, anchor_of(self.prev_tok()),
                                         &format!(
                                             "expected an attribute name after . in del target, found {:?}",
                                             t
@@ -1245,8 +1227,7 @@ impl Parser {
                     let tname = match self.bump() {
                         Tok::Ident(n) => n,
                         t => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, anchor_of(self.prev_tok()),
                                 &format!("del expects a name, found {:?}", t),
                             ))
                         }
@@ -1288,8 +1269,7 @@ impl Parser {
                                 match self.bump() {
                                     Tok::Ident(n) => names.push(n),
                                     t => {
-                                        return Err(perr(
-                                            line,
+                                        return Err(perr_at(line, anchor_of(self.prev_tok()),
                                             &format!(
                                                 "expected a name in assignment targets, found {:?}",
                                                 t
@@ -1524,21 +1504,18 @@ impl Parser {
                 match self.bump() {
                     Tok::Ident(n) => params.push(n),
                     Tok::Star | Tok::Pow => {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, anchor_of(self.prev_tok()),
                             "*args/**kwargs parameters in a lambda are not supported yet (D3 later item)",
                         ))
                     }
                     t => {
-                        return Err(perr(
-                            line,
+                        return Err(perr_at(line, anchor_of(self.prev_tok()),
                             &format!("expected lambda parameter name, found {:?}", t),
                         ))
                     }
                 }
                 if matches!(self.peek(), Tok::Assign) {
-                    return Err(perr(
-                        line,
+                    return Err(perr_at(line, self.anchor(),
                         "default values in a lambda are not supported yet (D3 later item)",
                     ));
                 }
@@ -1645,8 +1622,7 @@ impl Parser {
         // with side effects cannot be duplicated — reject it loudly.
         for mid in &operands[1..operands.len() - 1] {
             if !duplicable(mid) {
-                return Err(perr(
-                    self.line(),
+                return Err(perr_at(self.line(), self.anchor(),
                     "chained comparison with a call or computed value in the middle is not supported in D0 (it would be evaluated twice); bind it to a variable first",
                 ));
             }
@@ -1795,8 +1771,7 @@ impl Parser {
                     if !matches!(self.peek(), Tok::RParen) {
                         loop {
                             if matches!(self.peek(), Tok::Star) || matches!(self.peek(), Tok::Pow) {
-                                return Err(perr(
-                                    self.line(),
+                                return Err(perr_at(self.line(), self.anchor(),
                                     "*args/**kwargs unpacking at call sites is not supported yet (D3 later item)",
                                 ));
                             }
@@ -1805,8 +1780,7 @@ impl Parser {
                                     self.bump();
                                     self.bump();
                                     if kwargs.iter().any(|(k, _)| *k == kname) {
-                                        return Err(perr(
-                                            self.line(),
+                                        return Err(perr_at(self.line(), self.anchor(),
                                             &format!("keyword argument `{}` given twice", kname),
                                         ));
                                     }
@@ -1821,8 +1795,7 @@ impl Parser {
                                 }
                             }
                             if !kwargs.is_empty() {
-                                return Err(perr(
-                                    self.line(),
+                                return Err(perr_at(self.line(), self.anchor(),
                                     "positional argument follows keyword argument",
                                 ));
                             }
@@ -1886,8 +1859,7 @@ impl Parser {
                         // readable here.
                         Tok::Is => "is".to_string(),
                         t => {
-                            return Err(perr(
-                                self.line(),
+                            return Err(perr_at(self.line(), anchor_of(self.prev_tok()),
                                 &format!("expected an attribute name after ., found {:?}", t),
                             ))
                         }
@@ -1952,8 +1924,7 @@ impl Parser {
                 let var = match self.bump() {
                     Tok::Ident(n) => n,
                     t => {
-                        return Err(perr(
-                            self.line(),
+                        return Err(perr_at(self.line(), anchor_of(self.prev_tok()),
                             &format!(
                                 "comprehension target must be a plain name in v1, found {:?}",
                                 t
@@ -1962,7 +1933,7 @@ impl Parser {
                     }
                 };
                 if !matches!(self.bump(), Tok::In) {
-                    return Err(perr(self.line(), "expected `in` in a comprehension clause"));
+                    return Err(perr_at(self.line(), anchor_of(self.prev_tok()), "expected `in` in a comprehension clause"));
                 }
                 let iter = self.parse_or()?;
                 clauses.push(CompClause::For { var, iter });
@@ -1975,7 +1946,7 @@ impl Parser {
             }
         }
         if !matches!(clauses.first(), Some(CompClause::For { .. })) {
-            return Err(perr(self.line(), "a comprehension must start with a for clause"));
+            return Err(perr_at(self.line(), self.anchor(), "a comprehension must start with a for clause"));
         }
         Ok(clauses)
     }
@@ -2011,6 +1982,7 @@ impl Parser {
                     self.bump();
                     return Ok(Expr::TupleLit(Vec::new()));
                 }
+                let first_anchor = self.anchor();
                 let first = self.parse_expr()?;
                 if matches!(self.peek(), Tok::Walrus) {
                     // `(name := value)`: the parenthesised
@@ -2020,8 +1992,7 @@ impl Parser {
                     let name = match first {
                         Expr::Name(n, _) => n,
                         _ => {
-                            return Err(perr(
-                                line,
+                            return Err(perr_at(line, first_anchor,
                                 "the target of := must be a plain name",
                             ))
                         }
@@ -2136,7 +2107,7 @@ impl Parser {
                 self.expect(&Tok::RBrace)?;
                 Ok(Expr::SetLit(elems))
             }
-            t => Err(perr(line, &format!("unexpected token {:?} in expression", t))),
+            t => Err(perr_at(line, anchor_of(self.prev_tok()), &format!("unexpected token {:?} in expression", t))),
         }
     }
 }
@@ -2200,6 +2171,11 @@ fn parse_fstr_expr(src: &str, line: u32) -> Result<Expr, Diagnostic> {
     let e = p.parse_expr().map_err(|d| fstr_ctx(d, line))?;
     match p.peek() {
         Tok::Newline | Tok::Eof => Ok(e),
+        // Line-only on purpose (diag block 3, slice 3c): this
+        // sub-parser's tokens are lexed from the field text alone,
+        // so their columns are field-relative, not source columns;
+        // attaching one would state a wrong position. The field's
+        // source column is not threaded into parse_fstr_expr.
         t => Err(perr(
             line,
             &format!("trailing token {} in f-string expression", tok_word(t)),
