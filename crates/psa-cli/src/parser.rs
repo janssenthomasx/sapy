@@ -627,6 +627,7 @@ impl Parser {
     /// and star imports are refused loudly in v1.
     fn parse_import(&mut self) -> Result<Import, Diagnostic> {
         let line = self.line();
+        let anchor = self.anchor();
         if matches!(self.peek(), Tok::Import) {
             self.bump();
             let module = self.parse_module_path(line)?;
@@ -636,7 +637,7 @@ impl Parser {
                 ));
             }
             self.expect(&Tok::Newline)?;
-            return Ok(Import { module, names: None, line });
+            return Ok(Import { module, names: None, line, anchor });
         }
         self.expect(&Tok::From)?;
         let module = self.parse_module_path(line)?;
@@ -675,7 +676,7 @@ impl Parser {
             }
         }
         self.expect(&Tok::Newline)?;
-        Ok(Import { module, names: Some(names), line })
+        Ok(Import { module, names: Some(names), line, anchor })
     }
 
     /// A dotted module path: `a` or `a.b` or `a.b.c`.

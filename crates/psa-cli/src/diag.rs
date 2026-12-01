@@ -13,6 +13,8 @@
 
 use std::fmt;
 
+use crate::ast::SourceAnchor;
+
 /// Which pipeline stage produced the diagnostic. `Internal` is a
 /// psa bug, not a user error (design section 2); `Runtime` is used
 /// only by `psa explain` renderings of panic codes.
@@ -428,6 +430,19 @@ impl Diagnostic {
     /// Append a site with a known column (P0a sourcemap).
     pub fn with_site_at(mut self, line: u32, col: u32, role: &str) -> Diagnostic {
         self.sites.push(Site::at(line, col, role));
+        self
+    }
+
+    /// Attach an import statement's site (diag block 3, slice
+    /// 3e): line + column when the anchor carries a real column,
+    /// line-only for a synthetic or column-less anchor -- a
+    /// column is never invented.
+    pub fn with_import_site(mut self, anchor: SourceAnchor) -> Diagnostic {
+        if !anchor.is_synthetic() && anchor.col >= 1 {
+            self.sites.push(Site::at(anchor.line, anchor.col, "import"));
+        } else {
+            self.sites.push(Site::new(anchor.line, "import"));
+        }
         self
     }
 

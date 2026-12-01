@@ -582,16 +582,16 @@ fn merge_imports(prog: &mut ast::Program, base_dir: &Path) -> Result<(), Diagnos
                         imp.module, imp.module
                     ),
                 )
-                .with_site(imp.line, "import"));
+                .with_import_site(imp.anchor));
             }
             if !prog.std_imports.contains(&imp.module) {
                 prog.std_imports.push(imp.module.clone());
             }
             continue;
         }
-        load_module(prog, base_dir, &imp.module, &mut visiting, &mut done, imp.line)?;
+        load_module(prog, base_dir, &imp.module, &mut visiting, &mut done, imp.anchor)?;
         if let Some(names) = &imp.names {
-            bind_from_import(prog, &imp.module, names, imp.line)?;
+            bind_from_import(prog, &imp.module, names, imp.anchor)?;
         }
     }
     Ok(())
@@ -617,7 +617,7 @@ fn load_module(
     key: &str,
     visiting: &mut std::collections::HashSet<String>,
     done: &mut std::collections::HashSet<String>,
-    line: u32,
+    anchor: ast::SourceAnchor,
 ) -> Result<(), Diagnostic> {
     use ast::Stmt;
     if done.contains(key) {
@@ -629,7 +629,7 @@ fn load_module(
             "circular-import",
             format!("circular import of module `{}`", key),
         )
-        .with_site(line, "import"));
+        .with_import_site(anchor));
     }
     let rel = key.replace('.', "/") + ".psa";
     let path = base_dir.join(&rel);
@@ -639,6 +639,7 @@ fn load_module(
             "cannot-read-module",
             format!("cannot import module `{}` ({}): {}", key, path.display(), e),
         )
+        .with_import_site(anchor)
     })?;
     let toks = lexer::lex(&src).map_err(|mut d| {
         d.fill_file(&path.display().to_string());
@@ -661,9 +662,9 @@ fn load_module(
         .unwrap_or_else(|| PathBuf::from("."));
     let sub_imports = std::mem::take(&mut sub.imports);
     for imp in &sub_imports {
-        load_module(prog, &sub_dir, &imp.module, visiting, done, imp.line)?;
+        load_module(prog, &sub_dir, &imp.module, visiting, done, imp.anchor)?;
         if let Some(names) = &imp.names {
-            bind_from_import(prog, &imp.module, names, imp.line)?;
+            bind_from_import(prog, &imp.module, names, imp.anchor)?;
         }
     }
     // Validate the module top level: statements may only be
@@ -684,7 +685,7 @@ fn load_module(
                             key
                         ),
                     )
-                    .with_site(line, "import"),
+                    .with_import_site(anchor),
                 );
             }
         }
@@ -700,7 +701,8 @@ fn load_module(
                     c.name, key
                 ),
             )
-            .with_note("the class registry is program-wide in v1".to_string()));
+            .with_note("the class registry is program-wide in v1".to_string())
+            .with_import_site(anchor));
         }
     }
     let def_names: Vec<String> = sub.funcs.iter().map(|f| f.name.clone()).collect();
@@ -733,7 +735,7 @@ fn bind_from_import(
     prog: &mut ast::Program,
     key: &str,
     names: &[(String, Option<String>)],
-    line: u32,
+    anchor: ast::SourceAnchor,
 ) -> Result<(), Diagnostic> {
     for (name, alias) in names {
         let target = alias.clone().unwrap_or_else(|| name.clone());
@@ -755,7 +757,7 @@ fn bind_from_import(
                         dotted, target
                     ),
                 )
-                .with_site(line, "import"));
+                .with_import_site(anchor));
             }
             let mut f2 = f;
             f2.name = target.clone();
@@ -769,7 +771,7 @@ fn bind_from_import(
                     "from-import-class-alias",
                     format!("cannot alias class `{}` as `{}` in v1", name, target),
                 )
-                .with_site(line, "import"));
+                .with_import_site(anchor));
             }
             continue;
         }
@@ -784,7 +786,7 @@ fn bind_from_import(
                         dotted, target
                     ),
                 )
-                .with_site(line, "import"));
+                .with_import_site(anchor));
             }
             prog.const_names.push((target, lit));
             continue;
@@ -794,7 +796,7 @@ fn bind_from_import(
             "cannot-import-name",
             format!("cannot import name `{}` from module `{}`", name, key),
         )
-        .with_site(line, "import")
+        .with_import_site(anchor)
         .with_hint("check that the module defines this name".to_string()));
     }
     Ok(())

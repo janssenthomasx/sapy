@@ -540,6 +540,10 @@ pub struct Import {
     pub module: String,
     pub names: Option<Vec<(String, Option<String>)>>,
     pub line: u32,
+    /// Anchor of the `import` / `from` keyword (P0b; same
+    /// convention as `Func::anchor`); `line` mirrors
+    /// `anchor.line`.
+    pub anchor: SourceAnchor,
 }
 
 #[derive(Debug, Clone)]
