@@ -1,0 +1,15 @@
+# Batch 2: runtime negatives, pinned at the design section 7.2
+# fallback level (the on-site panic code is rendered by the
+# host, not by psa; the pin is: emit succeeds, the emitted
+# program / runtime module carries panic(<code>) at the checked
+# path, and `psa explain <code>` renders the frozen rule).
+# rt|<repo-relative path>|<panic code>|<explain rule>
+rt|examples/exc2_uncaught.psa|77100|uncaught-exception
+rt|psa-std/e2e/t_argparse_bad.psa|77161|argparse-parse-error
+rt|crates/psa-cli/tests-diag/cases/rt_static_overflow.psa|77080|int-overflow
+# Deliberately NOT here: examples/overflow1.psa. It was a 77080
+# negative in the design census, but the R1964 B_panic ruling
+# made dynamic overflow promote to bigint instead of panicking,
+# so the file is a positive dyn case now (batch-2 re-judging,
+# KNOWN-GAPS.md). The 77080 negative class lives on as the
+# static-overflow case above.

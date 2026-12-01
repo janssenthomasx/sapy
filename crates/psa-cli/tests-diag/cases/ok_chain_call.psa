@@ -1,0 +1,5 @@
+def f():
+    return 2
+
+m = f()
+print(1 < m < 3)

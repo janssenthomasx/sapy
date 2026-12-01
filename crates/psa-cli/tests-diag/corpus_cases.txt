@@ -1,0 +1,23 @@
+# Batch 2: the bench corpus' negative examples, pinned against
+# the corpus files themselves (PSA_CORPUS, default
+# /media/vdb/psa-bench/corpus).
+# neg|<file>|<code>|<kind>|<site-spec> -- compile-time rejects:
+# must be refused with exactly this diagnostic (text + JSON,
+# hint required, sites pinned).
+neg|reject_chain_call.psa|PSA-P054|parse|4:found-token
+neg|reject_d3_missing_arg.psa|PSA-E3010|emit|4:error
+neg|reject_d3_multi_value.psa|PSA-E3017|emit|4:error
+neg|reject_d3_nonliteral_default.psa|PSA-E2053|emit|7:error
+neg|reject_d3_unknown_kwarg.psa|PSA-E3016|emit|4:error
+neg|reject_dyn_rebind.psa|PSA-E2032|emit|7:error
+neg|reject_powexp.psa|PSA-E5069|emit|2:error
+neg|reject_use_after_move.psa|PSA-E1001|emit|5:use,4:move
+# legal|<file> -- historical reject_* names re-judged legal in
+# the batch-2 audit (KNOWN-GAPS.md): the shapes are implemented
+# now (closure conversion, multi-arg print, f-string format
+# specs and interpolation). Pinned as clean emits so a future
+# refusal regression is visible instead of silent.
+legal|reject_d3_lambda_capture.psa
+legal|reject_dyn_multiprint.psa
+legal|reject_fstr_spec.psa
+legal|reject_fstr_value.psa

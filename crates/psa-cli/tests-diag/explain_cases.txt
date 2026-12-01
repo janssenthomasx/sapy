@@ -10,3 +10,5 @@ exp|77083|modenv-not-published|the module environment was read before it was pub
 exp|PSA-E1001|use-after-move|use of a name after it was moved
 exp|99999|LOUDFAIL|
 exp|PSA-E1016|move-of-borrowed-parameter|cannot move|borrows never transfer ownership
+exp|77161|argparse-parse-error|command-line parse error (details were written to stderr)
+exp|77080|int-overflow|integer does not fit the target range

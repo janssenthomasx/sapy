@@ -57,3 +57,33 @@ least the main site", while its own §4.3 runtime example shows
 not found) have no source position and render with empty sites.
 The suite follows §4.3 (empty sites allowed for host/runtime
 renderings). The design doc should be reconciled in a later batch.
+
+## Batch-2 audit resolutions (2026-12-01, branch diag-block2)
+
+The batch-2 audit re-judged every remaining emit-accepted
+reject_* name. All of them are stale names for shapes that are
+implemented now; the refusal the name promises no longer exists
+at any level. They are pinned as clean emits in
+corpus_cases.txt so a future refusal regression is visible.
+
+- reject_d3_lambda_capture: legal since the D8 closure
+  conversion (resolved above, 2026-11-30; PSA-E5002 retired).
+- reject_dyn_multiprint: print(a, 1) with a dynamic a emits a
+  full multi-argument print (dyn value, separator, second
+  argument, newline) -- implemented.
+- reject_fstr_spec: f"{3:.2f}" emits a __psa_format_value call
+  carrying the ".2f" spec -- format specs are implemented.
+- reject_fstr_value: f"n={1}" emits the interpolation via
+  __psa_str_from_i64 -- implemented.
+- crates/psa-cli/reject_list.psa (xs = [1, 2, 3]; print(xs[0])):
+  a v0.1-era negative ("no subscripts/lists"); lists and
+  subscripts are long supported, emit is clean. Same
+  re-judging; the file is kept as the historical repro.
+
+examples/overflow1.psa was likewise re-judged: the design
+census listed it as a 77080 runtime negative, but the R1964
+B_panic ruling made dynamic overflow promote to bigint, so the
+file is a positive dyn case now. The 77080 negative class is
+the static path (checked __psa_iadd/__psa_isub/__psa_imul/
+__psa_ipow helpers), pinned by cases/rt_static_overflow.psa
+in runtime_cases.txt.

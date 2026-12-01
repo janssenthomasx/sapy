@@ -1,11 +1,15 @@
 # tests-diag — structured-diagnostics contrast tests
 
-Batch-1 acceptance suite for the psa clear-error-feedback goal
-(design: psa-std/ERROR-FORMAT-DESIGN.md). It pins the behaviour of
-the diagnostic registry (diag_registry.rs), the `--error-format`
+Acceptance suite for the psa clear-error-feedback goal
+(design: psa-std/ERROR-FORMAT-DESIGN.md). Batch 1 pinned the
+diagnostic registry (diag_registry.rs), the `--error-format`
 renderings (diag.rs) and the panic-code table (panic_codes.rs /
 psa-std/PANIC-CODES.json) so refactors cannot silently renumber,
-drop or reword a diagnostic.
+drop or reword a diagnostic. Batch 2 (2026-12-01) extended the
+pins to every existing negative example: the bench corpus
+rejects, the psa-std/e2e runtime negative, and the static
+overflow class, and strengthened every compile-time check to
+assert the hint and the exact sites (line + role).
 
 ## Run
 
@@ -18,20 +22,42 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
 
 ## What is covered
 
-- `cases.txt`: 9 compile-time codes (PSA-E1001, E1002, L012,
-  P001, E3018, E3016, E3017, E2053, E1021). Each has a negative
-  case in `cases/neg_*.psa` that must be rejected at emit level
-  with exactly that code in text AND JSON form (JSON checked
-  against the design §4.2 schema: code / rule / kind / non-empty
-  sites with line+role / message), and a legal twin
-  `cases/ok_*.psa` that must emit cleanly (rc=0, empty stderr)
-  in both formats.
+- `cases.txt`: 13 compile-time codes (PSA-E1001, E1002, L012,
+  P001, P054, E3018, E3010, E3016, E3017, E2053, E2032,
+  E5069, E1021). Each has a negative case in `cases/neg_*.psa`
+  that must be rejected at emit level with exactly that code
+  in text AND JSON form. The JSON form is checked against the
+  design §4.2 schema (code / rule / kind / non-empty sites
+  with line+role / message) plus, since batch 2, a non-empty
+  hint and the exact pinned site list from the cases.txt
+  site-spec column (multi-site cases such as use-after-move
+  pin both sites with their roles, in order); the text form
+  must carry a `hint:` line. A legal twin `cases/ok_*.psa`
+  must emit cleanly (rc=0, empty stderr) in both formats.
+- `corpus_cases.txt` (batch 2): the bench corpus' eight
+  compile-time rejects (PSA_CORPUS, default
+  /media/vdb/psa-bench/corpus; section skipped with a note
+  when the corpus is absent) pinned against the corpus files
+  themselves with the same text+JSON assertions, plus the
+  four historical reject_* names re-judged legal in the
+  batch-2 audit (KNOWN-GAPS.md) pinned as clean emits.
+- `runtime_cases.txt` (batch 2): runtime negatives pinned at
+  the design §7.2 fallback level — emit succeeds, the emitted
+  program / runtime module carries panic(<code>) at the
+  checked path, and `psa explain <code>` renders the frozen
+  rule and summary. Covers exc2_uncaught (77100),
+  psa-std/e2e/t_argparse_bad (77161) and the static int
+  overflow class (77080, cases/rt_static_overflow.psa).
+  examples/overflow1.psa is deliberately absent: dynamic
+  overflow promotes to bigint since the B_panic ruling, so
+  the file is a positive case now (KNOWN-GAPS.md).
 - Host level: a missing input file must yield PSA-H002 in both
   formats (JSON sites may be empty — see KNOWN-GAPS.md).
 - `explain_cases.txt`: `psa explain` for panic codes 77069,
-  77040, 77100, 77083 and compile code PSA-E1001 — text form must
-  carry the summary, JSON form the frozen rule name and code;
-  unknown code 99999 must fail loudly.
+  77040, 77100, 77083, 77161, 77080 and compile codes
+  PSA-E1001, PSA-E1016 — text form must carry the summary,
+  JSON form the frozen rule name and code; unknown code 99999
+  must fail loudly.
 - `check_panic_table.py`: the design §5.1 discipline — every
   panic code emitted in psa-std/*.sla or the psa-cli sources is
   a PANIC-CODES.json key, and every non-reserved key is emitted
@@ -41,5 +67,7 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   (PSA-L900 / P900 / E9000).
 
 Known gaps the suite deliberately does NOT pin yet are recorded
-in KNOWN-GAPS.md (lambda capture / downstream-only refusals,
-sites wording tension).
+in KNOWN-GAPS.md (sites wording tension; the end-to-end
+on-site panic-code assertion awaits a runnable host harness
+in this tree — the runtime pins sit at the §7.2 fallback
+level).
