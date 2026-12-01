@@ -46,11 +46,16 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   program / runtime module carries panic(<code>) at the
   checked path, and `psa explain <code>` renders the frozen
   rule and summary. Covers exc2_uncaught (77100),
-  psa-std/e2e/t_argparse_bad (77161) and the static int
-  overflow class (77080, cases/rt_static_overflow.psa).
-  examples/overflow1.psa is deliberately absent: dynamic
-  overflow promotes to bigint since the B_panic ruling, so
-  the file is a positive case now (KNOWN-GAPS.md).
+  psa-std/e2e/t_argparse_bad (77161, emit-level pin only --
+  it never calls parse_args), cases/rt_argparse_noargs.psa
+  (77161 live) and the static int overflow class (77080,
+  cases/rt_static_overflow.psa). With PSA_E2E=1 the outcome
+  column is also asserted end-to-end through the bench host
+  (e2e_build.sh): panic rows must fail with a
+  PANIC: code=<code> line on stderr; overflow1.psa is
+  pinned as a clean run printing 9223372036854775808 --
+  dynamic overflow promotes to bigint since the B_panic
+  ruling, so the file is a positive case now (KNOWN-GAPS.md).
 - Host level: a missing input file must yield PSA-H002 in both
   formats (JSON sites may be empty — see KNOWN-GAPS.md).
 - `explain_cases.txt`: `psa explain` for panic codes 77069,

@@ -87,3 +87,12 @@ file is a positive dyn case now. The 77080 negative class is
 the static path (checked __psa_iadd/__psa_isub/__psa_imul/
 __psa_ipow helpers), pinned by cases/rt_static_overflow.psa
 in runtime_cases.txt.
+
+- psa-std/e2e/t_argparse_bad.psa: the name promises a runtime
+  failure, but the program never calls parse_args, so it runs
+  clean (prints "unreachable", rc=0 -- exactly CPython). Its
+  batch-2 pin is emit-level only (the spliced argparse code
+  carries the panic(77161) parse-error path). The live 77161
+  runtime negative is cases/rt_argparse_noargs.psa (required
+  argument missing at parse_args: usage to stderr, then
+  PANIC: code=77161, verified end-to-end in batch 2).

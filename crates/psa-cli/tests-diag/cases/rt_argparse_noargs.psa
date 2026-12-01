@@ -1,0 +1,5 @@
+import argparse
+p = argparse.ArgumentParser("demo")
+p.add_argument("name")
+ns = p.parse_args()
+print("unreachable")

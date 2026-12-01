@@ -15,12 +15,17 @@
 #     the four historical reject_* names re-judged legal in the
 #     batch-2 audit (KNOWN-GAPS.md) pinned as clean emits;
 #   - runtime_cases.txt: runtime negatives (exc2_uncaught,
-#     t_argparse_bad, static int overflow) pinned at the level
-#     the design section 7.2 fallback prescribes when the
-#     on-site code
-#     cannot be observed: emit succeeds, the emitted program /
-#     runtime module carries panic(<code>) at the checked path,
-#     and `psa explain <code>` renders the frozen rule/summary.
+#     t_argparse_bad, static int overflow, argparse no-args)
+#     pinned at the level the design section 7.2 fallback
+#     prescribes when the on-site code cannot be observed:
+#     emit succeeds, the emitted program / runtime module
+#     carries panic(<code>) at the checked path, and
+#     `psa explain <code>` renders the frozen rule/summary.
+#     With PSA_E2E=1 the outcome column is additionally
+#     asserted end-to-end through the bench host (e2e_build.sh):
+#     the run must fail with `PANIC: code=<code>` on stderr, or
+#     succeed printing the pinned text (overflow1, whose
+#     dynamic overflow now promotes to bigint).
 # Plus host-level and `psa explain` checks (panic-code table).
 #
 # Usage: PSA=/path/to/psa ./run_tests.sh
@@ -29,6 +34,7 @@
 # Exit code 0 iff every check passes.
 set -u
 cd "$(dirname "$0")"
+SELF_DIR="$PWD"
 PSA="${PSA:?set PSA to the psa binary path}"
 FAIL=0
 PASSN=0
@@ -157,30 +163,80 @@ else
   echo "skip: corpus section (corpus dir not found: $CORPUS)"
 fi
 
-# ---- batch 2: runtime negatives (design 7.2 fallback level)
-# rt|<repo-relative path>|<panic code>|<explain rule>
-while IFS='|' read -r tag rel code rule; do
+# ---- batch 2: runtime negatives (design 7.2 fallback level,
+# plus an opt-in end-to-end layer)
+# rt|<repo-relative path>|<panic code or ->|<explain rule or ->[|<outcome>]
+# outcome: panic:<code> (run must fail with that PANIC line) or
+# ok:<stdout substring> (run must succeed printing it). The
+# end-to-end layer runs only with PSA_E2E=1 and a bench host
+# env (see e2e_build.sh); without it the outcome column is
+# skipped with a note and the emit-level pins stand alone.
+E2E_NOTED=0
+while IFS='|' read -r tag rel code rule outcome; do
   [ -z "${tag:-}" ] && continue
   case "$tag" in \#*) continue;; esac
   src="$REPO_ROOT/$rel"
   label="runtime $rel"
   tmp="$(mktemp -d)"
   cp "$src" "$tmp/case.psa"
+  ok_rt=1
   if ! (cd "$tmp" && "$PSA" emit case.psa > prog.sla 2>e.err); then
     note_fail "$label: emit rejected a runtime negative: $(head -1 "$tmp/e.err")"
-  elif ! grep -q "panic($code)" "$tmp/prog.sla" "$tmp/psa_runtime.sla" 2>/dev/null; then
+    ok_rt=0
+  elif [ "$code" != "-" ] && ! grep -q "panic($code)" "$tmp/prog.sla" "$tmp/psa_runtime.sla" 2>/dev/null; then
     note_fail "$label: panic($code) not found in emitted program/runtime module"
-  elif ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c "
+    ok_rt=0
+  elif [ "$code" != "-" ] && ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
 assert d['rule']=='$rule', d
 assert d['code']=='PSA-R$code', d
 "; then
     note_fail "$label: explain $code JSON rule mismatch"
-  elif ! "$PSA" explain "$code" 2>/dev/null | grep -qF "panic $code -"; then
+    ok_rt=0
+  elif [ "$code" != "-" ] && ! "$PSA" explain "$code" 2>/dev/null | grep -qF "panic $code -"; then
     note_fail "$label: explain $code text form mismatch"
-  else
+    ok_rt=0
+  fi
+  if [ "$ok_rt" = 1 ]; then
     note_pass "$label"
+  fi
+  # opt-in end-to-end layer: build + run through the bench host
+  if [ -n "${outcome:-}" ]; then
+    if [ "${PSA_E2E:-}" = "1" ]; then
+      e2e_label="$label e2e"
+      if ! (cd "$tmp" && bash "$SELF_DIR/e2e_build.sh" prog.sla prog.bin > build.log 2>&1); then
+        note_fail "$e2e_label: host build failed: $(tail -1 "$tmp/build.log")"
+      else
+        (cd "$tmp" && ./prog.bin > run.out 2> run.err)
+        rrc=$?
+        case "$outcome" in
+          panic:*)
+            want="${outcome#panic:}"
+            if [ "$rrc" = 0 ]; then
+              note_fail "$e2e_label: expected panic $want, run succeeded"
+            elif ! grep -qF "PANIC: code=$want" "$tmp/run.err"; then
+              note_fail "$e2e_label: stderr lacks PANIC: code=$want: $(head -c 120 "$tmp/run.err")"
+            else
+              note_pass "$e2e_label"
+            fi
+            ;;
+          ok:*)
+            want="${outcome#ok:}"
+            if [ "$rrc" != 0 ]; then
+              note_fail "$e2e_label: expected clean run, rc=$rrc: $(head -c 120 "$tmp/run.err")"
+            elif ! grep -qF "$want" "$tmp/run.out"; then
+              note_fail "$e2e_label: stdout lacks '$want'"
+            else
+              note_pass "$e2e_label"
+            fi
+            ;;
+        esac
+      fi
+    elif [ "$E2E_NOTED" = 0 ]; then
+      echo "skip: runtime e2e outcomes (set PSA_E2E=1 with a bench host env to enable)"
+      E2E_NOTED=1
+    fi
   fi
   rm -rf "$tmp"
 done < runtime_cases.txt
