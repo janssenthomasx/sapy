@@ -950,6 +950,14 @@ pub fn emit_program_with_map(
         }
     }
 
+    // Stage A prelude gate: snapshot used_dyn BEFORE the
+    // forcing block below. At this point emission is complete
+    // and the flag was set only by genuine Dyn constructs, so
+    // dyn_seen means the program provably contains a
+    // Dyn-typed value; the BIG_DYN_RUNTIME helpers are gated
+    // on it at the assembly site below.
+    let dyn_seen = em.used_dyn;
+
     // The dispatch and the object machinery speak PsaVal
     // throughout; if emission registered callables or classes
     // without ever touching a dynamic value (a kwargs-only def
@@ -1177,7 +1185,21 @@ pub fn emit_program_with_map(
     if em.used_dyn {
         asm.push_raw(DYN_RUNTIME, &prelude_meta);
         asm.push_raw(BIG_RUNTIME, &prelude_meta);
-        asm.push_raw(D6_EXC_RUNTIME, &prelude_meta);
+        // Stage A prelude gate: Dyn-only bigint helpers, only
+        // when the program provably contains a Dyn value.
+        if dyn_seen {
+            asm.push_raw(BIG_DYN_RUNTIME, &prelude_meta);
+        }
+        // Stage A prelude gate: the always-needed half of the
+        // old D6_EXC_RUNTIME (formatting/repr/file/exc-construction).
+        asm.push_raw(D6_EXC_CORE, &prelude_meta);
+        // Stage A prelude gate: the pending-exception slot
+        // accessors, only when the program uses try/raise/with
+        // (em.program_exc, set from stmts_use_exc over all
+        // functions and the top level).
+        if em.program_exc {
+            asm.push_raw(D6_EXC_RUNTIME, &prelude_meta);
+        }
     }
     if em.used_closure {
         asm.push_raw(CLOSURE_RUNTIME, &prelude_meta);
@@ -18476,27 +18498,6 @@ fn __psa_big_pow(a: PsaVal, e: PsaVal) -> PsaVal {
     return __psa_big_norm(r);
 }
 
-fn __psa_big_shl(a: PsaVal, k: i64) -> PsaVal {
-    if k < 0 { panic(77014); };
-    let x = __psa_big_val(a);
-    let m = __psa_big_pow2(k);
-    return __psa_big_norm(big_mul(&x, &m));
-}
-
-// Arithmetic shift right == floor division by 2^k (CPython).
-fn __psa_big_shr(a: PsaVal, k: i64) -> PsaVal {
-    if k < 0 { panic(77014); };
-    let x = __psa_big_val(a);
-    let m = __psa_big_pow2(k);
-    let d = big_divmod(&x, &m);
-    return __psa_big_norm(d.q);
-}
-
-// Checked i64 power returning a PsaVal: the fast path stays in i64
-// (per-step checks identical in shape to __psa_dyn_mul's), overflow
-// promotes to the bigint path. Replaces the dyn use of __psa_ipow,
-// which wraps silently on overflow (pre-existing dyn defect, fixed
-// here for the dyn path only; the static path keeps __psa_ipow).
 fn __psa_ipow2(a: i64, e: i64) -> PsaVal {
     let r: i64 = 1;
     let b = a;
@@ -18822,22 +18823,6 @@ fn __psa_dyn_gt(a: PsaVal, b: PsaVal) -> bool {
     panic(77012);
 }
 
-fn __psa_dyn_ge(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
-        return __psa_big_cmp(a, b) >= 0;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
-        return a.ipay >= b.ipay;
-    };
-    if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) >= 0; };
-    if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) >= 0; };
-    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) >= 0; };
-    panic(77012);
-}
-
-// REPLACES __psa_dyn_truthy: tag 17 added (nonzero sign == truthy).
 fn __psa_dyn_truthy(v: PsaVal) -> bool {
     if v.tag == 0 { return v.ipay != 0; };
     if v.tag == 1 { return v.fpay != 0.0; };
@@ -18881,97 +18866,6 @@ fn __psa_big_neg_of(v: PsaVal) -> PsaVal {
 }
 
 // REPLACES __psa_dyn_bitnot: ~x == -x-1 in both domains.
-fn __psa_dyn_bitnot(v: PsaVal) -> PsaVal {
-    if v.tag == 17 {
-        let x = __psa_big_unbox(v);
-        let nx = big_neg(&x);
-        let one = big_one();
-        return __psa_big_norm(big_sub(&nx, &one));
-    };
-    if v.tag == 0 || v.tag == 2 { return __psa_box_int((-(v.ipay) - 1)); };
-    panic(77013);
-}
-
-// REPLACES __psa_dyn_bitand / __psa_dyn_bitor / __psa_dyn_bitxor:
-// bitwise ops on tag 17 are LOUDLY REFUSED in this batch — the
-// sla_std base has no bitwise surface and infinite-two's-complement
-// semantics on a sign-magnitude base must not be improvised
-// (SEMANTICS §3, NOTES follow-up F1).
-fn __psa_dyn_bitand(a: PsaVal, b: PsaVal) -> PsaVal {
-    if a.tag == 17 || b.tag == 17 { panic(77013); };
-    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay & b.ipay); };
-    panic(77013);
-}
-
-fn __psa_dyn_bitor(a: PsaVal, b: PsaVal) -> PsaVal {
-    if a.tag == 17 || b.tag == 17 { panic(77013); };
-    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay | b.ipay); };
-    panic(77013);
-}
-
-fn __psa_dyn_bitxor(a: PsaVal, b: PsaVal) -> PsaVal {
-    if a.tag == 17 || b.tag == 17 { panic(77013); };
-    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay ^ b.ipay); };
-    panic(77013);
-}
-
-// REPLACES __psa_dyn_shl: CPython shifts are unbounded — counts
-// >= 64 and overflowing results promote to the bigint path
-// instead of the current panic(77014) (which stays for negative
-// counts only).
-fn __psa_dyn_shl(a: PsaVal, b: PsaVal) -> PsaVal {
-    if b.tag == 17 {
-        if a.tag != 0 && a.tag != 2 && a.tag != 17 { panic(77013); };
-        if __psa_big_sign(b) < 0 { panic(77014); };
-        panic(77080);
-    };
-    if a.tag == 17 {
-        if b.tag == 0 || b.tag == 2 { return __psa_big_shl(a, b.ipay); };
-        panic(77013);
-    };
-    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) {
-        if b.ipay < 0 { panic(77014); };
-        if b.ipay >= 64 { return __psa_big_shl(a, b.ipay); };
-        let r = a.ipay << b.ipay;
-        if (r >> b.ipay) != a.ipay { return __psa_big_shl(a, b.ipay); };
-        return __psa_box_int(r);
-    };
-    panic(77013);
-}
-
-// REPLACES __psa_dyn_shr: arithmetic shift; a tag-17 left operand
-// goes through floor division by 2^k (exact CPython semantics).
-fn __psa_dyn_shr(a: PsaVal, b: PsaVal) -> PsaVal {
-    if b.tag == 17 {
-        if __psa_big_sign(b) < 0 { panic(77014); };
-        if a.tag == 0 || a.tag == 2 {
-            if a.ipay >= 0 { return __psa_box_int(0); };
-            return __psa_box_int(-1);
-        };
-        if a.tag == 17 {
-            if __psa_big_sign(a) >= 0 { return __psa_box_int(0); };
-            return __psa_box_int(-1);
-        };
-        panic(77013);
-    };
-    if a.tag == 17 {
-        if b.tag == 0 || b.tag == 2 { return __psa_big_shr(a, b.ipay); };
-        panic(77013);
-    };
-    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) {
-        if b.ipay < 0 { panic(77014); };
-        if b.ipay >= 64 {
-            if a.ipay >= 0 { return __psa_box_int(0); };
-            return __psa_box_int(-1);
-        };
-        return __psa_box_int(a.ipay >> b.ipay);
-    };
-    panic(77013);
-}
-
-// REPLACES __psa_unbox_int: a tag-17 value can never satisfy a
-// static i64 slot (canonical form) — overflow refusal, not a
-// type error.
 fn __psa_unbox_int(v: PsaVal) -> i64 {
     if v.tag == 0 { return v.ipay; };
     if v.tag == 2 { return v.ipay; };
@@ -19092,6 +18986,143 @@ fn __psa_print_dyn(v: PsaVal) -> i32 {
 // bigint instead of wrapping; every other tag goes through the
 // static conversion and re-boxes.
 // ---------------------------------------------------------------------
+"#;
+
+/// Stage A prelude gate: the Dyn-only helpers split out of
+/// BIG_RUNTIME (bigint shifts, Dyn bitwise/abs/matmul/int/pos
+/// and the str-to-number tries). Emitted only when the program
+/// provably contains a Dyn-typed value (dyn_seen at the
+/// assembly gate); the always part of BIG stays with
+/// DYN_RUNTIME because the dynamic runtime text calls it
+/// unconditionally. See PRELUDE-GATE-RESULT.md.
+const BIG_DYN_RUNTIME: &str = r#"fn __psa_big_shl(a: PsaVal, k: i64) -> PsaVal {
+    if k < 0 { panic(77014); };
+    let x = __psa_big_val(a);
+    let m = __psa_big_pow2(k);
+    return __psa_big_norm(big_mul(&x, &m));
+}
+
+// Arithmetic shift right == floor division by 2^k (CPython).
+fn __psa_big_shr(a: PsaVal, k: i64) -> PsaVal {
+    if k < 0 { panic(77014); };
+    let x = __psa_big_val(a);
+    let m = __psa_big_pow2(k);
+    let d = big_divmod(&x, &m);
+    return __psa_big_norm(d.q);
+}
+
+// Checked i64 power returning a PsaVal: the fast path stays in i64
+// (per-step checks identical in shape to __psa_dyn_mul's), overflow
+// promotes to the bigint path. Replaces the dyn use of __psa_ipow,
+// which wraps silently on overflow (pre-existing dyn defect, fixed
+// here for the dyn path only; the static path keeps __psa_ipow).
+fn __psa_dyn_ge(a: PsaVal, b: PsaVal) -> bool {
+    if a.tag == 17 || b.tag == 17 {
+        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
+        return __psa_big_cmp(a, b) >= 0;
+    };
+    if a.tag <= 2 && b.tag <= 2 {
+        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
+        return a.ipay >= b.ipay;
+    };
+    if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) >= 0; };
+    if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) >= 0; };
+    if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) >= 0; };
+    panic(77012);
+}
+
+// REPLACES __psa_dyn_truthy: tag 17 added (nonzero sign == truthy).
+fn __psa_dyn_bitnot(v: PsaVal) -> PsaVal {
+    if v.tag == 17 {
+        let x = __psa_big_unbox(v);
+        let nx = big_neg(&x);
+        let one = big_one();
+        return __psa_big_norm(big_sub(&nx, &one));
+    };
+    if v.tag == 0 || v.tag == 2 { return __psa_box_int((-(v.ipay) - 1)); };
+    panic(77013);
+}
+
+// REPLACES __psa_dyn_bitand / __psa_dyn_bitor / __psa_dyn_bitxor:
+// bitwise ops on tag 17 are LOUDLY REFUSED in this batch — the
+// sla_std base has no bitwise surface and infinite-two's-complement
+// semantics on a sign-magnitude base must not be improvised
+// (SEMANTICS §3, NOTES follow-up F1).
+fn __psa_dyn_bitand(a: PsaVal, b: PsaVal) -> PsaVal {
+    if a.tag == 17 || b.tag == 17 { panic(77013); };
+    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay & b.ipay); };
+    panic(77013);
+}
+
+fn __psa_dyn_bitor(a: PsaVal, b: PsaVal) -> PsaVal {
+    if a.tag == 17 || b.tag == 17 { panic(77013); };
+    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay | b.ipay); };
+    panic(77013);
+}
+
+fn __psa_dyn_bitxor(a: PsaVal, b: PsaVal) -> PsaVal {
+    if a.tag == 17 || b.tag == 17 { panic(77013); };
+    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) { return __psa_box_int(a.ipay ^ b.ipay); };
+    panic(77013);
+}
+
+// REPLACES __psa_dyn_shl: CPython shifts are unbounded — counts
+// >= 64 and overflowing results promote to the bigint path
+// instead of the current panic(77014) (which stays for negative
+// counts only).
+fn __psa_dyn_shl(a: PsaVal, b: PsaVal) -> PsaVal {
+    if b.tag == 17 {
+        if a.tag != 0 && a.tag != 2 && a.tag != 17 { panic(77013); };
+        if __psa_big_sign(b) < 0 { panic(77014); };
+        panic(77080);
+    };
+    if a.tag == 17 {
+        if b.tag == 0 || b.tag == 2 { return __psa_big_shl(a, b.ipay); };
+        panic(77013);
+    };
+    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) {
+        if b.ipay < 0 { panic(77014); };
+        if b.ipay >= 64 { return __psa_big_shl(a, b.ipay); };
+        let r = a.ipay << b.ipay;
+        if (r >> b.ipay) != a.ipay { return __psa_big_shl(a, b.ipay); };
+        return __psa_box_int(r);
+    };
+    panic(77013);
+}
+
+// REPLACES __psa_dyn_shr: arithmetic shift; a tag-17 left operand
+// goes through floor division by 2^k (exact CPython semantics).
+fn __psa_dyn_shr(a: PsaVal, b: PsaVal) -> PsaVal {
+    if b.tag == 17 {
+        if __psa_big_sign(b) < 0 { panic(77014); };
+        if a.tag == 0 || a.tag == 2 {
+            if a.ipay >= 0 { return __psa_box_int(0); };
+            return __psa_box_int(-1);
+        };
+        if a.tag == 17 {
+            if __psa_big_sign(a) >= 0 { return __psa_box_int(0); };
+            return __psa_box_int(-1);
+        };
+        panic(77013);
+    };
+    if a.tag == 17 {
+        if b.tag == 0 || b.tag == 2 { return __psa_big_shr(a, b.ipay); };
+        panic(77013);
+    };
+    if (a.tag == 0 || a.tag == 2) && (b.tag == 0 || b.tag == 2) {
+        if b.ipay < 0 { panic(77014); };
+        if b.ipay >= 64 {
+            if a.ipay >= 0 { return __psa_box_int(0); };
+            return __psa_box_int(-1);
+        };
+        return __psa_box_int(a.ipay >> b.ipay);
+    };
+    panic(77013);
+}
+
+// REPLACES __psa_unbox_int: a tag-17 value can never satisfy a
+// static i64 slot (canonical form) — overflow refusal, not a
+// type error.
 fn __psa_dyn_int(v: PsaVal) -> PsaVal {
     if v.tag == 17 { return v; };
     if v.tag == 6 {
@@ -19324,58 +19355,14 @@ fn __psa_try_str_to_float(v: PsaVal) -> PsaVal {
 /// because the dynamic printers reference __psa_file_str
 /// whenever dynamic values are in play; only the fs-calling
 /// functions are gated on used_file.
-const D6_EXC_RUNTIME: &str = r#"
-// The pending-exception slot is process-global (sa_std
-// globals cells), so an exception raised in a callee is
-// visible to the caller's handler dispatch. Two u64 cells
-// hold (tag, ipay); exception values are always tag 8 with
-// fpay 0.0, so the pair is lossless. An unset cell reads
-// back as tag 3 (None) = no exception pending.
-fn __psa_exc_tag() -> i64 {
-    let out = [0u64; 1];
-    let rc = sa_global_u64_get(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), &out[0]);
-    if rc != 0 { return 3; };
-    return out[0] as i64;
-}
-
-fn __psa_exc_get() -> PsaVal {
-    let out = [0u64; 1];
-    let rc = sa_global_u64_get(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), &out[0]);
-    if rc != 0 { return PsaVal { tag: 3, ipay: 0, fpay: 0.0 }; };
-    let out2 = [0u64; 1];
-    let rc2 = sa_global_u64_get(STR_PTR("psa.exc.ipay"), STR_LEN("psa.exc.ipay"), &out2[0]);
-    if rc2 != 0 { return PsaVal { tag: 3, ipay: 0, fpay: 0.0 }; };
-    return PsaVal { tag: out[0] as i64, ipay: out2[0] as i64, fpay: 0.0 };
-}
-
-fn __psa_exc_store(v: PsaVal) {
-    let rc = sa_global_u64_set(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), v.tag as u64);
-    let rc2 = sa_global_u64_set(STR_PTR("psa.exc.ipay"), STR_LEN("psa.exc.ipay"), v.ipay as u64);
-}
-
-// repr() of a dynamic value: strings quote, objects ride
-// their __repr__ machinery, scalars format exactly;
-// containers and floats stay blocked (77030) with the
-// missing repr-to-string builders, exactly like str().
-// Container repr (S7, gap #18): __psa_repr_of used to panic
-// 77030 for list/tuple/dict/set and for function values, so
-// pprint and reprlib grew their own renderers. The recursive
-// worker below renders containers with CPython's spellings
-// ([1, 2], (1,), {'k': 1}, {1, 2}, set()) and CPython's
-// recursion markers ([...], {...}, (...)) when a container
-// is its own ancestor; the ancestor set is an identity map
-// (gap #11) keyed by storage pointer and removed on exit,
-// so a shared but non-recursive subcontainer renders in
-// full at every occurrence, as in CPython. Function values
-// (tag 7), closures (tag 16) and bound methods (tag 9)
-// render in CPython's shape without the name/address
-// payload -- <function>, <bound method> -- the stable
-// rendering the gap asks for (compare __psa_str_of's
-// <generator object>). Tag 17 joins the table: its absence
-// was an oversight, as __psa_print_repr and __psa_str_of
-// both render bigints. Tag 1 still panics 77030: float
-// text is gap #4, untouched here.
-fn __psa_repr_ellipsis(open: u8, close: u8) -> PsaVal {
+/// Stage A prelude gate: the always-needed half of
+/// D6_EXC_RUNTIME - f-string formatting, repr/str helpers,
+/// file-object helpers and exception construction. These are
+/// called by DYN_RUNTIME / the object machinery / f-string
+/// and repr emission in every program, so they stay with
+/// DYN_RUNTIME. Only the pending-exception slot accessors
+/// (check/get/store/tag) move to the gated D6_EXC_RUNTIME.
+const D6_EXC_CORE: &str = r#"fn __psa_repr_ellipsis(open: u8, close: u8) -> PsaVal {
     let out = __psa_str_new();
     out = __psa_str_push(out, open);
     out = __psa_str_push(out, 46u8);
@@ -19558,14 +19545,6 @@ fn __psa_exc_repr(v: PsaVal) -> PsaVal {
 
 // A raise of a value that is not an exception instance is a
 // TypeError in CPython; v1 panics 77101.
-fn __psa_exc_check(v: PsaVal) {
-    if v.tag != 8 { panic(77101); };
-    if !(__psa_is_exc_class(__psa_obj_class(v))) { panic(77101); };
-}
-
-// File values (tag 12): the payload is a Box<Vec<PsaVal>> of
-// [handle (int), mode (int: 0 r, 1 w, 2 a), closed (bool),
-// path (str)].
 fn __psa_file_handle(v: PsaVal) -> i64 {
     return __psa_vec_get_h(v.ipay as ptr, 0).ipay;
 }
@@ -20758,6 +20737,67 @@ fn __psa_format_value(v: PsaVal, conv: i64, spec: PsaVal) -> PsaVal {
     return __psa_format_spec(v, spec);
 }
 
+"#;
+
+const D6_EXC_RUNTIME: &str = r#"
+// The pending-exception slot is process-global (sa_std
+// globals cells), so an exception raised in a callee is
+// visible to the caller's handler dispatch. Two u64 cells
+// hold (tag, ipay); exception values are always tag 8 with
+// fpay 0.0, so the pair is lossless. An unset cell reads
+// back as tag 3 (None) = no exception pending.
+fn __psa_exc_tag() -> i64 {
+    let out = [0u64; 1];
+    let rc = sa_global_u64_get(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), &out[0]);
+    if rc != 0 { return 3; };
+    return out[0] as i64;
+}
+
+fn __psa_exc_get() -> PsaVal {
+    let out = [0u64; 1];
+    let rc = sa_global_u64_get(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), &out[0]);
+    if rc != 0 { return PsaVal { tag: 3, ipay: 0, fpay: 0.0 }; };
+    let out2 = [0u64; 1];
+    let rc2 = sa_global_u64_get(STR_PTR("psa.exc.ipay"), STR_LEN("psa.exc.ipay"), &out2[0]);
+    if rc2 != 0 { return PsaVal { tag: 3, ipay: 0, fpay: 0.0 }; };
+    return PsaVal { tag: out[0] as i64, ipay: out2[0] as i64, fpay: 0.0 };
+}
+
+fn __psa_exc_store(v: PsaVal) {
+    let rc = sa_global_u64_set(STR_PTR("psa.exc.tag"), STR_LEN("psa.exc.tag"), v.tag as u64);
+    let rc2 = sa_global_u64_set(STR_PTR("psa.exc.ipay"), STR_LEN("psa.exc.ipay"), v.ipay as u64);
+}
+
+// repr() of a dynamic value: strings quote, objects ride
+// their __repr__ machinery, scalars format exactly;
+// containers and floats stay blocked (77030) with the
+// missing repr-to-string builders, exactly like str().
+// Container repr (S7, gap #18): __psa_repr_of used to panic
+// 77030 for list/tuple/dict/set and for function values, so
+// pprint and reprlib grew their own renderers. The recursive
+// worker below renders containers with CPython's spellings
+// ([1, 2], (1,), {'k': 1}, {1, 2}, set()) and CPython's
+// recursion markers ([...], {...}, (...)) when a container
+// is its own ancestor; the ancestor set is an identity map
+// (gap #11) keyed by storage pointer and removed on exit,
+// so a shared but non-recursive subcontainer renders in
+// full at every occurrence, as in CPython. Function values
+// (tag 7), closures (tag 16) and bound methods (tag 9)
+// render in CPython's shape without the name/address
+// payload -- <function>, <bound method> -- the stable
+// rendering the gap asks for (compare __psa_str_of's
+// <generator object>). Tag 17 joins the table: its absence
+// was an oversight, as __psa_print_repr and __psa_str_of
+// both render bigints. Tag 1 still panics 77030: float
+// text is gap #4, untouched here.
+fn __psa_exc_check(v: PsaVal) {
+    if v.tag != 8 { panic(77101); };
+    if !(__psa_is_exc_class(__psa_obj_class(v))) { panic(77101); };
+}
+
+// File values (tag 12): the payload is a Box<Vec<PsaVal>> of
+// [handle (int), mode (int: 0 r, 1 w, 2 a), closed (bool),
+// path (str)].
 "#;
 
 /// D6 runtime, part 2 (emitted only when a file operation is
