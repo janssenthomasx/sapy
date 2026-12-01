@@ -2884,9 +2884,10 @@ mod tests {
 
     #[test]
     fn unknown_panic_code_stays_unknown() {
-        // 77083 is emitted by CLOSURE_RUNTIME but has no row in
-        // panic_codes.rs; the view must not invent a meaning.
-        assert!(SourceMap::lookup_panic_code(77083).is_none());
+        // 77999 has no row in panic_codes.rs and no emitter;
+        // the view must not invent a meaning. (The previous
+        // probe code, 77083, was registered by d696d65.)
+        assert!(SourceMap::lookup_panic_code(77999).is_none());
     }
 
     #[test]

@@ -582,6 +582,20 @@
    "summary": "bad group reference in the replacement string",
    "fix": "reference an existing group number/name"
   },
+  "77177": {
+   "rule": "datetime-overflow",
+   "category": "datetime",
+   "cp_surface": "OverflowError",
+   "summary": "timedelta magnitude too large after normalization (days outside +/-999999999)",
+   "fix": "keep timedelta values inside the CPython range (days within +/-999999999)"
+  },
+  "77178": {
+   "rule": "datetime-div-zero",
+   "category": "datetime",
+   "cp_surface": "ZeroDivisionError",
+   "summary": "a timedelta division or modulo by zero",
+   "fix": "do not divide a timedelta by zero"
+  },
   "77180": {
    "rule": "socket-arg",
    "category": "socket",
@@ -700,22 +714,6 @@
    "fix": null,
    "reserved": true
   },
-  "77177": {
-   "rule": "reserved",
-   "category": "reserved",
-   "cp_surface": null,
-   "summary": "unassigned in the psa-std segment (77177-77179)",
-   "fix": null,
-   "reserved": true
-  },
-  "77178": {
-   "rule": "reserved",
-   "category": "reserved",
-   "cp_surface": null,
-   "summary": "unassigned in the psa-std segment (77177-77179)",
-   "fix": null,
-   "reserved": true
-  },
   "77179": {
    "rule": "reserved",
    "category": "reserved",
@@ -725,12 +723,11 @@
    "reserved": true
   },
   "77190": {
-   "rule": "reserved",
-   "category": "reserved",
-   "cp_surface": null,
-   "summary": "the whole 77190+ segment is reserved for a future struct surface (reserved-unconfirmed: noted in project notes, never registered or emitted in source)",
-   "fix": null,
-   "reserved": true
+   "rule": "struct-arg-type",
+   "category": "struct",
+   "cp_surface": "TypeError",
+   "summary": "argument of the wrong type",
+   "fix": "pass values of the documented types"
   },
   "77191": {
    "rule": "struct-bad-format",
