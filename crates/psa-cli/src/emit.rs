@@ -5063,7 +5063,7 @@ impl Emitter {
                 ctx.line(&format!("if {} {{", ok));
                 ctx.indent += 1;
                 let (gc, gt) = self.emit_expr(ctx, guard, case.line)?;
-                let gc = self.cond_code(gc, gt, case.line, "match guard must be bool")?;
+                let gc = self.cond_code(ctx, gc, gt, case.line, "match guard must be bool")?;
                 ctx.line(&format!("if !({}) {{ {} = false; }};", gc, ok));
                 ctx.indent -= 1;
                 ctx.line("};");
@@ -6106,7 +6106,7 @@ impl Emitter {
     /// (boxing at a static/dynamic boundary). Dynamic values pass
     /// through unchanged; kinds that cannot be dynamic in D1 fail
     /// loudly with the phase that will carry them.
-    fn box_code(&mut self, code: String, ty: Ty, line: u32) -> Result<String, Diagnostic> {
+    fn box_code(&mut self, ctx: &Ctx, code: String, ty: Ty, line: u32) -> Result<String, Diagnostic> {
         match ty {
             Ty::Dyn => Ok(code),
             Ty::Int => {
@@ -6121,15 +6121,13 @@ impl Emitter {
                 self.used_dyn = true;
                 Ok(format!("__psa_box_bool({})", code))
             }
-            Ty::Str => Err(eerr(
-                line,
+            Ty::Str => Err(eerr_ctx(ctx, line,
                 "a string expression cannot become a dynamic value here; only plain string literals become dynamic strings (D2 slice C)",
             )),
-            t if t.is_list() => Err(eerr(
-                line,
+            t if t.is_list() => Err(eerr_ctx(ctx, line,
                 "lists cannot become dynamic values in D1 (dynamic containers arrive in D2)",
             )),
-            _ => Err(eerr(line, "a void value cannot become a dynamic value")),
+            _ => Err(eerr_ctx(ctx, line, "a void value cannot become a dynamic value")),
         }
     }
 
@@ -6180,8 +6178,8 @@ impl Emitter {
                 let (c, t) = self.emit_expr(ctx, e, line)?;
                 match t {
                     Ty::Dyn => Ok(c),
-                    Ty::Int | Ty::Bool => self.box_code(c, t, line),
-                    _ => Err(eerr(line, "slice indices must be integers or omitted")),
+                    Ty::Int | Ty::Bool => self.box_code(ctx, c, t, line),
+                    _ => Err(eerr_ctx(ctx, line, "slice indices must be integers or omitted")),
                 }
             }
         }
@@ -6240,7 +6238,7 @@ impl Emitter {
         if t == Ty::Dyn {
             Ok(c)
         } else {
-            self.box_code(c, t, line)
+            self.box_code(ctx, c, t, line)
         }
     }
 
@@ -6600,7 +6598,7 @@ impl Emitter {
         match &clauses[i] {
             CompClause::If(cond) => {
                 let (ccode, cty) = self.emit_expr(ctx, cond, line)?;
-                let ccode = self.cond_code(ccode, cty, line, "comprehension condition")?;
+                let ccode = self.cond_code(ctx, ccode, cty, line, "comprehension condition")?;
                 ctx.line(&format!("if {} {{", ccode));
                 ctx.indent += 1;
                 let r = self.emit_comp_clauses(ctx, clauses, i + 1, res, kind, key, value, line);
@@ -6730,8 +6728,8 @@ impl Emitter {
         let (code, ty) = self.emit_expr(ctx, e, line)?;
         match ty {
             Ty::Int => Ok(code),
-            Ty::Dyn => self.unbox_code(code, Ty::Int, line),
-            _ => Err(eerr(line, "range() bounds must be int")),
+            Ty::Dyn => self.unbox_code(ctx, code, Ty::Int, line),
+            _ => Err(eerr_ctx(ctx, line, "range() bounds must be int")),
         }
     }
 
@@ -6785,7 +6783,7 @@ impl Emitter {
         for (code, ty) in codes.into_iter().zip(tys.iter()) {
             boxed.push(match ty {
                 Ty::Dyn => code,
-                t => self.box_code(code, *t, line)?,
+                t => self.box_code(ctx, code, *t, line)?,
             });
         }
         Ok(boxed)
@@ -6794,22 +6792,19 @@ impl Emitter {
     /// Extract a static value from a dynamic one at a boundary; the
     /// runtime checks the tag and panics TypeError-style on mismatch
     /// (design s3: unboxing carries a runtime type assertion).
-    fn unbox_code(&mut self, code: String, want: Ty, line: u32) -> Result<String, Diagnostic> {
+    fn unbox_code(&mut self, ctx: &Ctx, code: String, want: Ty, line: u32) -> Result<String, Diagnostic> {
         self.used_dyn = true;
         match want {
             Ty::Int => Ok(format!("__psa_unbox_int({})", code)),
             Ty::Float => Ok(format!("__psa_unbox_float({})", code)),
             Ty::Bool => Ok(format!("__psa_unbox_bool({})", code)),
-            Ty::Str => Err(eerr(
-                line,
+            Ty::Str => Err(eerr_ctx(ctx, line,
                 "a dynamic value cannot be unboxed to a string in D1 (the string runtime is D2)",
             )),
-            t if t.is_list() => Err(eerr(
-                line,
+            t if t.is_list() => Err(eerr_ctx(ctx, line,
                 "a dynamic value cannot be unboxed to a list in D1 (dynamic containers arrive in D2)",
             )),
-            _ => Err(eerr(
-                line,
+            _ => Err(eerr_ctx(ctx, line,
                 &format!("a dynamic value cannot be unboxed to {}", want.py_name()),
             )),
         }
@@ -6914,14 +6909,14 @@ impl Emitter {
     /// A condition position: bools pass through, dynamic values go
     /// through the runtime truthiness check, anything else keeps the
     /// caller's historical error message.
-    fn cond_code(&mut self, code: String, ty: Ty, line: u32, what: &str) -> Result<String, Diagnostic> {
+    fn cond_code(&mut self, ctx: &Ctx, code: String, ty: Ty, line: u32, what: &str) -> Result<String, Diagnostic> {
         match ty {
             Ty::Bool => Ok(code),
             Ty::Dyn => {
                 self.used_dyn = true;
                 Ok(format!("__psa_dyn_truthy({})", code))
             }
-            _ => Err(eerr(line, what)),
+            _ => Err(eerr_ctx(ctx, line, what)),
         }
     }
 
@@ -6953,7 +6948,7 @@ impl Emitter {
             for (code, ty) in codes.into_iter().zip(tys.iter()) {
                 boxed.push(match ty {
                     Ty::Dyn => code,
-                    t => self.box_code(code, *t, line)?,
+                    t => self.box_code(ctx, code, *t, line)?,
                 });
             }
             return Ok(ListLit::Dyn(boxed));
@@ -7094,7 +7089,7 @@ impl Emitter {
             };
             let kcode = match kty {
                 Ty::Dyn => kcode,
-                Ty::Int | Ty::Bool | Ty::Float => self.box_code(kcode, kty, line)?,
+                Ty::Int | Ty::Bool | Ty::Float => self.box_code(ctx, kcode, kty, line)?,
                 _ => {
                     return Err(eerr_ctx(ctx, 
                         line,
@@ -7110,7 +7105,7 @@ impl Emitter {
                 self.emit_expr(ctx, ve, line)?
             };
             if vty != Ty::Dyn {
-                vcode = self.box_code(vcode, vty, line)?;
+                vcode = self.box_code(ctx, vcode, vty, line)?;
             }
             out.push((kcode, vcode));
         }
@@ -7269,7 +7264,7 @@ impl Emitter {
                 } else {
                     unify_ret(ctx, ty, anchor)?;
                     let sty = if ctx.dyn_ret && ty != Ty::Dyn {
-                        code = self.box_code(code, ty, anchor.line)?;
+                        code = self.box_code(ctx, code, ty, anchor.line)?;
                         Ty::Dyn
                     } else {
                         ty
@@ -7877,7 +7872,7 @@ impl Emitter {
                         } else {
                             unify_ret(ctx, ty, *anchor)?;
                             if ctx.dyn_ret && ty != Ty::Dyn {
-                                code = self.box_code(code, ty, *line)?;
+                                code = self.box_code(ctx, code, ty, *line)?;
                             }
                             ctx.line(&format!("return {};", code));
                         }
@@ -7935,7 +7930,7 @@ impl Emitter {
                 // a loud error in the match below: psa pins one type
                 // per variable from its first binding.
                 if ty != Ty::Dyn && ctx.lookup(name) == Some(Ty::Dyn) {
-                    code = self.box_code(code, ty, *line)?;
+                    code = self.box_code(ctx, code, ty, *line)?;
                     ty = Ty::Dyn;
                 }
                 // Container assignment moves the source binding (spec s3).
@@ -8051,7 +8046,7 @@ impl Emitter {
                 let (code, ty) = self.emit_expr(ctx, cond, *line)?;
                 let code = match ty {
                     Ty::Bool => code,
-                    Ty::Dyn => self.unbox_code(code, Ty::Bool, *line)?,
+                    Ty::Dyn => self.unbox_code(ctx, code, Ty::Bool, *line)?,
                     _ => {
                         return Err(eerr_ctx(ctx, 
                             *line,
@@ -8116,7 +8111,7 @@ impl Emitter {
                             self.emit_expr(ctx, idx, *line)?
                         };
                         if kty != Ty::Dyn {
-                            kcode = self.box_code(kcode, kty, *line)?;
+                            kcode = self.box_code(ctx, kcode, kty, *line)?;
                         }
                         ctx.line(&format!("__psa_dict_del({}, {});", name, kcode));
                         continue;
@@ -8310,7 +8305,7 @@ impl Emitter {
                                 self.emit_expr(ctx, value, *line)?
                             };
                             if vty != Ty::Dyn {
-                                vcode = self.box_code(vcode, vty, *line)?;
+                                vcode = self.box_code(ctx, vcode, vty, *line)?;
                             }
                             let d = format!("__psa_class_attrs_raw({})", cid);
                             match op {
@@ -8321,7 +8316,7 @@ impl Emitter {
                                 Some(bop) => {
                                     let place =
                                         format!("__psa_class_{}_cgetattr({})", cid, ntmp);
-                                    let (code, _) = self.emit_binop(
+                                    let (code, _) = self.emit_binop(ctx, 
                                         place,
                                         Ty::Dyn,
                                         *bop,
@@ -8364,7 +8359,7 @@ impl Emitter {
                             self.emit_expr(ctx, value, *line)?
                         };
                         if vty != Ty::Dyn {
-                            vcode = self.box_code(vcode, vty, *line)?;
+                            vcode = self.box_code(ctx, vcode, vty, *line)?;
                         }
                         match op {
                             None => ctx.line(&format!(
@@ -8374,7 +8369,7 @@ impl Emitter {
                             Some(bop) => {
                                 let place =
                                     format!("__psa_ns_getattr({}, {})", n, ntmp);
-                                let (code, _) = self.emit_binop(
+                                let (code, _) = self.emit_binop(ctx, 
                                     place,
                                     Ty::Dyn,
                                     *bop,
@@ -8411,14 +8406,14 @@ impl Emitter {
                     self.emit_expr(ctx, value, *line)?
                 };
                 if vty != Ty::Dyn {
-                    vcode = self.box_code(vcode, vty, *line)?;
+                    vcode = self.box_code(ctx, vcode, vty, *line)?;
                 }
                 match op {
                     None => ctx.line(&format!("__psa_setattr({}, {}, {});", bcode, ntmp, vcode)),
                     Some(bop) => {
                         let place = format!("__psa_getattr({}, {})", bcode, ntmp);
                         let (code, _) =
-                            self.emit_binop(place, Ty::Dyn, *bop, vcode, Ty::Dyn, *line)?;
+                            self.emit_binop(ctx, place, Ty::Dyn, *bop, vcode, Ty::Dyn, *line)?;
                         ctx.line(&format!("__psa_setattr({}, {}, {});", bcode, ntmp, code));
                     }
                 }
@@ -8475,7 +8470,7 @@ impl Emitter {
                     };
                     let kcode = match ity {
                         Ty::Dyn => icode,
-                        Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, *line)?,
+                        Ty::Int | Ty::Bool | Ty::Float => self.box_code(ctx, icode, ity, *line)?,
                         _ => {
                             return Err(eerr_ctx(ctx, 
                                 *line,
@@ -8491,13 +8486,13 @@ impl Emitter {
                         self.emit_expr(ctx, value, *line)?
                     };
                     if vty != Ty::Dyn {
-                        vcode = self.box_code(vcode, vty, *line)?;
+                        vcode = self.box_code(ctx, vcode, vty, *line)?;
                     }
                     match op {
                         None => ctx.line(&format!("__psa_dyn_set({}, {}, {});", name, kcode, vcode)),
                         Some(bop) => {
                             let place = format!("__psa_dyn_get({}, {})", name, kcode);
-                            let (code, _) = self.emit_binop(place, Ty::Dyn, *bop, vcode, Ty::Dyn, *line)?;
+                            let (code, _) = self.emit_binop(ctx, place, Ty::Dyn, *bop, vcode, Ty::Dyn, *line)?;
                             ctx.line(&format!("__psa_dyn_set({}, {}, {});", name, kcode, code));
                         }
                     }
@@ -8505,7 +8500,7 @@ impl Emitter {
                 }
                 let (mut icode, ity) = self.emit_expr(ctx, index, *line)?;
                 if ity == Ty::Dyn {
-                    icode = self.unbox_code(icode, Ty::Int, *line)?;
+                    icode = self.unbox_code(ctx, icode, Ty::Int, *line)?;
                 } else if ity != Ty::Int {
                     return Err(eerr_ctx(ctx, *line, "list index must be int"));
                 }
@@ -8520,7 +8515,7 @@ impl Emitter {
                 };
                 let (mut vcode, vty) = self.emit_expr(ctx, value, *line)?;
                 if vty == Ty::Dyn {
-                    vcode = self.unbox_code(vcode, elem, *line)?;
+                    vcode = self.unbox_code(ctx, vcode, elem, *line)?;
                 } else if vty != elem {
                     return Err(eerr_ctx(ctx, 
                         *line,
@@ -8531,7 +8526,7 @@ impl Emitter {
                     None => ctx.line(&format!("{}[{}] = {};", name, icode, vcode)),
                     Some(bop) => {
                         let place = format!("{}[{}]", name, icode);
-                        let (code, _) = self.emit_binop(place.clone(), elem, *bop, vcode, elem, *line)?;
+                        let (code, _) = self.emit_binop(ctx, place.clone(), elem, *bop, vcode, elem, *line)?;
                         ctx.line(&format!("{} = {};", place, code));
                     }
                 }
@@ -8664,7 +8659,7 @@ impl Emitter {
                     if i == 0 {
                         let (ccode, cty) = self.emit_expr(ctx, cond, *line)?;
                         let ccode =
-                            self.cond_code(ccode, cty, *line, "if condition must be bool")?;
+                            self.cond_code(ctx, ccode, cty, *line, "if condition must be bool")?;
                         ctx.line(&format!("if {} {{", ccode));
                     } else {
                         ctx.scopes.push(ctx.vars.len());
@@ -8676,7 +8671,7 @@ impl Emitter {
                         ctx.indent -= 1;
                         let (ccode, cty) = res?;
                         let ccode =
-                            self.cond_code(ccode, cty, *line, "if condition must be bool")?;
+                            self.cond_code(ctx, ccode, cty, *line, "if condition must be bool")?;
                         if cond_lines.is_empty() {
                             let mark = ctx.scopes.pop().unwrap();
                             ctx.vars.truncate(mark);
@@ -8734,7 +8729,7 @@ impl Emitter {
                     ctx.loop_depth += 1;
                     let (vcode, vty) = self.emit_expr(ctx, cond, *line)?;
                     let ccode =
-                        self.cond_code(vcode, vty, *line, "while condition must be bool")?;
+                        self.cond_code(ctx, vcode, vty, *line, "while condition must be bool")?;
                     ctx.line(&format!("if !({}) {{ break; }};", ccode));
                     let r = self.emit_block(ctx, body);
                     ctx.loop_depth -= 1;
@@ -8759,7 +8754,7 @@ impl Emitter {
                 let res = self.emit_expr(ctx, cond, *line);
                 ctx.in_while_cond = saved;
                 let (ccode, cty) = res?;
-                let ccode = self.cond_code(ccode, cty, *line, "while condition must be bool")?;
+                let ccode = self.cond_code(ctx, ccode, cty, *line, "while condition must be bool")?;
                 ctx.line(&format!("while {} {{", ccode));
                 ctx.indent += 1;
                 ctx.loop_depth += 1;
@@ -8777,7 +8772,7 @@ impl Emitter {
             Stmt::ForRange { var, start, stop, body, els, line, anchor: _} => {
                 let (mut stop_code, stop_ty) = self.emit_expr(ctx, stop, *line)?;
                 if stop_ty == Ty::Dyn {
-                    stop_code = self.unbox_code(stop_code, Ty::Int, *line)?;
+                    stop_code = self.unbox_code(ctx, stop_code, Ty::Int, *line)?;
                 } else if stop_ty != Ty::Int {
                     return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                 }
@@ -8786,7 +8781,7 @@ impl Emitter {
                     None => ("0".to_string(), Ty::Int),
                 };
                 if start_ty == Ty::Dyn {
-                    start_code = self.unbox_code(start_code, Ty::Int, *line)?;
+                    start_code = self.unbox_code(ctx, start_code, Ty::Int, *line)?;
                 } else if start_ty != Ty::Int {
                     return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                 }
@@ -9669,7 +9664,7 @@ impl Emitter {
             let (code, ty) = self.emit_expr(ctx, value, line)?;
             match ty {
                 Ty::Dyn => code,
-                Ty::Int | Ty::Float | Ty::Bool => self.box_code(code, ty, line)?,
+                Ty::Int | Ty::Float | Ty::Bool => self.box_code(ctx, code, ty, line)?,
                 Ty::Str => {
                     return Err(eerr_ctx(ctx, 
                         line,
@@ -11144,7 +11139,7 @@ impl Emitter {
                         };
                         let kcode = match ity {
                             Ty::Dyn => icode,
-                            Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, line)?,
+                            Ty::Int | Ty::Bool | Ty::Float => self.box_code(ctx, icode, ity, line)?,
                             _ => {
                                 return Err(eerr_ctx(ctx, 
                                     line,
@@ -11181,7 +11176,7 @@ impl Emitter {
                     };
                     let kcode = match ity {
                         Ty::Dyn => icode,
-                        Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, line)?,
+                        Ty::Int | Ty::Bool | Ty::Float => self.box_code(ctx, icode, ity, line)?,
                         _ => {
                             return Err(eerr_ctx(ctx, 
                                 line,
@@ -11193,7 +11188,7 @@ impl Emitter {
                 }
                 let (mut icode, ity) = self.emit_expr(ctx, idx, line)?;
                 if ity == Ty::Dyn {
-                    icode = self.unbox_code(icode, Ty::Int, line)?;
+                    icode = self.unbox_code(ctx, icode, Ty::Int, line)?;
                 } else if ity != Ty::Int {
                     return Err(eerr_ctx(ctx, line, "list index must be int"));
                 }
@@ -12619,7 +12614,7 @@ impl Emitter {
                             self.emit_expr(ctx, &args[0], line)?
                         };
                         if aty != Ty::Dyn {
-                            acode = self.box_code(acode, aty, line)?;
+                            acode = self.box_code(ctx, acode, aty, line)?;
                         }
                         let ntmp = self.emit_str_temp(ctx, method, line)?;
                         return Ok((
@@ -12670,7 +12665,7 @@ impl Emitter {
                 };
                 let (mut acode, aty) = self.emit_expr(ctx, &args[0], line)?;
                 if aty == Ty::Dyn {
-                    acode = self.unbox_code(acode, elem, line)?;
+                    acode = self.unbox_code(ctx, acode, elem, line)?;
                 } else if aty != elem {
                     return Err(eerr_ctx(ctx, 
                         line,
@@ -14470,7 +14465,7 @@ impl Emitter {
                     let at = arg_tys[i];
                     if pt == Ty::Dyn && at != Ty::Dyn {
                         let c = std::mem::take(&mut arg_codes[i]);
-                        arg_codes[i] = self.box_code(c, at, line)?;
+                        arg_codes[i] = self.box_code(ctx, c, at, line)?;
                     } else if at == Ty::Dyn && pt != Ty::Dyn {
                         // A big integer literal consumed directly by
                         // a static parameter is a compile-time
@@ -14483,7 +14478,7 @@ impl Emitter {
                             ));
                         }
                         let c = std::mem::take(&mut arg_codes[i]);
-                        arg_codes[i] = self.unbox_code(c, pt, line)?;
+                        arg_codes[i] = self.unbox_code(ctx, c, pt, line)?;
                     }
                 }
                 // Ownership at the call site (spec s4/s6): a borrowed
@@ -14583,7 +14578,7 @@ impl Emitter {
                             return Ok((name, Ty::Bool));
                         }
                         ctx.out.append_writer(r_lines);
-                        return self.emit_binop(lc, lt, *op, rc, rt, line);
+                        return self.emit_binop(ctx, lc, lt, *op, rc, rt, line);
                     }
                     // A string literal beside a dynamic operand
                     // becomes a dynamic string temp; the right one
@@ -14655,7 +14650,7 @@ impl Emitter {
                         ));
                     }
                 }
-                self.emit_binop(lc, lt, *op, rc, rt, line)
+                self.emit_binop(ctx, lc, lt, *op, rc, rt, line)
             }
             Expr::Await(inner) => {
                 // D7: awaiting a coroutine value runs its worker
@@ -14682,7 +14677,7 @@ impl Emitter {
                     ));
                 }
                 let (cc, ct) = self.emit_expr(ctx, cond, line)?;
-                let cc = self.cond_code(cc, ct, line, "if-expression condition must be bool")?;
+                let cc = self.cond_code(ctx, cc, ct, line, "if-expression condition must be bool")?;
                 // Emit each branch into a scratch buffer so any lines a
                 // nested if-expression produces land *inside* the branch
                 // block, not before the whole expression.
@@ -14759,19 +14754,19 @@ impl Emitter {
                     (Ty::Float, Ty::Int) => (Ty::Float, tc, format!("{} as f64", ec)),
                     (Ty::Int, Ty::Float) => (Ty::Float, format!("{} as f64", tc), ec),
                     (Ty::Dyn, _) => {
-                        let ec = self.box_code(ec, et, line)?;
+                        let ec = self.box_code(ctx, ec, et, line)?;
                         (Ty::Dyn, tc, ec)
                     }
                     (_, Ty::Dyn) => {
-                        let tc = self.box_code(tc, tt, line)?;
+                        let tc = self.box_code(ctx, tc, tt, line)?;
                         (Ty::Dyn, tc, ec)
                     }
                     (a, b) if a.is_scalar() && b.is_scalar() => {
                         // Mixed scalar branches (int/bool, float/bool):
                         // Python pins no single type, so the value is
                         // dynamic and both branches are boxed.
-                        let tc = self.box_code(tc, tt, line)?;
-                        let ec = self.box_code(ec, et, line)?;
+                        let tc = self.box_code(ctx, tc, tt, line)?;
+                        let ec = self.box_code(ctx, ec, et, line)?;
                         (Ty::Dyn, tc, ec)
                     }
                     _ => {
@@ -14856,8 +14851,8 @@ impl Emitter {
             // The runtime can branch on the exponent's actual value,
             // so the static path's literal-exponent restriction does
             // not apply to dynamic operands.
-            let lc = self.box_code(lc, lt, line)?;
-            let rc = self.box_code(rc, rt, line)?;
+            let lc = self.box_code(ctx, lc, lt, line)?;
+            let rc = self.box_code(ctx, rc, rt, line)?;
             self.used_dyn = true;
             return Ok((format!("__psa_dyn_pow({}, {})", lc, rc), Ty::Dyn));
         }
@@ -14895,7 +14890,7 @@ impl Emitter {
                 };
                 Ok((format!("sa_math_pow({}, {})", lf, rf), Ty::Float))
             }
-            _ => Err(eerr(line, "** needs numeric operands")),
+            _ => Err(eerr_ctx(ctx, line, "** needs numeric operands")),
         }
     }
 
@@ -14921,8 +14916,8 @@ impl Emitter {
                 "and/or with a dynamic operand is not supported in while conditions in D1 (the condition is re-evaluated every iteration); compute the value before the loop",
             ));
         }
-        let lc = self.box_code(lc, lt, line)?;
-        let rc = self.box_code(rc, rt, line)?;
+        let lc = self.box_code(ctx, lc, lt, line)?;
+        let rc = self.box_code(ctx, rc, rt, line)?;
         self.used_dyn = true;
         ctx.tmp += 1;
         let name = format!("__psa_logic_{}", ctx.tmp);
@@ -14942,7 +14937,7 @@ impl Emitter {
         ctx.out.append_writer(r_lines);
         ctx.indent += 1;
         self.emit_dyn_store(ctx, &name, &rc)
-            .map_err(|m| eerr(line, &m))?;
+            .map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.indent -= 1;
         ctx.line("};");
         Ok((name, Ty::Dyn))
@@ -14953,6 +14948,7 @@ impl Emitter {
     /// PsaVal runtime. Comparisons return a plain bool.
     fn emit_dyn_binop(
         &mut self,
+        ctx: &Ctx,
         lc: String,
         lt: Ty,
         op: BinOp,
@@ -14960,8 +14956,8 @@ impl Emitter {
         rt: Ty,
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
-        let lc = self.box_code(lc, lt, line)?;
-        let rc = self.box_code(rc, rt, line)?;
+        let lc = self.box_code(ctx, lc, lt, line)?;
+        let rc = self.box_code(ctx, rc, rt, line)?;
         self.used_dyn = true;
         let dyn_fn = match op {
             BinOp::Add => "__psa_dyn_add",
@@ -15002,6 +14998,7 @@ impl Emitter {
 
     fn emit_binop(
         &mut self,
+        ctx: &Ctx,
         lc: String,
         lt: Ty,
         op: BinOp,
@@ -15010,16 +15007,15 @@ impl Emitter {
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
         if lt == Ty::Dyn || rt == Ty::Dyn {
-            return self.emit_dyn_binop(lc, lt, op, rc, rt, line);
+            return self.emit_dyn_binop(ctx, lc, lt, op, rc, rt, line);
         }
         match op {
-            BinOp::In | BinOp::NotIn => Err(eerr(
-                line,
+            BinOp::In | BinOp::NotIn => Err(eerr_ctx(ctx, line,
                 "`in` is currently supported on dynamic lists only (D2); a static list operand stays refused rather than miscompiled",
             )),
             BinOp::And | BinOp::Or => {
                 if lt != Ty::Bool || rt != Ty::Bool {
-                    return Err(eerr(line, "and/or need bool operands"));
+                    return Err(eerr_ctx(ctx, line, "and/or need bool operands"));
                 }
                 let sym = if op == BinOp::And { "&&" } else { "||" };
                 Ok((format!("({} {} {})", lc, sym, rc), Ty::Bool))
@@ -15037,8 +15033,8 @@ impl Emitter {
                     (Ty::Float, Ty::Int) => {
                         Ok((format!("({} {} ({} as f64))", lc, sym, rc), Ty::Bool))
                     }
-                    (Ty::Str, Ty::Str) => Err(eerr(line, "string comparison is not supported in v0.1")),
-                    _ => Err(eerr(line, &format!("cannot compare {:?} with {:?}", lt, rt))),
+                    (Ty::Str, Ty::Str) => Err(eerr_ctx(ctx, line, "string comparison is not supported in v0.1")),
+                    _ => Err(eerr_ctx(ctx, line, &format!("cannot compare {:?} with {:?}", lt, rt))),
                 }
             }
             BinOp::Is | BinOp::IsNot => {
@@ -15070,16 +15066,15 @@ impl Emitter {
                         }
                     }
                     (Ty::Int | Ty::Float | Ty::Bool, Ty::Int | Ty::Float | Ty::Bool) => {
-                        let lc = self.box_code(lc, lt, line)?;
-                        let rc = self.box_code(rc, rt, line)?;
+                        let lc = self.box_code(ctx, lc, lt, line)?;
+                        let rc = self.box_code(ctx, rc, rt, line)?;
                         if neg {
                             Ok((format!("!(__psa_dyn_is({}, {}))", lc, rc), Ty::Bool))
                         } else {
                             Ok((format!("__psa_dyn_is({}, {})", lc, rc), Ty::Bool))
                         }
                     }
-                    _ => Err(eerr(
-                        line,
+                    _ => Err(eerr_ctx(ctx, line,
                         "`is` is currently supported on dynamic values and static scalars; a static string/list operand stays refused rather than miscompiled",
                     )),
                 }
@@ -15100,7 +15095,7 @@ impl Emitter {
                     (Ty::Float, Ty::Int) => {
                         Ok((format!("({} {} ({} as f64))", lc, sym, rc), Ty::Bool))
                     }
-                    _ => Err(eerr(line, "ordering comparison needs numbers")),
+                    _ => Err(eerr_ctx(ctx, line, "ordering comparison needs numbers")),
                 }
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
@@ -15138,9 +15133,9 @@ impl Emitter {
                         Ok((format!("({} {} ({} as f64))", lc, sym, rc), Ty::Float))
                     }
                     (Ty::Str, _) | (_, Ty::Str) => {
-                        Err(eerr(line, "string arithmetic is not supported in v0.1"))
+                        Err(eerr_ctx(ctx, line, "string arithmetic is not supported in v0.1"))
                     }
-                    _ => Err(eerr(line, "arithmetic needs numbers")),
+                    _ => Err(eerr_ctx(ctx, line, "arithmetic needs numbers")),
                 }
             }
             BinOp::Div => match (lt, rt) {
@@ -15148,26 +15143,25 @@ impl Emitter {
                 (Ty::Float, Ty::Float) => Ok((format!("({} / {})", lc, rc), Ty::Float)),
                 (Ty::Int, Ty::Float) => Ok((format!("(({} as f64) / {})", lc, rc), Ty::Float)),
                 (Ty::Float, Ty::Int) => Ok((format!("({} / ({} as f64))", lc, rc), Ty::Float)),
-                _ => Err(eerr(line, "division needs numbers")),
+                _ => Err(eerr_ctx(ctx, line, "division needs numbers")),
             },
             BinOp::FloorDiv => match (lt, rt) {
                 (Ty::Int, Ty::Int) => {
                     self.used_floordiv = true;
                     Ok((format!("__psa_floordiv({}, {})", lc, rc), Ty::Int))
                 }
-                _ => Err(eerr(line, "// on non-integers is not supported in v0.1")),
+                _ => Err(eerr_ctx(ctx, line, "// on non-integers is not supported in v0.1")),
             },
             BinOp::Mod => match (lt, rt) {
                 (Ty::Int, Ty::Int) => {
                     self.used_floormod = true;
                     Ok((format!("__psa_floormod({}, {})", lc, rc), Ty::Int))
                 }
-                _ => Err(eerr(line, "% on non-integers is not supported in v0.1")),
+                _ => Err(eerr_ctx(ctx, line, "% on non-integers is not supported in v0.1")),
             },
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 if lt != Ty::Int || rt != Ty::Int {
-                    return Err(eerr(
-                        line,
+                    return Err(eerr_ctx(ctx, line,
                         "bitwise operators need int operands in D0 (Python also allows them on bools; that arrives with the dynamic face)",
                     ));
                 }
