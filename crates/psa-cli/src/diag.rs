@@ -397,14 +397,20 @@ impl Diagnostic {
         }
     }
 
-    /// use-after-del (emit.rs check_not_deleted).
-    pub fn use_after_del(name: &str, use_line: u32, del_line: u32) -> Diagnostic {
+    /// use-after-del (emit.rs check_not_deleted). Block 3: like
+    /// use-after-move, the caller supplies full `Site`s, so both
+    /// the use and the del site carry their real columns when the
+    /// emitter had them (the del anchor is stored at the `del`
+    /// statement; the use anchor comes from the name span or the
+    /// emission anchor -- see check_not_deleted).
+    pub fn use_after_del(name: &str, use_site: Site, del_site: Site) -> Diagnostic {
+        let use_line = use_site.line;
         Diagnostic {
             code: "PSA-E1002".to_string(),
             rule: "use-after-del".to_string(),
             kind: Kind::Emit,
             file: None,
-            sites: vec![Site::new(use_line, "use"), Site::new(del_line, "del")],
+            sites: vec![use_site, del_site],
             message: format!("use of `{}` after `del`", name),
             note: Some("Python raises NameError for a name used after `del`".to_string()),
             hint: Some(format!("re-bind `{}` before line {}", name, use_line)),

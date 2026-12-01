@@ -329,7 +329,7 @@ struct Ctx {
     /// like Python's own name binding; re-binding clears the entry.
     /// The emitted SLA variable still exists and drops at scope end;
     /// psa refuses later references, mirroring Python's NameError.
-    deleted: Vec<(String, u32)>,
+    deleted: Vec<(String, SourceAnchor)>,
     /// D6 exception machinery: the stack of try frames enclosing
     /// the current emission point (innermost last), the guard
     /// depth (statements emitted while > 0 get a trailing
@@ -366,6 +366,18 @@ struct Ctx {
     anchor_precision: Precision,
     anchor_name: Option<String>,
     anchor_origin: Origin,
+    /// Block 3 (diagnostics): the nearest enclosing *spanned*
+    /// position, for diagnostics only -- the current statement's
+    /// anchor, refined by `emit_expr` whenever the expression
+    /// being emitted carries its own span (Name/Call/Index/Attr).
+    /// Unlike `anchor`, it is NOT degraded to a column-less
+    /// anchor for span-less expressions: the AST fallback rule
+    /// (ast.rs, expression positions) gives those the enclosing
+    /// statement's position at statement precision. `eerr_ctx`
+    /// and `check_not_deleted` read this field (never `anchor`)
+    /// under a same-line guard. It plays no part in the source
+    /// map: segment positions and precision are untouched.
+    diag_anchor: SourceAnchor,
     /// P1 source map: a call boundary noted by `emit_expr`'s Call
     /// arm (`note_call`). The next `Ctx::line` whose text contains
     /// the callee name becomes a `CallSite` segment; see `line`.
@@ -455,23 +467,30 @@ impl Ctx {
 
     /// Save the current anchor (for `emit_stmt` / `emit_expr`
     /// entry/exit discipline).
-    fn save_anchor(&self) -> (SourceAnchor, SegKind, Precision, Option<String>, Origin) {
+    fn save_anchor(
+        &self,
+    ) -> (SourceAnchor, SegKind, Precision, Option<String>, Origin, SourceAnchor) {
         (
             self.anchor,
             self.anchor_kind,
             self.anchor_precision,
             self.anchor_name.clone(),
             self.anchor_origin.clone(),
+            self.diag_anchor,
         )
     }
 
     /// Restore an anchor saved by `save_anchor`.
-    fn restore_anchor(&mut self, saved: (SourceAnchor, SegKind, Precision, Option<String>, Origin)) {
+    fn restore_anchor(
+        &mut self,
+        saved: (SourceAnchor, SegKind, Precision, Option<String>, Origin, SourceAnchor),
+    ) {
         self.anchor = saved.0;
         self.anchor_kind = saved.1;
         self.anchor_precision = saved.2;
         self.anchor_name = saved.3;
         self.anchor_origin = saved.4;
+        self.diag_anchor = saved.5;
     }
 
     /// Note a call boundary (called by `emit_expr`'s Call arm):
@@ -583,9 +602,37 @@ impl Ctx {
         }
         Ok(())
     }
-    fn check_not_deleted(&self, name: &str, line: u32) -> Result<(), Diagnostic> {
+    /// Block 3: the use site takes the caller's name-span anchor
+    /// when it has one (the `Name` arm of emit_expr); otherwise it
+    /// falls back to `Ctx.diag_anchor` (the nearest enclosing
+    /// spanned position) under the same guard as `eerr_ctx`
+    /// (same line, real column) -- the three
+    /// method/namespace callers carry no span of their own. The
+    /// del site uses the anchor stored at the `del` statement, so
+    /// it always carries its real column.
+    fn check_not_deleted(
+        &self,
+        name: &str,
+        line: u32,
+        anchor: Option<SourceAnchor>,
+    ) -> Result<(), Diagnostic> {
         if let Some((_, at)) = self.deleted.iter().rev().find(|(n, _)| n == name) {
-            return Err(Diagnostic::use_after_del(name, line, *at));
+            let use_site = match anchor {
+                Some(a) => crate::diag::Site::at(a.line, a.col, "use"),
+                None => {
+                    let a = self.diag_anchor;
+                    if !a.is_synthetic() && a.line == line && a.col >= 1 {
+                        crate::diag::Site::at(line, a.col, "use")
+                    } else {
+                        crate::diag::Site::new(line, "use")
+                    }
+                }
+            };
+            return Err(Diagnostic::use_after_del(
+                name,
+                use_site,
+                crate::diag::Site::at(at.line, at.col, "del"),
+            ));
         }
         Ok(())
     }
@@ -636,6 +683,28 @@ impl Ctx {
 
 fn eerr(line: u32, msg: &str) -> Diagnostic {
     Diagnostic::emit(line, msg)
+}
+
+/// `eerr` with the column of the position currently under
+/// emission (diag block 3): `Ctx.diag_anchor` tracks the nearest
+/// enclosing spanned position (the current statement's anchor,
+/// refined to the Name/Call/Index/Attr span while one is being
+/// emitted), so when it sits on the same line as the diagnostic,
+/// its column is the offending construct's real column at
+/// expression precision, or the enclosing statement's column at
+/// statement precision for span-less expressions. The guard is
+/// the whole contract: synthetic anchor, a different line, or a
+/// column-less anchor leaves the diagnostic line-only -- a
+/// column is never invented for a position the emitter did not
+/// anchor.
+fn eerr_ctx(ctx: &Ctx, line: u32, msg: &str) -> Diagnostic {
+    let d = Diagnostic::emit(line, msg);
+    let a = ctx.diag_anchor;
+    if !a.is_synthetic() && a.line == line && a.col >= 1 {
+        d.with_col(a.col)
+    } else {
+        d
+    }
 }
 
 /// Stage B: the runtime module every emitted program imports.
@@ -914,6 +983,7 @@ pub fn emit_program_with_map(
         exc_bare: None,
         gen_chan: None,
         anchor: SourceAnchor::synthetic(),
+        diag_anchor: SourceAnchor::synthetic(),
         anchor_kind: SegKind::Stmt,
         anchor_precision: Precision::None,
         anchor_name: None,
@@ -4574,6 +4644,7 @@ impl Emitter {
             exc_bare: None,
             gen_chan: Some("__psa_gench".to_string()),
             anchor: SourceAnchor::synthetic(),
+            diag_anchor: SourceAnchor::synthetic(),
             anchor_kind: SegKind::Stmt,
             anchor_precision: Precision::None,
             anchor_name: None,
@@ -4705,17 +4776,17 @@ impl Emitter {
         let mid = ctx.tmp;
         let subj = format!("__psa_msubj_{}", mid);
         let scode = self.emit_dyn_value(ctx, subject, line)?;
-        ctx.declare(&subj, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+        ctx.declare(&subj, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!("let {}: PsaVal = {};", subj, scode));
         let done = format!("__psa_mdone_{}", mid);
-        ctx.declare(&done, Ty::Bool).map_err(|m| eerr(line, &m))?;
+        ctx.declare(&done, Ty::Bool).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!("let {}: bool = false;", done));
         for case in cases {
             let caps = pattern_captures(&case.pattern);
             let mut seen: Vec<&String> = Vec::new();
             for c in &caps {
                 if seen.contains(&c) {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         case.line,
                         &format!(
                             "match pattern binds `{}` more than once (CPython refuses this too, D7)",
@@ -4736,7 +4807,7 @@ impl Emitter {
             }
             ctx.line(&format!("if !({}) {{", done));
             ctx.indent += 1;
-            ctx.declare(&ok, Ty::Bool).map_err(|m| eerr(case.line, &m))?;
+            ctx.declare(&ok, Ty::Bool).map_err(|m| eerr_ctx(ctx, case.line, &m))?;
             ctx.line(&format!("let {}: bool = true;", ok));
             self.match_check(ctx, &case.pattern, &subj, &ok, &binds, case.line)?;
             ctx.line(&format!("if {} {{", ok));
@@ -4825,9 +4896,9 @@ impl Emitter {
                     .iter()
                     .find(|(n, _)| n == name)
                     .map(|(_, t)| t.clone())
-                    .ok_or_else(|| eerr(line, "internal: match capture temp missing"))?;
+                    .ok_or_else(|| eerr_ctx(ctx, line, "internal: match capture temp missing"))?;
                 self.emit_dyn_store(ctx, &temp, subj)
-                    .map_err(|m| eerr(line, &m))?;
+                    .map_err(|m| eerr_ctx(ctx, line, &m))?;
                 Ok(())
             }
             Pattern::Wildcard => Ok(()),
@@ -4849,7 +4920,7 @@ impl Emitter {
                     let el = format!("__psa_mel_{}", ctx.tmp);
                     ctx.line(&format!("if {} {{", ok));
                     ctx.indent += 1;
-                    ctx.declare(&el, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(&el, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!(
                         "let {}: PsaVal = __psa_iter_get({}, {});",
                         el, subj, i
@@ -4871,7 +4942,7 @@ impl Emitter {
                     got.sort();
                     got.dedup();
                     if got != want {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "match alternatives must bind the same names (CPython rule, D7)",
                         ));
@@ -4880,7 +4951,7 @@ impl Emitter {
                 ctx.tmp += 1;
                 let aid = ctx.tmp;
                 let any = format!("__psa_mor_{}", aid);
-                ctx.declare(&any, Ty::Bool).map_err(|m| eerr(line, &m))?;
+                ctx.declare(&any, Ty::Bool).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 ctx.line(&format!("let {}: bool = false;", any));
                 for a in alts {
                     ctx.tmp += 1;
@@ -4893,7 +4964,7 @@ impl Emitter {
                     }
                     ctx.line(&format!("if !({}) {{", any));
                     ctx.indent += 1;
-                    ctx.declare(&aok, Ty::Bool).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(&aok, Ty::Bool).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!("let {}: bool = true;", aok));
                     self.match_check(ctx, a, subj, &aok, &abinds, line)?;
                     ctx.line(&format!("if {} {{", aok));
@@ -4904,10 +4975,10 @@ impl Emitter {
                             .find(|(n, _)| n == name)
                             .map(|(_, t)| t.clone())
                             .ok_or_else(|| {
-                                eerr(line, "internal: match alt capture temp missing")
+                                eerr_ctx(ctx, line, "internal: match alt capture temp missing")
                             })?;
                         self.emit_dyn_store(ctx, &target, atemp)
-                            .map_err(|m| eerr(line, &m))?;
+                            .map_err(|m| eerr_ctx(ctx, line, &m))?;
                     }
                     ctx.line(&format!("{} = true;", any));
                     ctx.indent -= 1;
@@ -4937,7 +5008,7 @@ impl Emitter {
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
         if !kwargs.is_empty() {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 "keyword arguments in class construction are not supported yet (D4 v1)",
             ));
@@ -4950,7 +5021,7 @@ impl Emitter {
             .map(|(_, k)| k.clone());
         if init_key.is_none() && self.classes[cid].ancestors.contains(&0) {
             if args.len() > 1 {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "exception class `{}` takes at most one argument in v1 (the message)",
@@ -4983,7 +5054,7 @@ impl Emitter {
                     || def.kwarg.is_some()
                     || def.params.iter().any(|(_, d)| d.is_some())
                 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "__init__ of class `{}` has defaults or *args/**kwargs parameters, which construction cannot bind yet (D4 v1)",
@@ -4992,7 +5063,7 @@ impl Emitter {
                     ));
                 }
                 if def.param_count() != codes.len() + 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "class `{}` constructor takes {} argument(s), called with {}",
@@ -5021,7 +5092,7 @@ impl Emitter {
                         ctx.line(&format!("{};", call));
                     }
                     other => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "__init__ of class `{}` must return None, but it returns {:?} (Python raises TypeError)",
@@ -5064,7 +5135,7 @@ impl Emitter {
             return Ok(None);
         }
         if !kwargs.is_empty() {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 &format!("{}() takes no keyword arguments in v1", fname),
             ));
@@ -5078,11 +5149,11 @@ impl Emitter {
                 // __psa_repr_of; floats stay blocked (77030),
                 // exactly like str().
                 if args.len() != 1 {
-                    return Err(eerr(line, "repr() takes exactly one argument"));
+                    return Err(eerr_ctx(ctx, line, "repr() takes exactly one argument"));
                 }
                 let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                 if t != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "repr() requires a dynamic value in v1 (bind the value to a dynamic name first)",
                     ));
@@ -5098,14 +5169,14 @@ impl Emitter {
                 // refused loudly instead, see D7-NOTES). A
                 // two-argument next(x, default) is not in v1.
                 if args.len() != 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "next() takes exactly one argument in psa v1 (D7); the two-argument default form is not supported",
                     ));
                 }
                 let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                 if t != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "next() requires a dynamic value (a generator) in psa v1 (D7)",
                     ));
@@ -5120,14 +5191,14 @@ impl Emitter {
                 // the mode must be a string literal in v1 so the
                 // runtime receives a plain mode code.
                 if args.is_empty() || args.len() > 2 {
-                    return Err(eerr(line, "open() takes a path and an optional mode in v1"));
+                    return Err(eerr_ctx(ctx, line, "open() takes a path and an optional mode in v1"));
                 }
                 let pcode = match &args[0] {
                     Expr::Str(s) => self.emit_str_temp(ctx, s, line)?,
                     _ => {
                         let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                         if t != Ty::Dyn {
-                            return Err(eerr(line, "open() path must be a string"));
+                            return Err(eerr_ctx(ctx, line, "open() path must be a string"));
                         }
                         c
                     }
@@ -5139,7 +5210,7 @@ impl Emitter {
                             "w" | "wt" => 1,
                             "a" | "at" => 2,
                             other => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "open() mode `{}` is not supported in v1 (text modes r, w and a only; binary and + modes wait)",
@@ -5149,7 +5220,7 @@ impl Emitter {
                             }
                         },
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "open() mode must be a string literal in v1",
                             ))
@@ -5164,7 +5235,7 @@ impl Emitter {
             }
             "int" => {
                 if args.len() > 1 {
-                    return Err(eerr(line, "int() with a base argument is not supported in v1"));
+                    return Err(eerr_ctx(ctx, line, "int() with a base argument is not supported in v1"));
                 }
                 if args.is_empty() {
                     return Ok(Some(("0".to_string(), Ty::Int)));
@@ -5184,7 +5255,7 @@ impl Emitter {
                                 let tmp = self.emit_str_temp(ctx, &t, line)?;
                                 return Ok(Some((format!("__psa_big_from_psastr({})", tmp), Ty::Dyn)));
                             }
-                            Err(eerr(
+                            Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "int() cannot parse the literal {:?} (CPython raises ValueError)",
@@ -5214,7 +5285,7 @@ impl Emitter {
                         self.used_dyn = true;
                         Ok(Some((format!("__psa_dyn_int({})", c), Ty::Dyn)))
                     }
-                    _ => Err(eerr(
+                    _ => Err(eerr_ctx(ctx, 
                         line,
                         &format!("int() cannot convert a {} value in v1", t.py_name()),
                     )),
@@ -5222,7 +5293,7 @@ impl Emitter {
             }
             "float" => {
                 if args.len() > 1 {
-                    return Err(eerr(line, "float() takes at most one argument"));
+                    return Err(eerr_ctx(ctx, line, "float() takes at most one argument"));
                 }
                 if args.is_empty() {
                     return Ok(Some((fmt_f64(0.0), Ty::Float)));
@@ -5230,7 +5301,7 @@ impl Emitter {
                 if let Expr::Str(s) = &args[0] {
                     return match s.trim().parse::<f64>() {
                         Ok(v) => Ok(Some((fmt_f64(v), Ty::Float))),
-                        Err(_) => Err(eerr(
+                        Err(_) => Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "float() cannot parse the literal {:?} (CPython raises ValueError)",
@@ -5254,7 +5325,7 @@ impl Emitter {
                         self.used_dyn = true;
                         Ok(Some((format!("__psa_to_float({})", c), Ty::Float)))
                     }
-                    _ => Err(eerr(
+                    _ => Err(eerr_ctx(ctx, 
                         line,
                         &format!("float() cannot convert a {} value in v1", t.py_name()),
                     )),
@@ -5262,7 +5333,7 @@ impl Emitter {
             }
             "str" => {
                 if args.len() > 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "str() with encoding arguments is not supported in v1",
                     ));
@@ -5293,7 +5364,7 @@ impl Emitter {
                         self.used_dyn = true;
                         Ok(Some((format!("__psa_fmt_float_text({})", c), Ty::Dyn)))
                     }
-                    _ => Err(eerr(
+                    _ => Err(eerr_ctx(ctx, 
                         line,
                         &format!("str() of a {} value is not supported in v1", t.py_name()),
                     )),
@@ -5312,7 +5383,7 @@ impl Emitter {
                 // constructor forms) and refuses loudly
                 // rather than guessing a conversion.
                 if args.len() > 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "bytes() with an encoding argument is not supported in v1 (registered gap: bytes constructor forms)",
                     ));
@@ -5331,7 +5402,7 @@ impl Emitter {
                         self.used_dyn = true;
                         Ok(Some((format!("__psa_bytes_convert({})", c), Ty::Dyn)))
                     }
-                    _ => Err(eerr(
+                    _ => Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "bytes() of a {} value is not supported in v1 (registered gap: bytes constructor forms)",
@@ -5342,7 +5413,7 @@ impl Emitter {
             }
             "bool" => {
                 if args.len() > 1 {
-                    return Err(eerr(line, "bool() takes at most one argument"));
+                    return Err(eerr_ctx(ctx, line, "bool() takes at most one argument"));
                 }
                 if args.is_empty() {
                     return Ok(Some(("false".to_string(), Ty::Bool)));
@@ -5365,7 +5436,7 @@ impl Emitter {
                     _ if t.is_list() => {
                         Ok(Some((format!("((len({}) as i64) != 0)", c), Ty::Bool)))
                     }
-                    _ => Err(eerr(
+                    _ => Err(eerr_ctx(ctx, 
                         line,
                         &format!("bool() of a {} value is not supported in v1", t.py_name()),
                     )),
@@ -5373,7 +5444,7 @@ impl Emitter {
             }
             "list" | "tuple" | "set" => {
                 if args.len() > 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("{}() takes at most one argument", fname),
                     ));
@@ -5428,7 +5499,7 @@ impl Emitter {
             }
             "type" => {
                 if args.len() != 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "type() takes exactly one argument in v1 (the three-argument class-creation form is not supported)",
                     ));
@@ -5439,7 +5510,7 @@ impl Emitter {
             }
             "isinstance" => {
                 if args.len() != 2 {
-                    return Err(eerr(line, "isinstance() takes exactly two arguments"));
+                    return Err(eerr_ctx(ctx, line, "isinstance() takes exactly two arguments"));
                 }
                 self.used_dyn = true;
                 let c = self.emit_dyn_value(ctx, &args[0], line)?;
@@ -5669,6 +5740,7 @@ impl Emitter {
                 exc_bare: None,
                 gen_chan: None,
                 anchor: SourceAnchor::synthetic(),
+                diag_anchor: SourceAnchor::synthetic(),
                 anchor_kind: SegKind::Stmt,
                 anchor_precision: Precision::None,
                 anchor_name: None,
@@ -5714,6 +5786,7 @@ impl Emitter {
             exc_bare: None,
             gen_chan: None,
             anchor: SourceAnchor::synthetic(),
+            diag_anchor: SourceAnchor::synthetic(),
             anchor_kind: SegKind::Stmt,
             anchor_precision: Precision::None,
             anchor_name: None,
@@ -5854,7 +5927,7 @@ impl Emitter {
         self.used_dyn = true;
         ctx.tmp += 1;
         let tmp = format!("__psa_str_{}", ctx.tmp);
-        ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+        ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!("let {} = __psa_str_new();", tmp));
         for b in s.bytes() {
             ctx.line(&format!("{} = __psa_str_push({}, {});", tmp, tmp, b));
@@ -5871,7 +5944,7 @@ impl Emitter {
         self.used_dyn = true;
         ctx.tmp += 1;
         let tmp = format!("__psa_bytes_{}", ctx.tmp);
-        ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+        ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!("let {} = __psa_bytes_new();", tmp));
         for b in bs {
             ctx.line(&format!("{} = __psa_str_push({}, {});", tmp, tmp, b));
@@ -6025,7 +6098,7 @@ impl Emitter {
         line: u32,
     ) -> Result<String, Diagnostic> {
         if value.is_some() {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 "a parenthesised comprehension yields single values; there is no dict generator expression (D7)",
             ));
@@ -6045,7 +6118,7 @@ impl Emitter {
                 matches!(c, CompClause::If(cond) if expr_contains_walrus(cond) || expr_contains_cellset(cond))
             })
         {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 "an assignment expression inside a generator expression's element or condition is not supported in v1 (it would bind inside the generator, not in the enclosing scope); use a list comprehension or an explicit loop",
             ));
@@ -6062,7 +6135,7 @@ impl Emitter {
                     .iter()
                     .any(|c| matches!(c, CompClause::For { var, .. } if var == t))
                 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "assignment expression cannot rebind comprehension iteration variable `{}` (CPython raises SyntaxError); rename the walrus target",
@@ -6079,7 +6152,7 @@ impl Emitter {
             }
         }
         if fors.is_empty() {
-            return Err(eerr(line, "a generator expression needs at least one for clause (D7)"));
+            return Err(eerr_ctx(ctx, line, "a generator expression needs at least one for clause (D7)"));
         }
         let clause_vars: std::collections::HashSet<String> =
             fors.iter().map(|(v, _)| v.to_string()).collect();
@@ -6110,7 +6183,7 @@ impl Emitter {
                 }
                 continue;
             }
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 &format!(
                     "generator expression references enclosing name `{}`, which would need a closure capture; psa does not support captures in v1 -- bind it through a def parameter or use a list comprehension (D7)",
@@ -6245,7 +6318,7 @@ impl Emitter {
                     .iter()
                     .any(|c| matches!(c, CompClause::For { var, .. } if var == t))
                 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "assignment expression cannot rebind comprehension iteration variable `{}` (CPython raises SyntaxError); rename the walrus target",
@@ -6348,7 +6421,7 @@ impl Emitter {
             if let Expr::Name(f, _) = &**callee {
                 if f == "range" && kwargs.is_empty() {
                     if args.len() > 2 {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "range() with a step is not supported in comprehensions in v1",
                         ));
@@ -6356,7 +6429,7 @@ impl Emitter {
                     let (start_e, stop_e) = match args.len() {
                         1 => (None, &args[0]),
                         2 => (Some(&args[0]), &args[1]),
-                        _ => return Err(eerr(line, "range() takes 1 or 2 arguments in v1")),
+                        _ => return Err(eerr_ctx(ctx, line, "range() takes 1 or 2 arguments in v1")),
                     };
                     let mut stop_code = self.emit_comp_bound(ctx, stop_e, line)?;
                     ctx.tmp += 1;
@@ -6367,7 +6440,7 @@ impl Emitter {
                         Some(e) => self.emit_comp_bound(ctx, e, line)?,
                         None => "0".to_string(),
                     };
-                    ctx.declare(var, Ty::Int).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(var, Ty::Int).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!("let {}: i64 = {};", idx, start_code));
                     ctx.line(&format!("while {} < {} {{", idx, stop_code));
                     ctx.indent += 1;
@@ -6385,7 +6458,7 @@ impl Emitter {
             if let Some(t) = ctx.lookup(name) {
                 if let Some(elem) = t.elem() {
                     ctx.check_alive(name, line, Some(span.start))?;
-                    ctx.declare(var, elem).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(var, elem).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!("let {}: i64 = 0;", idx));
                     ctx.line(&format!("while {} < (len({}) as i64) {{", idx, name));
                     ctx.indent += 1;
@@ -6401,7 +6474,7 @@ impl Emitter {
         // Everything else iterates through the dynamic protocol.
         let (icode, ity) = self.emit_expr(ctx, iter, line)?;
         if ity != Ty::Dyn {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 &format!(
                     "a comprehension can only iterate a dynamic value, a static list or range(...), not {}",
@@ -6420,7 +6493,7 @@ impl Emitter {
         ctx.tmp += 1;
         let it = format!("__psa_cit_{}", ctx.tmp);
         ctx.line(&format!("let {} = {};", it, icode));
-        ctx.declare(var, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+        ctx.declare(var, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!("let {}: i64 = 0;", idx));
         ctx.line(&format!("while {} < __psa_dyn_len({}) {{", idx, it));
         ctx.indent += 1;
@@ -6488,7 +6561,7 @@ impl Emitter {
     ) -> Result<Vec<String>, Diagnostic> {
         let (codes, tys) = self.list_elem_codes(ctx, elems, line)?;
         if tys.iter().any(|t| !matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Dyn)) {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 "list elements of this type cannot become dynamic values",
             ));
@@ -6598,7 +6671,7 @@ impl Emitter {
                 if ctx.scopes.len() > 1 {
                     ctx.hoist_declare(name, Ty::Dyn);
                 } else {
-                    ctx.declare(name, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(name, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!(
                         "let {}: {} = {};",
                         name,
@@ -6606,14 +6679,14 @@ impl Emitter {
                         Ty::Dyn.default_lit()
                     ));
                 }
-                self.emit_dyn_store(ctx, name, code).map_err(|m| eerr(line, &m))
+                self.emit_dyn_store(ctx, name, code).map_err(|m| eerr_ctx(ctx, line, &m))
             }
             Some(Ty::Dyn) => {
-                self.emit_dyn_store(ctx, name, code).map_err(|m| eerr(line, &m))?;
+                self.emit_dyn_store(ctx, name, code).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 ctx.revive(name);
                 Ok(())
             }
-            Some(existing) => Err(eerr(
+            Some(existing) => Err(eerr_ctx(ctx, 
                 line,
                 &format!(
                     "variable `{}` was inferred as {} from its first binding and cannot receive a dynamic unpacked value (psa pins one type per variable)",
@@ -6656,7 +6729,7 @@ impl Emitter {
             || tys.iter().any(|t| *t != tys[0]);
         if dyn_list {
             if tys.iter().any(|t| !matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Dyn)) {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     "a static container value cannot become a dynamic element (only container literals nest)",
                 ));
@@ -6673,7 +6746,7 @@ impl Emitter {
         }
         let elem_ty = tys[0];
         if Ty::list_of(elem_ty).is_none() {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 &format!(
                     "list elements of type {:?} are not supported (scalar int/bool elements, or a dynamic list)",
@@ -6735,20 +6808,20 @@ impl Emitter {
         match self.emit_list_literal(ctx, elems, line)? {
             ListLit::Dyn(codes) => match ctx.lookup(name) {
                 None => {
-                    ctx.declare(name, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(name, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     self.emit_dyn_list_construct(ctx, name, &codes, true);
                     Ok(())
                 }
                 Some(Ty::Dyn) => {
                     ctx.tmp += 1;
                     let tmp = format!("__psa_ltmp_{}", ctx.tmp);
-                    ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     self.emit_dyn_list_construct(ctx, &tmp, &codes, true);
-                    self.emit_dyn_store(ctx, name, &tmp).map_err(|m| eerr(line, &m))?;
+                    self.emit_dyn_store(ctx, name, &tmp).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.revive(name);
                     Ok(())
                 }
-                Some(other) => Err(eerr(
+                Some(other) => Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "variable `{}` changes type from {} to a dynamic list",
@@ -6759,7 +6832,7 @@ impl Emitter {
             },
             ListLit::Static(list_ty, codes) => match ctx.lookup(name) {
                 None => {
-                    ctx.declare(name, list_ty).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(name, list_ty).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     self.emit_list_construct(ctx, name, list_ty, &codes, true);
                     Ok(())
                 }
@@ -6768,7 +6841,7 @@ impl Emitter {
                     ctx.revive(name);
                     Ok(())
                 }
-                Some(other) => Err(eerr(
+                Some(other) => Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "variable `{}` changes type from {} to {}",
@@ -6809,7 +6882,7 @@ impl Emitter {
                 Ty::Dyn => kcode,
                 Ty::Int | Ty::Bool | Ty::Float => self.box_code(kcode, kty, line)?,
                 _ => {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "dict keys must be int, float, bool, None, str or dynamic values",
                     ))
@@ -6860,20 +6933,20 @@ impl Emitter {
         let codes = self.emit_dict_literal(ctx, pairs, line)?;
         match ctx.lookup(name) {
             None => {
-                ctx.declare(name, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                ctx.declare(name, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 self.emit_dyn_dict_construct(ctx, name, &codes, true);
                 Ok(())
             }
             Some(Ty::Dyn) => {
                 ctx.tmp += 1;
                 let tmp = format!("__psa_ltmp_{}", ctx.tmp);
-                ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+                ctx.declare(&tmp, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 self.emit_dyn_dict_construct(ctx, &tmp, &codes, true);
-                self.emit_dyn_store(ctx, name, &tmp).map_err(|m| eerr(line, &m))?;
+                self.emit_dyn_store(ctx, name, &tmp).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 ctx.revive(name);
                 Ok(())
             }
-            Some(other) => Err(eerr(
+            Some(other) => Err(eerr_ctx(ctx, 
                 line,
                 &format!(
                     "variable `{}` changes type from {} to a dynamic dict",
@@ -6919,7 +6992,7 @@ impl Emitter {
             }
             Expr::Str(s) => {
                 if ctx.fname == "main" {
-                    return Err(eerr(line, "main must return an int"));
+                    return Err(eerr_ctx(ctx, line, "main must return an int"));
                 }
                 let tmp = self.emit_str_temp(ctx, s, line)?;
                 Ok((tmp, Ty::Dyn))
@@ -6927,7 +7000,7 @@ impl Emitter {
             _ => {
                 if let Expr::Name(n, _) = e {
                     if ctx.borrowed.contains(n) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "cannot return `{}`: it is a borrowed parameter of `{}` and borrows may not escape (spec s7)",
@@ -6938,7 +7011,7 @@ impl Emitter {
                 }
                 let (code, ty) = self.emit_expr(ctx, e, line)?;
                 if ty == Ty::Str {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "returning a string expression is not supported yet: only plain string literals return (as dynamic strings); f-string results do not in this slice",
                     ));
@@ -6976,7 +7049,7 @@ impl Emitter {
                 let (mut code, ty) = self.return_value_code(ctx, e, line)?;
                 if ctx.fname == "main" {
                     if ty != Ty::Int {
-                        return Err(eerr(line, "main must return an int"));
+                        return Err(eerr_ctx(ctx, line, "main must return an int"));
                     }
                     (Some(code), Ty::Int)
                 } else {
@@ -7004,7 +7077,7 @@ impl Emitter {
                         frame.ret_ty = Some(slot_ty);
                         true
                     } else if frame.ret_ty != Some(slot_ty) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "returns crossing a try block must agree on one type in v1 (the deferred-return slot is monomorphic; make the returns dynamic or restructure)",
                         ));
@@ -7026,7 +7099,7 @@ impl Emitter {
         if let Some(code) = &code {
             if slot_ty == Ty::Dyn {
                 self.emit_dyn_store(ctx, &slot_name, code)
-                    .map_err(|m| eerr(line, &m))?;
+                    .map_err(|m| eerr_ctx(ctx, line, &m))?;
             } else {
                 ctx.line(&format!("{} = {};", slot_name, code));
             }
@@ -7247,7 +7320,7 @@ impl Emitter {
                         outer.ret_ty = frame.ret_ty;
                         true
                     } else if outer.ret_ty != frame.ret_ty {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "returns crossing nested try blocks must agree on one type in v1 (the deferred-return slot is monomorphic)",
                         ));
@@ -7268,7 +7341,7 @@ impl Emitter {
                 if !frame.ret_void {
                     if frame.ret_ty == Some(Ty::Dyn) {
                         self.emit_dyn_store(ctx, &oslot, &frame.slot_name)
-                            .map_err(|m| eerr(line, &m))?;
+                            .map_err(|m| eerr_ctx(ctx, line, &m))?;
                     } else {
                         ctx.line(&format!("{} = {};", oslot, frame.slot_name));
                     }
@@ -7467,6 +7540,7 @@ impl Emitter {
         let stmt_a = stmt_anchor(stmt);
         let stmt_p = if stmt_a.col >= 1 { Precision::Exact } else { Precision::LineOnly };
         ctx.set_anchor(stmt_a, SegKind::Stmt, stmt_p, None);
+        ctx.diag_anchor = stmt_a;
         let r = self.emit_stmt_inner(ctx, stmt);
         if r.is_ok() && ctx.guard_depth > 0 {
             match stmt {
@@ -7525,14 +7599,14 @@ impl Emitter {
             // are consumed by the closure-conversion pass and
             // must never reach emission; reaching one is an
             // internal error, reported loudly.
-            Stmt::Def(f) => Err(eerr(
+            Stmt::Def(f) => Err(eerr_ctx(ctx, 
                 f.line,
                 &format!(
                     "internal error: nested def `{}` reached emission without closure conversion",
                     f.name
                 ),
             )),
-            Stmt::Global { line, .. } | Stmt::Nonlocal { line, .. } => Err(eerr(
+            Stmt::Global { line, .. } | Stmt::Nonlocal { line, .. } => Err(eerr_ctx(ctx, 
                 *line,
                 "internal error: a global/nonlocal declaration reached emission without closure conversion",
             )),
@@ -7585,7 +7659,7 @@ impl Emitter {
                         let (mut code, ty) = self.return_value_code(ctx, e, *line)?;
                         if ctx.fname == "main" {
                             if ty != Ty::Int {
-                                return Err(eerr(*line, "main must return an int"));
+                                return Err(eerr_ctx(ctx, *line, "main must return an int"));
                             }
                             ctx.line(&format!("return {} as i32;", code));
                         } else {
@@ -7634,10 +7708,10 @@ impl Emitter {
                     self.emit_expr(ctx, value, *line)?
                 };
                 if ty == Ty::Void {
-                    return Err(eerr(*line, "cannot assign a void value"));
+                    return Err(eerr_ctx(ctx, *line, "cannot assign a void value"));
                 }
                 if ty == Ty::Str {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         "binding a string expression is not supported yet: only plain string literals bind (as dynamic strings); f-string results do not bind in this slice",
                     ));
@@ -7659,7 +7733,7 @@ impl Emitter {
                 };
                 if let Some((src, _)) = &src_name {
                     if ctx.borrowed.contains(src) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             &format!(
                                 "cannot move `{}`: it is a borrowed parameter of `{}` (spec s7)",
@@ -7681,7 +7755,7 @@ impl Emitter {
                                 ctx.hoist_declare(name, ty);
                             } else {
                                 ctx.declare(name, ty)
-                                    .map_err(|m| eerr(*line, &m))?;
+                                    .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                                 ctx.line(&format!(
                                     "let {}: {} = {};",
                                     name,
@@ -7690,10 +7764,10 @@ impl Emitter {
                                 ));
                             }
                             self.emit_dyn_store(ctx, name, &code)
-                                .map_err(|m| eerr(*line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                         } else {
                             ctx.declare(name, ty)
-                                .map_err(|m| eerr(*line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                             if matches!(value, Expr::Name(_, _))
                                 && matches!(ty, Ty::Int | Ty::Float | Ty::Bool)
                             {
@@ -7722,19 +7796,19 @@ impl Emitter {
                     Some(existing) => {
                         if existing == ty && existing == Ty::Dyn {
                             self.emit_dyn_store(ctx, name, &code)
-                                .map_err(|m| eerr(*line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                             ctx.revive(name);
                         } else if existing == ty {
                             let nt = expr_mentions(value, name) && expr_has_call(value);
                             assign_line(ctx, name, &code, ty, false, nt)
-                                .map_err(|m| eerr(*line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                             ctx.revive(name);
                         } else if existing == Ty::Float && ty == Ty::Int {
                             let nt = expr_mentions(value, name) && expr_has_call(value);
                             assign_line(ctx, name, &code, ty, true, nt)
-                                .map_err(|m| eerr(*line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                         } else if ty == Ty::Dyn {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 *line,
                                 &format!(
                                     "variable `{}` was inferred as {} from its first binding and cannot become dynamic later (psa pins one type per variable; make the first binding dynamic, e.g. through a conditional expression, or use a new name)",
@@ -7743,7 +7817,7 @@ impl Emitter {
                                 ),
                             ));
                         } else {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 *line,
                                 &format!(
                                     "variable `{}` changes type from {:?} to {:?} (v0.1 keeps one type per variable)",
@@ -7767,7 +7841,7 @@ impl Emitter {
                     Ty::Bool => code,
                     Ty::Dyn => self.unbox_code(code, Ty::Bool, *line)?,
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             "assert condition must be a bool (or a dynamic value)",
                         ))
@@ -7812,13 +7886,13 @@ impl Emitter {
                         // refused: they have no SLA-source shrink
                         // shape yet.
                         let ty = ctx.lookup(name).ok_or_else(|| {
-                            eerr(
+                            eerr_ctx(ctx, 
                                 *line,
                                 &format!("del of undefined variable `{}` (Python raises NameError)", name),
                             )
                         })?;
                         if ty != Ty::Dyn {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 *line,
                                 "del name[index] is only supported on dynamic dicts in D3: static containers have no SLA-source shrink shape yet",
                             ));
@@ -7836,14 +7910,14 @@ impl Emitter {
                         continue;
                     }
                     if ctx.lookup(name).is_none() {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             &format!("del of undefined variable `{}` (Python raises NameError)", name),
                         ));
                     }
                     ctx.check_alive(name, *line, Some(*anchor))?;
                     if !ctx.deleted.iter().any(|(n, _)| n == name) {
-                        ctx.deleted.push((name.clone(), *line));
+                        ctx.deleted.push((name.clone(), *anchor));
                     }
                     ctx.set_std_obj(name, None);
                 }
@@ -7869,7 +7943,7 @@ impl Emitter {
                     // cannot alias, so refuse loudly.
                     if let Some(t) = ctx.lookup(&temps[0]) {
                         if t.is_list() {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 *line,
                                 "chained assignment of a list would alias it in Python; psa ownership cannot alias a container -- bind the targets separately",
                             ));
@@ -7897,7 +7971,7 @@ impl Emitter {
                         )?;
                     }
                 } else {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         &format!(
                             "cannot assign {} value(s) to {} name(s)",
@@ -7915,7 +7989,7 @@ impl Emitter {
                 // `a, b = b, a` swaps).
                 if let Expr::ListLit(elems) | Expr::TupleLit(elems) = value {
                     if elems.len() != names.len() {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             &format!(
                                 "cannot unpack {} value(s) into {} name(s)",
@@ -8067,7 +8141,7 @@ impl Emitter {
                         && ctx.lookup_std_obj(n) == Some(StdObj::ArgNamespace)
                     {
                         ctx.check_alive(n, *line, None)?;
-                        ctx.check_not_deleted(n, *line)?;
+                        ctx.check_not_deleted(n, *line, None)?;
                         self.mark_std_used(StdObj::ArgNamespace);
                         let ntmp = self.emit_str_temp(ctx, name, *line)?;
                         let (mut vcode, vty) = if let Expr::Str(s) = value {
@@ -8107,7 +8181,7 @@ impl Emitter {
                 }
                 let (bcode, bty) = self.emit_expr(ctx, base, *line)?;
                 if bty != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         &format!(
                             "attribute assignment on a {} value is not supported yet (objects are dynamic values in D4)",
@@ -8165,7 +8239,7 @@ impl Emitter {
                 }
                 let (bcode, bty) = self.emit_expr(ctx, base, *line)?;
                 if bty != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         "attribute deletion is only supported on dynamic (object) values in D4",
                     ));
@@ -8178,7 +8252,7 @@ impl Emitter {
             Stmt::IndexAssign { name, index, op, value, line, anchor } => {
                 let ty = ctx
                     .lookup(name)
-                    .ok_or_else(|| eerr(*line, &format!("index assignment to undefined variable `{}`", name)))?;
+                    .ok_or_else(|| eerr_ctx(ctx, *line, &format!("index assignment to undefined variable `{}`", name)))?;
                 ctx.check_alive(name, *line, Some(*anchor))?;
                 if ty == Ty::Dyn {
                     self.used_dyn = true;
@@ -8191,7 +8265,7 @@ impl Emitter {
                         Ty::Dyn => icode,
                         Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, *line)?,
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 *line,
                                 "a dynamic subscript key must be an int, float, bool, None, str or dynamic value",
                             ))
@@ -8221,12 +8295,12 @@ impl Emitter {
                 if ity == Ty::Dyn {
                     icode = self.unbox_code(icode, Ty::Int, *line)?;
                 } else if ity != Ty::Int {
-                    return Err(eerr(*line, "list index must be int"));
+                    return Err(eerr_ctx(ctx, *line, "list index must be int"));
                 }
                 let elem = match ty.elem() {
                     Some(e) => e,
                     None => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             &format!("index assignment is only supported on lists, not on {}", ty.py_name()),
                         ))
@@ -8236,7 +8310,7 @@ impl Emitter {
                 if vty == Ty::Dyn {
                     vcode = self.unbox_code(vcode, elem, *line)?;
                 } else if vty != elem {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         &format!("{} elements must be {:?}, assigned {:?}", ty.py_name(), elem, vty),
                     ));
@@ -8254,7 +8328,7 @@ impl Emitter {
             Stmt::AugAssign { name, op, value, line, anchor: _} => {
                 let existing = ctx
                     .lookup(name)
-                    .ok_or_else(|| eerr(*line, &format!("augmented assignment to undefined variable `{}`", name)))?;
+                    .ok_or_else(|| eerr_ctx(ctx, *line, &format!("augmented assignment to undefined variable `{}`", name)))?;
                 let fake = Expr::Bin(
                     Box::new(Expr::Name(name.clone(), ExprSpan::synthetic())),
                     *op,
@@ -8267,7 +8341,7 @@ impl Emitter {
                     // pattern (a whole-value assignment would trap
                     // RegisterRedefinition, probes q5/q6).
                     self.emit_dyn_store(ctx, name, &code)
-                        .map_err(|m| eerr(*line, &m))?;
+                        .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                     ctx.set_std_obj(name, None);
                     return Ok(());
                 }
@@ -8286,17 +8360,17 @@ impl Emitter {
                 if ty != existing {
                     if existing == Ty::Float && ty == Ty::Int {
                         assign_line(ctx, name, &code, ty, true, needs_temp)
-                            .map_err(|m| eerr(*line, &m))?;
+                            .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                         ctx.set_std_obj(name, None);
                         return Ok(());
                     }
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         &format!("augmented assignment changes `{}` from {:?} to {:?}", name, existing, ty),
                     ));
                 }
                 assign_line(ctx, name, &code, ty, false, needs_temp)
-                    .map_err(|m| eerr(*line, &m))?;
+                    .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                 ctx.set_std_obj(name, None);
                 Ok(())
             }
@@ -8323,7 +8397,7 @@ impl Emitter {
                                         custom = true;
                                     }
                                     ("sep", _) | ("end", _) => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             *line,
                                             &format!(
                                                 "print() {}= must be a string literal in v1",
@@ -8332,7 +8406,7 @@ impl Emitter {
                                         ));
                                     }
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             *line,
                                             &format!(
                                                 "print() keyword argument `{}` is not supported in v1 (only sep= and end=)",
@@ -8437,7 +8511,7 @@ impl Emitter {
                 // not set the loop-else break flag.
                 if let Expr::Walrus { value, .. } = cond {
                     if expr_contains_walrus(value) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             "a walrus nested inside a while-condition walrus value is not supported in v1; bind the inner value before the loop",
                         ));
@@ -8462,7 +8536,7 @@ impl Emitter {
                     return Ok(());
                 }
                 if expr_contains_walrus(cond) {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         "a walrus inside a while condition is only supported as the whole condition in v1 (`while (name := value):`); a nested walrus would be bound once before the loop instead of on every iteration",
                     ));
@@ -8493,7 +8567,7 @@ impl Emitter {
                 if stop_ty == Ty::Dyn {
                     stop_code = self.unbox_code(stop_code, Ty::Int, *line)?;
                 } else if stop_ty != Ty::Int {
-                    return Err(eerr(*line, "range() bounds must be int"));
+                    return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                 }
                 let (mut start_code, start_ty) = match start {
                     Some(e) => self.emit_expr(ctx, e, *line)?,
@@ -8502,13 +8576,13 @@ impl Emitter {
                 if start_ty == Ty::Dyn {
                     start_code = self.unbox_code(start_code, Ty::Int, *line)?;
                 } else if start_ty != Ty::Int {
-                    return Err(eerr(*line, "range() bounds must be int"));
+                    return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                 }
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());
                 ctx.std_scopes.push(ctx.std_objs.len());
-                ctx.declare(var, Ty::Int).map_err(|m| eerr(*line, &m))?;
+                ctx.declare(var, Ty::Int).map_err(|m| eerr_ctx(ctx, *line, &m))?;
                 // Materialise the stop value once (Python evaluates the
                 // range bound once; a bare expression in the while
                 // condition would re-evaluate every iteration).
@@ -8566,7 +8640,7 @@ impl Emitter {
                     Expr::Name(n, span) => {
                         let t = ctx
                             .lookup(n)
-                            .ok_or_else(|| eerr(*line, &format!("undefined variable `{}`", n)))?;
+                            .ok_or_else(|| eerr_ctx(ctx, *line, &format!("undefined variable `{}`", n)))?;
                         ctx.check_alive(n, *line, Some(span.start))?;
                         (n.clone(), t)
                     }
@@ -8599,7 +8673,7 @@ impl Emitter {
                 };
                 let multi = vars.len() > 1;
                 if multi && ty != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         "unpacking loop targets (`for a, b in ...`) need a dynamic iterable in v1 (bind the sequence to a dynamic value first)",
                     ));
@@ -8618,7 +8692,7 @@ impl Emitter {
                         format!("{}[{{}}]", obj),
                     )
                 } else {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         *line,
                         &format!("for-each iteration is only supported over lists, not on {}", ty.py_name()),
                     ));
@@ -8636,7 +8710,7 @@ impl Emitter {
                 ctx.scopes.push(ctx.vars.len());
                 ctx.std_scopes.push(ctx.std_objs.len());
                 if !multi {
-                    ctx.declare(&vars[0], elem_ty).map_err(|m| eerr(*line, &m))?;
+                    ctx.declare(&vars[0], elem_ty).map_err(|m| eerr_ctx(ctx, *line, &m))?;
                 }
                 ctx.line(&format!("let {}: i64 = 0;", idx));
                 if !multi {
@@ -8786,11 +8860,11 @@ impl Emitter {
                             match ctx.lookup(bind) {
                                 None => {
                                     ctx.declare(bind, Ty::Dyn)
-                                        .map_err(|m| eerr(h.line, &m))?;
+                                        .map_err(|m| eerr_ctx(ctx, h.line, &m))?;
                                 }
                                 Some(Ty::Dyn) => {}
                                 Some(existing) => {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         h.line,
                                         &format!(
                                             "variable `{}` was inferred as {} from its first binding and cannot receive the exception value (psa pins one type per variable)",
@@ -8807,7 +8881,7 @@ impl Emitter {
                                 Ty::Dyn.default_lit()
                             ));
                             self.emit_dyn_store(ctx, bind, &cur)
-                                .map_err(|m| eerr(h.line, &m))?;
+                                .map_err(|m| eerr_ctx(ctx, h.line, &m))?;
                             ctx.revive(bind);
                         }
                         ctx.line(
@@ -8883,7 +8957,7 @@ impl Emitter {
                         let cur = match &ctx.exc_bare {
                             Some(c) => c.clone(),
                             None => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     *line,
                                     "a bare `raise` is only allowed inside an except handler (D6)",
                                 ));
@@ -8899,7 +8973,7 @@ impl Emitter {
                             if ctx.lookup(n).is_none() {
                                 if let Some(&cid) = self.class_ids.get(n) {
                                     if !self.classes[cid].ancestors.contains(&0) {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             *line,
                                             &format!(
                                                 "cannot raise class `{}`: it does not derive from Exception",
@@ -8923,7 +8997,7 @@ impl Emitter {
                         if !done {
                             let (code, ty) = self.emit_expr(ctx, e, *line)?;
                             if ty != Ty::Dyn {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     *line,
                                     "raise needs an exception instance (a dynamic value); statically-typed values cannot be raised in v1",
                                 ));
@@ -8965,7 +9039,7 @@ impl Emitter {
                 let ch = match &ctx.gen_chan {
                     Some(c) => c.clone(),
                     None => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             "yield outside a generator function (a def becomes a generator only when yield appears directly in its own body)",
                         ))
@@ -8978,7 +9052,7 @@ impl Emitter {
                 };
                 ctx.tmp += 1;
                 let yw = format!("__psa_yw_{}", ctx.tmp);
-                ctx.declare(&yw, Ty::Dyn).map_err(|m| eerr(*line, &m))?;
+                ctx.declare(&yw, Ty::Dyn).map_err(|m| eerr_ctx(ctx, *line, &m))?;
                 ctx.line(&format!(
                     "let {}: PsaVal = __psa_gen_wrap({}, 0);",
                     yw, vcode
@@ -8997,7 +9071,7 @@ impl Emitter {
                 for (e, bind) in items {
                     let (code, ty) = self.emit_expr(ctx, e, *line)?;
                     if ty != Ty::Dyn {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             *line,
                             "with items must be dynamic values in v1 (file objects returned by open())",
                         ));
@@ -9088,7 +9162,7 @@ impl Emitter {
                         code.clone()
                     }
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "printing a list is only supported for a plain list variable in this slice",
                         ))
@@ -9096,7 +9170,7 @@ impl Emitter {
                 };
                 let elem = ty.elem().unwrap();
                 if elem != Ty::Int && elem != Ty::Bool {
-                    return Err(eerr(line, "static list elements must be int or bool to print"));
+                    return Err(eerr_ctx(ctx, line, "static list elements must be int or bool to print"));
                 }
                 self.used_dyn = true;
                 ctx.tmp += 1;
@@ -9128,7 +9202,7 @@ impl Emitter {
             }
             if let Expr::Str(s) = &args[0] {
                 if s.contains('{') || s.contains('}') {
-                    return Err(eerr(line, "string literals containing braces are not supported in print in v0.1"));
+                    return Err(eerr_ctx(ctx, line, "string literals containing braces are not supported in print in v0.1"));
                 }
                 ctx.line(&format!("println(\"{}\");", escape_sla_str(s)));
                 return Ok(());
@@ -9148,7 +9222,7 @@ impl Emitter {
             } else {
                 let (code, ty) = self.emit_expr(ctx, a, line)?;
                 if ty.is_list() {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "printing a whole static list in a multi-argument print is not supported (print it on its own line)",
                     ));
@@ -9167,7 +9241,7 @@ impl Emitter {
                 match lit {
                     Some(s) => {
                         if s.contains('{') || s.contains('}') {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "string literals containing braces are not supported in print in v0.1",
                             ));
@@ -9232,7 +9306,7 @@ impl Emitter {
                     code
                 )),
                 _ => {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "printing a {} value in this print form is not supported in v1",
@@ -9319,7 +9393,7 @@ impl Emitter {
                             Ty::Bool => format!("__psa_str_from_bool({})", code),
                             Ty::Float => format!("__psa_fmt_float_text({})", code),
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "values of type {} cannot be interpolated in an f-string yet",
@@ -9385,13 +9459,13 @@ impl Emitter {
                 Ty::Dyn => code,
                 Ty::Int | Ty::Float | Ty::Bool => self.box_code(code, ty, line)?,
                 Ty::Str => {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "a dynamically-built string cannot appear in a formatted f-string field (only string literals become dynamic strings)",
                     ))
                 }
                 _ => {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "values of type {} cannot be formatted in an f-string field",
@@ -9413,7 +9487,7 @@ impl Emitter {
         };
         ctx.tmp += 1;
         let t = format!("__psa_fmt_{}", ctx.tmp);
-        ctx.declare(&t, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+        ctx.declare(&t, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
         ctx.line(&format!(
             "let {} = __psa_format_value({}, {}, {});",
             t, vcode, ccode, scode
@@ -9526,7 +9600,7 @@ impl Emitter {
             match part {
                 FStrPart::Lit(s) => {
                     if s.contains('{') || s.contains('}') {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "f-string literal text containing braces is not supported in D0 (SLA println has no brace escaping)",
                         ));
@@ -9536,7 +9610,7 @@ impl Emitter {
                 FStrPart::Field { value: e, .. } => {
                     if let Expr::Str(s) = e {
                         if s.contains('{') || s.contains('}') {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "f-string literal text containing braces is not supported in D0 (SLA println has no brace escaping)",
                             ));
@@ -9552,7 +9626,7 @@ impl Emitter {
                         }
                         Ty::Bool => {
                             if bool_hole.is_some() {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "f-strings with more than one bool interpolation are not supported in D0",
                                 ));
@@ -9560,19 +9634,19 @@ impl Emitter {
                             bool_hole = Some((code, fmt.len()));
                         }
                         Ty::Str => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "interpolating a string value in an f-string is blocked by upstream defect (xxv): string values cannot be held in variables on the Rust sla build-exe route (see README); interpolate a literal or a number",
                             ));
                         }
                         Ty::Float => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "interpolating a float in an f-string is blocked: the Rust sla build-exe route truncates f64 in println (upstream defect, see README)",
                             ));
                         }
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "values of type {} cannot be interpolated in an f-string in D0",
@@ -9627,7 +9701,7 @@ impl Emitter {
             "calcsize" | "pack" | "unpack" | "unpack_from" | "pack_into" | "iter_unpack"
             | "Struct" => {}
             _ => {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "psa_std module `struct` has no function `{}` in v1 (calcsize / pack / unpack / unpack_from / pack_into / iter_unpack / Struct)",
@@ -9645,7 +9719,7 @@ impl Emitter {
         };
         if let Some((sla_fn, arity)) = fixed {
             if args.len() != arity {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "struct.{} takes exactly {} positional argument(s) in v1",
@@ -9664,7 +9738,7 @@ impl Emitter {
         let code = match method {
             "pack" => {
                 if args.is_empty() {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "struct.pack takes at least one positional argument (format, *values) in v1",
                     ));
@@ -9676,7 +9750,7 @@ impl Emitter {
             }
             "unpack_from" => {
                 if args.len() < 2 || args.len() > 3 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "struct.unpack_from takes two or three positional arguments (format, buffer, offset) in v1",
                     ));
@@ -9695,7 +9769,7 @@ impl Emitter {
             }
             "pack_into" => {
                 if args.len() < 3 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "struct.pack_into takes at least three positional arguments (format, buffer, offset, *values) in v1",
                     ));
@@ -9737,7 +9811,7 @@ impl Emitter {
             | "getpid" | "listdir" | "mkdir" | "rmdir" | "remove" | "rename" | "name"
             | "sep" => {}
             _ => {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "psa_std module `os` has no function `{}` in v1 (getcwd / chdir / getenv / putenv / setenv / unsetenv / environ / getpid / listdir / mkdir / rmdir / remove / rename / name / sep; os.path is a separate module and stat / urandom are registered gaps, see GAP-os.md)",
@@ -9753,7 +9827,7 @@ impl Emitter {
         let sla_fn: &str = match method {
             "getcwd" | "environ" | "getpid" | "name" | "sep" => {
                 if !args.is_empty() {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("os.{} takes no arguments in v1", method),
                     ));
@@ -9768,7 +9842,7 @@ impl Emitter {
             }
             "chdir" | "unsetenv" | "mkdir" | "rmdir" | "remove" => {
                 if args.len() != 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("os.{} takes exactly one positional argument in v1", method),
                     ));
@@ -9785,7 +9859,7 @@ impl Emitter {
                 1 => "psa_os_getenv",
                 2 => "psa_os_getenv_or",
                 _ => {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "os.getenv takes one or two positional arguments in v1",
                     ))
@@ -9793,7 +9867,7 @@ impl Emitter {
             },
             "putenv" | "setenv" => {
                 if args.len() != 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("os.{} takes exactly two positional arguments in v1", method),
                     ));
@@ -9808,7 +9882,7 @@ impl Emitter {
                     }
                     1 => {}
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "os.listdir takes at most one positional argument in v1",
                         ))
@@ -9818,7 +9892,7 @@ impl Emitter {
             }
             "rename" => {
                 if args.len() != 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "os.rename takes exactly two positional arguments in v1",
                     ));
@@ -9954,7 +10028,7 @@ impl Emitter {
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
         ctx.check_alive(obj, line, None)?;
-        ctx.check_not_deleted(obj, line)?;
+        ctx.check_not_deleted(obj, line, None)?;
         // Fixed-shape entries: (method, arity) -> SLA fn,
         // called as fn(obj, args...).
         let fixed: Option<(&str, usize)> = match kind {
@@ -10044,7 +10118,7 @@ impl Emitter {
         };
         if let Some((sla_fn, arity)) = fixed {
             if args.len() != arity {
-                return Err(eerr(
+                return Err(eerr_ctx(ctx, 
                     line,
                     &format!(
                         "{}.{} takes {} positional argument(s) in v1",
@@ -10067,7 +10141,7 @@ impl Emitter {
                 // and type-checks the value but does not
                 // use it, so the zero-arg form pads 0.
                 if args.len() > 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "socket listen takes at most one positional argument in v1",
                     ));
@@ -10085,7 +10159,7 @@ impl Emitter {
                     0 => "psa_urllib_read",
                     1 => "psa_urllib_read_n",
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "response read takes at most one positional argument in v1",
                         ))
@@ -10103,7 +10177,7 @@ impl Emitter {
                     1 => "psa_urllib_getheader",
                     2 => "psa_urllib_getheader_default",
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "response getheader takes one or two positional arguments in v1",
                         ))
@@ -10125,7 +10199,7 @@ impl Emitter {
                 // keyword spelling cannot arrive here
                 // (MethodCall carries no kwargs, R1).
                 if args.is_empty() || args.len() > 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "add_argument takes one or two positional arguments (flags, opts) in v1; CPython's keyword options go in the opts dict",
                     ));
@@ -10147,7 +10221,7 @@ impl Emitter {
                 // args None -> sys.argv[1:] inside
                 // psa_argparse_parse_args (README-argparse).
                 if args.len() > 1 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "parse_args takes at most one positional argument in v1",
                     ));
@@ -10168,7 +10242,7 @@ impl Emitter {
                 // into a tag-4 list, None when empty -- the
                 // logging root forms' shape (R9).
                 if args.is_empty() {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("logger.{} takes at least one positional argument (message) in v1", method),
                     ));
@@ -10187,7 +10261,7 @@ impl Emitter {
             }
             (StdObj::Logger, "log") => {
                 if args.len() < 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "logger.log takes at least two positional arguments (level, message) in v1",
                     ));
@@ -10226,7 +10300,7 @@ impl Emitter {
                 // new buffer (README-struct divergence:
                 // psa values are immutable).
                 if args.len() < 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "Struct.pack_into takes at least two positional arguments (buffer, offset, *values) in v1",
                     ));
@@ -10246,7 +10320,7 @@ impl Emitter {
             }
             (StdObj::StructObj, "unpack_from") => {
                 if args.is_empty() || args.len() > 2 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "Struct.unpack_from takes one or two positional arguments (buffer, offset) in v1",
                     ));
@@ -10271,7 +10345,7 @@ impl Emitter {
                 // .sla entry is fixed-shape, so the absent
                 // tail pads None (CPython's defaults).
                 if args.is_empty() || args.len() > 4 {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "connection request takes one to four positional arguments (method, url, body, headers) in v1",
                     ));
@@ -10297,7 +10371,7 @@ impl Emitter {
                     0 => "psa_httpclient_response_read",
                     1 => "psa_httpclient_response_read_n",
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "response read takes at most one positional argument in v1",
                         ))
@@ -10315,7 +10389,7 @@ impl Emitter {
                     1 => "psa_httpclient_response_getheader",
                     2 => "psa_httpclient_response_getheader_default",
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "response getheader takes one or two positional arguments in v1",
                         ))
@@ -10352,7 +10426,7 @@ impl Emitter {
             StdObj::HttpConn => "http.client connection",
             StdObj::HttpResp => "http.client response",
         };
-        Err(eerr(
+        Err(eerr_ctx(ctx, 
             line,
             &format!(
                 "a psa_std {} object has no method `{}` in v1 ({})",
@@ -10396,7 +10470,7 @@ impl Emitter {
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
         ctx.check_alive(obj, line, None)?;
-        ctx.check_not_deleted(obj, line)?;
+        ctx.check_not_deleted(obj, line, None)?;
         // R7: a Namespace's readable attributes are the
         // dynamic dest names themselves, so the read
         // wires to the namespace getattr helper rather
@@ -10430,7 +10504,7 @@ impl Emitter {
             StdObj::ArgNamespace => ("argparse Namespace", ""),
             StdObj::Logger => ("logging Logger", ""),
         };
-        Err(eerr(
+        Err(eerr_ctx(ctx, 
             line,
             &format!(
                 "a psa_std {} object has no attribute `{}` readable as a value in v1 ({})",
@@ -10562,6 +10636,9 @@ impl Emitter {
                 }
                 _ => (SourceAnchor::at(line, 0, None), Precision::LineOnly),
             };
+            if anchor.col >= 1 {
+                ctx.diag_anchor = anchor;
+            }
             ctx.set_anchor(anchor, SegKind::Expr, precision, None);
         }
         let r = self.emit_expr_inner(ctx, e, line);
@@ -10609,7 +10686,7 @@ impl Emitter {
                 };
                 self.emit_stmt(ctx, &stmt)?;
                 let ty = ctx.lookup(name).ok_or_else(|| {
-                    eerr(line, "internal error: walrus target unbound after binding")
+                    eerr_ctx(ctx, line, "internal error: walrus target unbound after binding")
                 })?;
                 Ok((name.clone(), ty))
             }
@@ -10619,7 +10696,7 @@ impl Emitter {
                 Ok((Ty::Dyn.default_lit().to_string(), Ty::Dyn))
             }
             Expr::Name(n, span) => {
-                ctx.check_not_deleted(n, line)?;
+                ctx.check_not_deleted(n, line, Some(span.start))?;
                 match ctx.lookup(n) {
                     Some(t) => {
                         ctx.check_alive(n, line, Some(span.start))?;
@@ -10635,13 +10712,13 @@ impl Emitter {
                             // from-import evaluates at the read.
                             match self.literal_dyn_code(ctx, &lit, line) {
                                 Some(r) => r,
-                                None => Err(eerr(
+                                None => Err(eerr_ctx(ctx, 
                                     line,
                                     &format!("imported name `{}` is not a literal value", n),
                                 )),
                             }
                         } else {
-                            Err(eerr(line, &format!("undefined variable `{}`", n)))
+                            Err(eerr_ctx(ctx, line, &format!("undefined variable `{}`", n)))
                         }
                     }
                 }
@@ -10704,7 +10781,7 @@ impl Emitter {
                             return Ok((format!("{}()", sla_fn), Ty::Dyn));
                         }
                         if self.is_imported_std_module(n) {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `{}` has no attribute `{}` readable as a value in v1 (readable constants: socket AF_INET / AF_INET6 / SOCK_STREAM / SOCK_DGRAM / SOL_SOCKET, math pi / e / tau / inf / nan, string ascii_lowercase / ascii_uppercase / ascii_letters / digits / hexdigits / octdigits / punctuation / whitespace / printable, re IGNORECASE / MULTILINE / DOTALL / ASCII / VERBOSE, os environ / name / sep, logging DEBUG / INFO / WARNING / ERROR / CRITICAL; module functions are called, not read)",
@@ -10718,7 +10795,7 @@ impl Emitter {
                         // constructors are called through
                         // the full dotted name.
                         if n == "http" && name == "client" && self.std_httpclient {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "psa_std module `http.client` is not a value in v1 (call its constructors through the full name: http.client.HTTPConnection / http.client.HTTPSConnection)",
                             ));
@@ -10751,7 +10828,7 @@ impl Emitter {
                             match self.literal_dyn_code(ctx, &lit, line) {
                                 Some(r) => return r,
                                 None => {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "module attribute `{}` is not a literal value",
@@ -10780,7 +10857,7 @@ impl Emitter {
                                 .iter()
                                 .any(|(mn, _)| mn == name)
                             {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "class `{}` has no attribute `{}` readable as a value in D4 v1 (methods are reached through instances or explicit base calls)",
@@ -10799,7 +10876,7 @@ impl Emitter {
                 }
                 let (bcode, bty) = self.emit_expr(ctx, base, line)?;
                 if bty != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "attribute access on a {} value is not supported yet (objects are dynamic values in D4; container/string attribute surfaces arrive in D5)",
@@ -10811,15 +10888,15 @@ impl Emitter {
                 let ntmp = self.emit_str_temp(ctx, name, line)?;
                 Ok((format!("__psa_getattr({}, {})", bcode, ntmp), Ty::Dyn))
             }
-            Expr::Lambda { .. } => Err(eerr(
+            Expr::Lambda { .. } => Err(eerr_ctx(ctx, 
                 line,
                 "internal error: a lambda reached emission without desugaring",
             )),
-            Expr::ListLit(_) => Err(eerr(
+            Expr::ListLit(_) => Err(eerr_ctx(ctx, 
                 line,
                 "list literals are only supported as an assignment value or a return value in v0.3",
             )),
-            Expr::DictLit(_) => Err(eerr(
+            Expr::DictLit(_) => Err(eerr_ctx(ctx, 
                 line,
                 "dict literals are only supported as an assignment value or a return value in this slice",
             )),
@@ -10857,7 +10934,7 @@ impl Emitter {
                             Ty::Dyn => icode,
                             Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, line)?,
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "a dynamic subscript key must be an int, float, bool, None, str or dynamic value",
                                 ))
@@ -10865,7 +10942,7 @@ impl Emitter {
                         };
                         return Ok((format!("__psa_dyn_get({}, {})", bcode, kcode), Ty::Dyn));
                     }
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "indexing is only supported on plain variables in v0.3",
                     ));
@@ -10876,7 +10953,7 @@ impl Emitter {
                 };
                 let ty = ctx
                     .lookup(&obj)
-                    .ok_or_else(|| eerr(line, &format!("undefined variable `{}`", obj)))?;
+                    .ok_or_else(|| eerr_ctx(ctx, line, &format!("undefined variable `{}`", obj)))?;
                 ctx.check_alive(&obj, line, Some(obj_anchor))?;
                 if ty == Ty::Dyn {
                     // Dynamic subscript: the key stays a PsaVal and
@@ -10894,7 +10971,7 @@ impl Emitter {
                         Ty::Dyn => icode,
                         Ty::Int | Ty::Bool | Ty::Float => self.box_code(icode, ity, line)?,
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "a dynamic subscript key must be an int, float, bool, None, str or dynamic value",
                             ))
@@ -10906,12 +10983,12 @@ impl Emitter {
                 if ity == Ty::Dyn {
                     icode = self.unbox_code(icode, Ty::Int, line)?;
                 } else if ity != Ty::Int {
-                    return Err(eerr(line, "list index must be int"));
+                    return Err(eerr_ctx(ctx, line, "list index must be int"));
                 }
                 let elem = match ty.elem() {
                     Some(e) => e,
                     None => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!("indexing is only supported on lists, not on {}", ty.py_name()),
                         ))
@@ -10945,7 +11022,7 @@ impl Emitter {
                             Ty::Dyn,
                         ));
                     }
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "slicing is only supported on plain variables in this slice",
                     ));
@@ -10956,7 +11033,7 @@ impl Emitter {
                 };
                 let ty = ctx
                     .lookup(&obj)
-                    .ok_or_else(|| eerr(line, &format!("undefined variable `{}`", obj)))?;
+                    .ok_or_else(|| eerr_ctx(ctx, line, &format!("undefined variable `{}`", obj)))?;
                 ctx.check_alive(&obj, line, Some(obj_anchor))?;
                 if ty == Ty::Dyn {
                     self.used_dyn = true;
@@ -10971,7 +11048,7 @@ impl Emitter {
                 let elem = match ty.elem() {
                     Some(e) => e,
                     None => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!("slicing is only supported on lists, not on {}", ty.py_name()),
                         ))
@@ -10990,7 +11067,7 @@ impl Emitter {
                                 Ty::Int => c,
                                 Ty::Dyn => format!("__psa_unbox_int({})", c),
                                 _ => {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         "slice indices must be integers",
                                     ))
@@ -11019,7 +11096,7 @@ impl Emitter {
                 ));
                 ctx.tmp += 1;
                 let out = format!("__psa_slc_{}", ctx.tmp);
-                ctx.declare(&out, ty).map_err(|m| eerr(line, &m))?;
+                ctx.declare(&out, ty).map_err(|m| eerr_ctx(ctx, line, &m))?;
                 ctx.line(&format!("let {}: {} = Vec::new();", out, ty.sla()));
                 ctx.tmp += 1;
                 let iv = format!("__psa_si_{}", ctx.tmp);
@@ -11052,7 +11129,7 @@ impl Emitter {
                                     Expr::Call(Box::new(Expr::Name(k, ExprSpan::synthetic())), args.clone(), Vec::new(), ExprSpan::synthetic());
                                 self.emit_expr(ctx, &call, line)
                             }
-                            None => Err(eerr(
+                            None => Err(eerr_ctx(ctx, 
                                 line,
                                 &format!("class `{}` has no method `{}`", obj, method),
                             )),
@@ -11070,7 +11147,7 @@ impl Emitter {
                         "dumps" => "psa_json_dumps",
                         "loads" => "psa_json_parse",
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `json` has no function `{}` in v1 (dumps / loads)",
@@ -11080,7 +11157,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != 1 {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "json.{} takes exactly one positional argument in v1",
@@ -11106,7 +11183,7 @@ impl Emitter {
                         "loads" => ("psa_pickle_loads", 1),
                         "load" => ("psa_pickle_load", 1),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `pickle` has no function `{}` in v1 (dumps / dump / loads / load)",
@@ -11116,7 +11193,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "pickle.{} takes exactly {} positional argument(s) in v1",
@@ -11166,7 +11243,7 @@ impl Emitter {
                         "pow" => ("psa_math_pow", 2),
                         "isclose" => ("psa_math_isclose", 2),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `math` has no function `{}` in v1 (floor / ceil / trunc / fabs / sqrt / sin / cos / degrees / radians / factorial / isqrt / gcd / lcm / comb / perm / pow / isclose)",
@@ -11176,7 +11253,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "math.{} takes exactly {} positional argument(s) in v1",
@@ -11200,7 +11277,7 @@ impl Emitter {
                 // psa-std/README.md).
                 if self.std_string && obj == "string" && ctx.lookup(obj).is_none() {
                     if method != "capwords" {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "psa_std module `string` has no function `{}` in v1 (capwords; the constants are values, not functions)",
@@ -11209,7 +11286,7 @@ impl Emitter {
                         ));
                     }
                     if args.len() != 1 && args.len() != 2 {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "string.capwords takes one or two positional arguments in v1",
                         ));
@@ -11250,7 +11327,7 @@ impl Emitter {
                         "writes_d" => ("psa_csv_writes_d", 2),
                         "write_rows" => ("psa_csv_write_rows", 3),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `csv` has no function `{}` in v1 (reads / reads_d / reader / reader_d / writes / writes_d / write_rows)",
@@ -11260,7 +11337,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "csv.{} takes exactly {} positional argument(s) in v1",
@@ -11300,7 +11377,7 @@ impl Emitter {
                     };
                     if let Some(sla_fn) = root_fn {
                         if args.is_empty() {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "logging.{} takes at least one positional argument (the message) in v1",
@@ -11327,7 +11404,7 @@ impl Emitter {
                     }
                     if method == "log" {
                         if args.len() < 2 {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "logging.log takes at least two positional arguments (level, message) in v1",
                             ));
@@ -11365,7 +11442,7 @@ impl Emitter {
                         "level_error" => ("psa_logging_level_error", 0),
                         "level_critical" => ("psa_logging_level_critical", 0),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `logging` has no function `{}` in v1 (getLogger / set_level / get_effective_level / basicConfig / basicConfig_force / log / debug / info / warning / error / critical / level_debug / level_info / level_warning / level_error / level_critical)",
@@ -11375,7 +11452,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "logging.{} takes exactly {} positional argument(s) in v1",
@@ -11402,7 +11479,7 @@ impl Emitter {
                 // primed at construction for the argv path.
                 if self.std_argparse && obj == "argparse" && ctx.lookup(obj).is_none() {
                     if method != "ArgumentParser" {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "psa_std module `argparse` has no function `{}` in v1 (ArgumentParser)",
@@ -11411,7 +11488,7 @@ impl Emitter {
                         ));
                     }
                     if args.len() != 1 && args.len() != 2 {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "argparse.ArgumentParser takes one or two positional arguments (prog, description) in v1",
                         ));
@@ -11484,7 +11561,7 @@ impl Emitter {
                             ("psa_collections_ordereddict_move_to_end_first", 2)
                         }
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `collections` has no function `{}` in v1 (Counter / defaultdict / deque / ChainMap / OrderedDict / namedtuple / counter_* / defaultdict_get / deque_* / chainmap_* / ordereddict_move_to_end*)",
@@ -11501,7 +11578,7 @@ impl Emitter {
                         (sla_fn, arity)
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "collections.{} takes exactly {} positional argument(s) in v1",
@@ -11547,7 +11624,7 @@ impl Emitter {
                         "count" => ("psa_itertools_count", 2),
                         "cycle" => ("psa_itertools_cycle", 1),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `itertools` has no function `{}` in v1 (chain / chain_from_iterable / islice / repeat / accumulate / accumulate_init / takewhile / dropwhile / compress / starmap / tee / pairwise / zip_longest / groupby / product / product_from / permutations / combinations / combinations_with_replacement / count / cycle)",
@@ -11574,7 +11651,7 @@ impl Emitter {
                         _ => args.len() == arity,
                     };
                     if !arity_ok {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "itertools.{} does not take {} positional argument(s) in v1",
@@ -11607,7 +11684,7 @@ impl Emitter {
                         "singledispatch" => ("psa_functools_singledispatch", 1),
                         "wraps" => ("psa_functools_wraps", 1),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `functools` has no function `{}` in v1 (reduce / partial / lru_cache / cache / cmp_to_key / total_ordering / singledispatch / wraps)",
@@ -11622,7 +11699,7 @@ impl Emitter {
                         sla_fn
                     };
                     if args.len() != arity && !(method == "reduce" && args.len() == 3) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "functools.{} takes exactly {} positional argument(s) in v1",
@@ -11654,7 +11731,7 @@ impl Emitter {
                         "insort_right" => "psa_bisect_insort_right",
                         "insort" => "psa_bisect_insort",
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `bisect` has no function `{}` in v1 (bisect_left / bisect_right / bisect / insort_left / insort_right / insort)",
@@ -11664,7 +11741,7 @@ impl Emitter {
                         }
                     };
                     if args.len() < 2 || args.len() > 4 {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "bisect.{} takes two to four positional arguments in v1 (the key= keyword is not covered)",
@@ -11698,7 +11775,7 @@ impl Emitter {
                         "nlargest" => ("psa_heapq_nlargest", 2),
                         "nsmallest" => ("psa_heapq_nsmallest", 2),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `heapq` has no function `{}` in v1 (heappush / heappop / heapify / heapreplace / heappushpop / nlargest / nsmallest)",
@@ -11708,7 +11785,7 @@ impl Emitter {
                         }
                     };
                     if args.len() != arity {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "heapq.{} takes exactly {} positional argument(s) in v1 (the key= keyword is not covered)",
@@ -11745,7 +11822,7 @@ impl Emitter {
                         "b16encode" => ("psa_base64_b16encode", 1),
                         "b16decode" => ("psa_base64_b16decode", 1),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `base64` has no function `{}` in v1 (b64encode / b64decode / standard_b64encode / standard_b64decode / urlsafe_b64encode / urlsafe_b64decode / b32encode / b32decode / b16encode / b16decode)",
@@ -11767,7 +11844,7 @@ impl Emitter {
                             }
                             Expr::Bool(false) => sla_fn,
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "base64.{} casefold argument must be a literal bool in v1",
@@ -11780,7 +11857,7 @@ impl Emitter {
                         sla_fn
                     };
                     if args.len() != arity && !casefold_form {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "base64.{} takes exactly {} positional argument(s) in v1",
@@ -11813,7 +11890,7 @@ impl Emitter {
                         | "randint" | "choice" | "shuffle" | "sample" | "choices"
                         | "uniform" | "triangular" => {}
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `random` has no function `{}` in v1 (seed / random / getrandbits / randbytes / randrange / randint / choice / shuffle / sample / choices / uniform / triangular)",
@@ -11829,7 +11906,7 @@ impl Emitter {
                     let sla_fn: &str = match method.as_str() {
                         "seed" => {
                             if args.len() > 1 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "random.seed takes zero or one positional argument in v1",
                                 ));
@@ -11841,7 +11918,7 @@ impl Emitter {
                         }
                         "random" => {
                             if !args.is_empty() {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "random.random takes no arguments in v1",
                                 ));
@@ -11850,7 +11927,7 @@ impl Emitter {
                         }
                         "getrandbits" | "randbytes" | "choice" | "shuffle" => {
                             if args.len() != 1 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "random.{} takes exactly one positional argument in v1",
@@ -11867,7 +11944,7 @@ impl Emitter {
                         }
                         "randint" | "sample" | "uniform" => {
                             if args.len() != 2 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "random.{} takes exactly two positional arguments in v1",
@@ -11886,7 +11963,7 @@ impl Emitter {
                             2 => "psa_random_randrange2",
                             3 => "psa_random_randrange3",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "random.randrange takes one to three positional arguments in v1",
                                 ))
@@ -11918,7 +11995,7 @@ impl Emitter {
                                 }
                             }
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "random.choices takes one to three positional arguments in v1 (the k= / cum_weights= keyword forms are not covered)",
                                 ))
@@ -11926,7 +12003,7 @@ impl Emitter {
                         },
                         "triangular" => {
                             if args.len() > 3 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "random.triangular takes zero to three positional arguments in v1",
                                 ));
@@ -11977,7 +12054,7 @@ impl Emitter {
                         "ASCII" => ("psa_re_ascii", 0),
                         "VERBOSE" => ("psa_re_verbose", 0),
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `re` has no function `{}` in v1 (match / search / fullmatch / findall / split / split_maxsplit / sub / sub_count / subn / subn_count / escape / IGNORECASE / MULTILINE / DOTALL / ASCII / VERBOSE; compile is not covered)",
@@ -11992,7 +12069,7 @@ impl Emitter {
                             | "subn"
                     );
                     if args.len() != arity && !(defaultable && args.len() == arity - 1) {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "re.{} takes {} positional argument(s) in v1{}",
@@ -12034,7 +12111,7 @@ impl Emitter {
                         | "inet_ntoa" | "inet_pton" | "inet_ntop" | "AF_INET" | "AF_INET6"
                         | "SOCK_STREAM" | "SOCK_DGRAM" | "SOL_SOCKET" => {}
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `socket` has no function `{}` in v1 (socket / create_connection / gethostname / gethostbyname / gethostbyname_ex / gethostbyaddr / getaddrinfo / getnameinfo / socketpair / fromfd / inet_aton / inet_ntoa / inet_pton / inet_ntop / AF_INET / AF_INET6 / SOCK_STREAM / SOCK_DGRAM / SOL_SOCKET; object methods such as connect / send / recv are not covered)",
@@ -12056,7 +12133,7 @@ impl Emitter {
                             }
                             2 => "psa_socket_new",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "socket.socket takes zero to two positional arguments in v1",
                                 ))
@@ -12066,7 +12143,7 @@ impl Emitter {
                             1 => "psa_socket_create_connection_addr",
                             2 => "psa_socket_create_connection_addr_timeout",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "socket.create_connection takes one or two positional arguments in v1",
                                 ))
@@ -12075,7 +12152,7 @@ impl Emitter {
                         "gethostname" | "socketpair" | "AF_INET" | "AF_INET6" | "SOCK_STREAM"
                         | "SOCK_DGRAM" | "SOL_SOCKET" => {
                             if !args.is_empty() {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!("socket.{} takes no arguments in v1", method),
                                 ));
@@ -12093,7 +12170,7 @@ impl Emitter {
                         "gethostbyname" | "gethostbyname_ex" | "gethostbyaddr" | "fromfd"
                         | "inet_aton" | "inet_ntoa" => {
                             if args.len() != 1 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "socket.{} takes exactly one positional argument in v1",
@@ -12112,7 +12189,7 @@ impl Emitter {
                         }
                         "getaddrinfo" | "getnameinfo" | "inet_pton" | "inet_ntop" => {
                             if args.len() != 2 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "socket.{} takes exactly two positional arguments in v1",
@@ -12150,7 +12227,7 @@ impl Emitter {
                         | "unquote" | "unquote_plus" | "urlencode" | "parse_qs" | "parse_qsl"
                         | "hostname_of" | "port_of" | "urlopen" | "Request" => {}
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "psa_std module `urllib` has no function `{}` in v1 (urlsplit / urlunsplit / urljoin / quote / quote_plus / unquote / unquote_plus / urlencode / parse_qs / parse_qsl / hostname_of / port_of / urlopen / Request; object methods such as read / getcode / getheader are not covered)",
@@ -12167,7 +12244,7 @@ impl Emitter {
                         "urlsplit" | "urlunsplit" | "unquote" | "unquote_plus" | "hostname_of"
                         | "port_of" => {
                             if args.len() != 1 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "urllib.{} takes exactly one positional argument in v1",
@@ -12186,7 +12263,7 @@ impl Emitter {
                         }
                         "urljoin" => {
                             if args.len() != 2 {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.urljoin takes exactly two positional arguments in v1",
                                 ));
@@ -12197,7 +12274,7 @@ impl Emitter {
                             1 => "psa_urllib_parse_quote",
                             2 => "psa_urllib_parse_quote_safe",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.quote takes one or two positional arguments in v1",
                                 ))
@@ -12207,7 +12284,7 @@ impl Emitter {
                             1 => "psa_urllib_parse_quote_plus",
                             2 => "psa_urllib_parse_quote_plus_safe",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.quote_plus takes one or two positional arguments in v1",
                                 ))
@@ -12217,7 +12294,7 @@ impl Emitter {
                             1 => "psa_urllib_parse_urlencode",
                             2 => "psa_urllib_parse_urlencode_doseq",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.urlencode takes one or two positional arguments in v1",
                                 ))
@@ -12227,7 +12304,7 @@ impl Emitter {
                             1 => "psa_urllib_parse_parse_qs",
                             2 => "psa_urllib_parse_parse_qs_kb",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.parse_qs takes one or two positional arguments in v1",
                                 ))
@@ -12237,7 +12314,7 @@ impl Emitter {
                             1 => "psa_urllib_parse_parse_qsl",
                             2 => "psa_urllib_parse_parse_qsl_kb",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.parse_qsl takes one or two positional arguments in v1",
                                 ))
@@ -12248,7 +12325,7 @@ impl Emitter {
                             2 => "psa_urllib_urlopen_data",
                             3 => "psa_urllib_urlopen_full",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.urlopen takes one to three positional arguments in v1",
                                 ))
@@ -12263,7 +12340,7 @@ impl Emitter {
                             }
                             4 => "psa_urllib_request_new_full",
                             _ => {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "urllib.Request takes one to four positional arguments in v1",
                                 ))
@@ -12310,7 +12387,7 @@ impl Emitter {
                 }
                 let ty = ctx
                     .lookup(obj)
-                    .ok_or_else(|| eerr(line, &format!("undefined variable `{}`", obj)))?;
+                    .ok_or_else(|| eerr_ctx(ctx, line, &format!("undefined variable `{}`", obj)))?;
                 // Method calls on a dynamic value (D4/D5).
                 if ty == Ty::Dyn {
                     ctx.check_alive(obj, line, None)?;
@@ -12320,7 +12397,7 @@ impl Emitter {
                     // objects to their own append method.
                     if method == "append" {
                         if args.len() != 1 {
-                            return Err(eerr(line, "append takes exactly one argument"));
+                            return Err(eerr_ctx(ctx, line, "append takes exactly one argument"));
                         }
                         let (mut acode, aty) = if let Expr::Str(s) = &args[0] {
                             (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
@@ -12357,7 +12434,7 @@ impl Emitter {
                     ));
                 }
                 if method != "append" {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!(
                             "method `{}` is not supported on a {} value (the D5 method set lives on dynamic values; only list.append is static)",
@@ -12368,12 +12445,12 @@ impl Emitter {
                 }
                 ctx.check_alive(obj, line, None)?;
                 if args.len() != 1 {
-                    return Err(eerr(line, "append takes exactly one argument"));
+                    return Err(eerr_ctx(ctx, line, "append takes exactly one argument"));
                 }
                 let elem = match ty.elem() {
                     Some(e) => e,
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!("append is only supported on lists, not on {}", ty.py_name()),
                         ))
@@ -12383,7 +12460,7 @@ impl Emitter {
                 if aty == Ty::Dyn {
                     acode = self.unbox_code(acode, elem, line)?;
                 } else if aty != elem {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         &format!("{} elements must be {:?}, appended {:?}", ty.py_name(), elem, aty),
                     ));
@@ -12423,14 +12500,14 @@ impl Emitter {
                             // included (it stays an fmul temp).
                             Ok((format!("((-1.0) * ({}))", code), ty))
                         } else {
-                            Err(eerr(line, "unary - needs a number"))
+                            Err(eerr_ctx(ctx, line, "unary - needs a number"))
                         }
                     }
                     UnOp::Not => {
                         if ty == Ty::Bool {
                             Ok((format!("!({})", code), Ty::Bool))
                         } else {
-                            Err(eerr(line, "not needs a bool"))
+                            Err(eerr_ctx(ctx, line, "not needs a bool"))
                         }
                     }
                     UnOp::BitNot => {
@@ -12438,7 +12515,7 @@ impl Emitter {
                             // ~x == -x - 1 exactly; no SLA operator needed.
                             Ok((format!("(-({}) - 1)", code), Ty::Int))
                         } else {
-                            Err(eerr(line, "~ needs an int operand"))
+                            Err(eerr_ctx(ctx, line, "~ needs an int operand"))
                         }
                     }
                 }
@@ -12474,7 +12551,7 @@ impl Emitter {
                                     "dumps" => "psa_json_dumps",
                                     "loads" => "psa_json_parse",
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `json` has no function `{}` in v1 (dumps / loads)",
@@ -12484,7 +12561,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != 1 || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "json.{} takes exactly one positional argument in v1",
@@ -12513,7 +12590,7 @@ impl Emitter {
                                     "loads" => ("psa_pickle_loads", 1),
                                     "load" => ("psa_pickle_load", 1),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `pickle` has no function `{}` in v1 (dumps / dump / loads / load)",
@@ -12523,7 +12600,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != arity || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "pickle.{} takes exactly {} positional argument(s) in v1",
@@ -12573,7 +12650,7 @@ impl Emitter {
                                     "pow" => ("psa_math_pow", 2),
                                     "isclose" => ("psa_math_isclose", 2),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `math` has no function `{}` in v1 (floor / ceil / trunc / fabs / sqrt / sin / cos / degrees / radians / factorial / isqrt / gcd / lcm / comb / perm / pow / isclose)",
@@ -12583,7 +12660,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != arity || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "math.{} takes exactly {} positional argument(s) in v1",
@@ -12601,7 +12678,7 @@ impl Emitter {
                             }
                             if n == "string" && self.std_string && ctx.lookup(n).is_none() {
                                 if mname != "capwords" {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "psa_std module `string` has no function `{}` in v1 (capwords; the constants are values, not functions)",
@@ -12610,7 +12687,7 @@ impl Emitter {
                                     ));
                                 }
                                 if (args.len() != 1 && args.len() != 2) || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         "string.capwords takes one or two positional arguments in v1",
                                     ));
@@ -12649,7 +12726,7 @@ impl Emitter {
                                     "writes_d" => ("psa_csv_writes_d", 2),
                                     "write_rows" => ("psa_csv_write_rows", 3),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `csv` has no function `{}` in v1 (reads / reads_d / reader / reader_d / writes / writes_d / write_rows)",
@@ -12659,7 +12736,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != arity || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "csv.{} takes exactly {} positional argument(s) in v1",
@@ -12680,7 +12757,7 @@ impl Emitter {
                             }
                             if n == "logging" && self.std_logging && ctx.lookup(n).is_none() {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "logging.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -12698,7 +12775,7 @@ impl Emitter {
                                 };
                                 if let Some(sla_fn) = root_fn {
                                     if args.is_empty() {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "logging.{} takes at least one positional argument (the message) in v1",
@@ -12725,7 +12802,7 @@ impl Emitter {
                                 }
                                 if mname == "log" {
                                     if args.len() < 2 {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             "logging.log takes at least two positional arguments (level, message) in v1",
                                         ));
@@ -12767,7 +12844,7 @@ impl Emitter {
                                     "level_error" => ("psa_logging_level_error", 0),
                                     "level_critical" => ("psa_logging_level_critical", 0),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `logging` has no function `{}` in v1 (getLogger / set_level / get_effective_level / basicConfig / basicConfig_force / log / debug / info / warning / error / critical / level_debug / level_info / level_warning / level_error / level_critical)",
@@ -12777,7 +12854,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != arity {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "logging.{} takes exactly {} positional argument(s) in v1",
@@ -12795,7 +12872,7 @@ impl Emitter {
                             }
                             if n == "argparse" && self.std_argparse && ctx.lookup(n).is_none() {
                                 if mname != "ArgumentParser" {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "psa_std module `argparse` has no function `{}` in v1 (ArgumentParser)",
@@ -12804,7 +12881,7 @@ impl Emitter {
                                     ));
                                 }
                                 if (args.len() != 1 && args.len() != 2) || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         "argparse.ArgumentParser takes one or two positional arguments (prog, description) in v1",
                                     ));
@@ -12904,7 +12981,7 @@ impl Emitter {
                                         ("psa_collections_ordereddict_move_to_end_first", 2)
                                     }
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `collections` has no function `{}` in v1 (Counter / defaultdict / deque / ChainMap / OrderedDict / namedtuple / counter_* / defaultdict_get / deque_* / chainmap_* / ordereddict_move_to_end*)",
@@ -12919,7 +12996,7 @@ impl Emitter {
                                     (sla_fn, arity)
                                 };
                                 if args.len() != arity || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "collections.{} takes exactly {} positional argument(s) in v1",
@@ -12963,7 +13040,7 @@ impl Emitter {
                                     "count" => ("psa_itertools_count", 2),
                                     "cycle" => ("psa_itertools_cycle", 1),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `itertools` has no function `{}` in v1 (chain / chain_from_iterable / islice / repeat / accumulate / accumulate_init / takewhile / dropwhile / compress / starmap / tee / pairwise / zip_longest / groupby / product / product_from / permutations / combinations / combinations_with_replacement / count / cycle)",
@@ -12990,7 +13067,7 @@ impl Emitter {
                                     _ => args.len() == arity,
                                 };
                                 if !arity_ok || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "itertools.{} does not take {} positional argument(s) in v1",
@@ -13018,7 +13095,7 @@ impl Emitter {
                                     "singledispatch" => ("psa_functools_singledispatch", 1),
                                     "wraps" => ("psa_functools_wraps", 1),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `functools` has no function `{}` in v1 (reduce / partial / lru_cache / cache / cmp_to_key / total_ordering / singledispatch / wraps)",
@@ -13036,7 +13113,7 @@ impl Emitter {
                                     && !(mname == "reduce" && args.len() == 3))
                                     || !kwargs.is_empty()
                                 {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "functools.{} takes exactly {} positional argument(s) in v1",
@@ -13075,7 +13152,7 @@ impl Emitter {
                                     "insort_right" => "psa_bisect_insort_right",
                                     "insort" => "psa_bisect_insort",
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `bisect` has no function `{}` in v1 (bisect_left / bisect_right / bisect / insort_left / insort_right / insort)",
@@ -13085,7 +13162,7 @@ impl Emitter {
                                     }
                                 };
                                 if (args.len() < 2 || args.len() > 4) || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "bisect.{} takes two to four positional arguments in v1 (the key= keyword is not covered)",
@@ -13117,7 +13194,7 @@ impl Emitter {
                                     "nlargest" => ("psa_heapq_nlargest", 2),
                                     "nsmallest" => ("psa_heapq_nsmallest", 2),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `heapq` has no function `{}` in v1 (heappush / heappop / heapify / heapreplace / heappushpop / nlargest / nsmallest)",
@@ -13127,7 +13204,7 @@ impl Emitter {
                                     }
                                 };
                                 if args.len() != arity || !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "heapq.{} takes exactly {} positional argument(s) in v1 (the key= keyword is not covered)",
@@ -13164,7 +13241,7 @@ impl Emitter {
                                     "b16encode" => ("psa_base64_b16encode", 1),
                                     "b16decode" => ("psa_base64_b16decode", 1),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `base64` has no function `{}` in v1 (b64encode / b64decode / standard_b64encode / standard_b64decode / urlsafe_b64encode / urlsafe_b64decode / b32encode / b32decode / b16encode / b16decode)",
@@ -13187,7 +13264,7 @@ impl Emitter {
                                         }
                                         Expr::Bool(false) => sla_fn,
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "base64.{} casefold argument must be a literal bool in v1",
@@ -13202,7 +13279,7 @@ impl Emitter {
                                 if (args.len() != arity && !casefold_form)
                                     || !kwargs.is_empty()
                                 {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "base64.{} takes exactly {} positional argument(s) in v1",
@@ -13221,7 +13298,7 @@ impl Emitter {
                             }
                             if n == "random" && self.std_random && ctx.lookup(n).is_none() {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "random.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -13234,7 +13311,7 @@ impl Emitter {
                                     | "randrange" | "randint" | "choice" | "shuffle"
                                     | "sample" | "choices" | "uniform" | "triangular" => {}
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `random` has no function `{}` in v1 (seed / random / getrandbits / randbytes / randrange / randint / choice / shuffle / sample / choices / uniform / triangular)",
@@ -13250,7 +13327,7 @@ impl Emitter {
                                 let sla_fn: &str = match mname.as_str() {
                                     "seed" => {
                                         if args.len() > 1 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "random.seed takes zero or one positional argument in v1",
                                             ));
@@ -13262,7 +13339,7 @@ impl Emitter {
                                     }
                                     "random" => {
                                         if !args.is_empty() {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "random.random takes no arguments in v1",
                                             ));
@@ -13271,7 +13348,7 @@ impl Emitter {
                                     }
                                     "getrandbits" | "randbytes" | "choice" | "shuffle" => {
                                         if args.len() != 1 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "random.{} takes exactly one positional argument in v1",
@@ -13288,7 +13365,7 @@ impl Emitter {
                                     }
                                     "randint" | "sample" | "uniform" => {
                                         if args.len() != 2 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "random.{} takes exactly two positional arguments in v1",
@@ -13307,7 +13384,7 @@ impl Emitter {
                                         2 => "psa_random_randrange2",
                                         3 => "psa_random_randrange3",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "random.randrange takes one to three positional arguments in v1",
                                             ))
@@ -13339,7 +13416,7 @@ impl Emitter {
                                             }
                                         }
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "random.choices takes one to three positional arguments in v1 (the k= / cum_weights= keyword forms are not covered)",
                                             ))
@@ -13347,7 +13424,7 @@ impl Emitter {
                                     },
                                     "triangular" => {
                                         if args.len() > 3 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "random.triangular takes zero to three positional arguments in v1",
                                             ));
@@ -13388,7 +13465,7 @@ impl Emitter {
                                     "ASCII" => ("psa_re_ascii", 0),
                                     "VERBOSE" => ("psa_re_verbose", 0),
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `re` has no function `{}` in v1 (match / search / fullmatch / findall / split / split_maxsplit / sub / sub_count / subn / subn_count / escape / IGNORECASE / MULTILINE / DOTALL / ASCII / VERBOSE; compile is not covered)",
@@ -13406,7 +13483,7 @@ impl Emitter {
                                     && !(defaultable && args.len() == arity - 1))
                                     || !kwargs.is_empty()
                                 {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "re.{} takes {} positional argument(s) in v1{}",
@@ -13442,7 +13519,7 @@ impl Emitter {
                             // WIRING-socket.md.
                             if n == "socket" && self.std_socket && ctx.lookup(n).is_none() {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "socket.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -13457,7 +13534,7 @@ impl Emitter {
                                     | "inet_ntoa" | "inet_pton" | "inet_ntop" | "AF_INET" | "AF_INET6"
                                     | "SOCK_STREAM" | "SOCK_DGRAM" | "SOL_SOCKET" => {}
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `socket` has no function `{}` in v1 (socket / create_connection / gethostname / gethostbyname / gethostbyname_ex / gethostbyaddr / getaddrinfo / getnameinfo / socketpair / fromfd / inet_aton / inet_ntoa / inet_pton / inet_ntop / AF_INET / AF_INET6 / SOCK_STREAM / SOCK_DGRAM / SOL_SOCKET; object methods such as connect / send / recv are not covered)",
@@ -13479,7 +13556,7 @@ impl Emitter {
                                         }
                                         2 => "psa_socket_new",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "socket.socket takes zero to two positional arguments in v1",
                                             ))
@@ -13489,7 +13566,7 @@ impl Emitter {
                                         1 => "psa_socket_create_connection_addr",
                                         2 => "psa_socket_create_connection_addr_timeout",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "socket.create_connection takes one or two positional arguments in v1",
                                             ))
@@ -13498,7 +13575,7 @@ impl Emitter {
                                     "gethostname" | "socketpair" | "AF_INET" | "AF_INET6" | "SOCK_STREAM"
                                     | "SOCK_DGRAM" | "SOL_SOCKET" => {
                                         if !args.is_empty() {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!("socket.{} takes no arguments in v1", mname),
                                             ));
@@ -13516,7 +13593,7 @@ impl Emitter {
                                     "gethostbyname" | "gethostbyname_ex" | "gethostbyaddr" | "fromfd"
                                     | "inet_aton" | "inet_ntoa" => {
                                         if args.len() != 1 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "socket.{} takes exactly one positional argument in v1",
@@ -13535,7 +13612,7 @@ impl Emitter {
                                     }
                                     "getaddrinfo" | "getnameinfo" | "inet_pton" | "inet_ntop" => {
                                         if args.len() != 2 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "socket.{} takes exactly two positional arguments in v1",
@@ -13569,7 +13646,7 @@ impl Emitter {
                             // urllib.sla and are harness-verified.
                             if n == "urllib" && self.std_urllib && ctx.lookup(n).is_none() {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "urllib.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -13582,7 +13659,7 @@ impl Emitter {
                                     | "unquote" | "unquote_plus" | "urlencode" | "parse_qs" | "parse_qsl"
                                     | "hostname_of" | "port_of" | "urlopen" | "Request" => {}
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `urllib` has no function `{}` in v1 (urlsplit / urlunsplit / urljoin / quote / quote_plus / unquote / unquote_plus / urlencode / parse_qs / parse_qsl / hostname_of / port_of / urlopen / Request; object methods such as read / getcode / getheader are not covered)",
@@ -13599,7 +13676,7 @@ impl Emitter {
                                     "urlsplit" | "urlunsplit" | "unquote" | "unquote_plus" | "hostname_of"
                                     | "port_of" => {
                                         if args.len() != 1 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "urllib.{} takes exactly one positional argument in v1",
@@ -13618,7 +13695,7 @@ impl Emitter {
                                     }
                                     "urljoin" => {
                                         if args.len() != 2 {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.urljoin takes exactly two positional arguments in v1",
                                             ));
@@ -13629,7 +13706,7 @@ impl Emitter {
                                         1 => "psa_urllib_parse_quote",
                                         2 => "psa_urllib_parse_quote_safe",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.quote takes one or two positional arguments in v1",
                                             ))
@@ -13639,7 +13716,7 @@ impl Emitter {
                                         1 => "psa_urllib_parse_quote_plus",
                                         2 => "psa_urllib_parse_quote_plus_safe",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.quote_plus takes one or two positional arguments in v1",
                                             ))
@@ -13649,7 +13726,7 @@ impl Emitter {
                                         1 => "psa_urllib_parse_urlencode",
                                         2 => "psa_urllib_parse_urlencode_doseq",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.urlencode takes one or two positional arguments in v1",
                                             ))
@@ -13659,7 +13736,7 @@ impl Emitter {
                                         1 => "psa_urllib_parse_parse_qs",
                                         2 => "psa_urllib_parse_parse_qs_kb",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.parse_qs takes one or two positional arguments in v1",
                                             ))
@@ -13669,7 +13746,7 @@ impl Emitter {
                                         1 => "psa_urllib_parse_parse_qsl",
                                         2 => "psa_urllib_parse_parse_qsl_kb",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.parse_qsl takes one or two positional arguments in v1",
                                             ))
@@ -13680,7 +13757,7 @@ impl Emitter {
                                         2 => "psa_urllib_urlopen_data",
                                         3 => "psa_urllib_urlopen_full",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.urlopen takes one to three positional arguments in v1",
                                             ))
@@ -13695,7 +13772,7 @@ impl Emitter {
                                         }
                                         4 => "psa_urllib_request_new_full",
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 "urllib.Request takes one to four positional arguments in v1",
                                             ))
@@ -13717,7 +13794,7 @@ impl Emitter {
                     if let Expr::Name(n, _) = &**base {
                         if n == "struct" && self.std_struct && ctx.lookup(n).is_none() {
                             if !kwargs.is_empty() {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     &format!(
                                         "struct.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -13750,7 +13827,7 @@ impl Emitter {
                                 && ctx.lookup(root).is_none()
                             {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "http.client.{} takes positional arguments only in v1 (the Call form refuses keywords)",
@@ -13778,7 +13855,7 @@ impl Emitter {
                                         "psa_httpclient_https_connection_new_port_timeout"
                                     }
                                     ("HTTPConnection", _) | ("HTTPSConnection", _) => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "http.client.{} takes one to three positional arguments (host, port, timeout) in v1",
@@ -13787,7 +13864,7 @@ impl Emitter {
                                         ))
                                     }
                                     _ => {
-                                        return Err(eerr(
+                                        return Err(eerr_ctx(ctx, 
                                             line,
                                             &format!(
                                                 "psa_std module `http.client` has no function `{}` in v1 (HTTPConnection / HTTPSConnection; connection and response methods are called on the objects, not the module)",
@@ -13818,7 +13895,7 @@ impl Emitter {
                     if let Expr::Name(n, _) = &**base {
                         if n == "os" && self.std_os && ctx.lookup(n).is_none() {
                             if !kwargs.is_empty() {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "keyword arguments are not supported for psa_std module calls in v1",
                                 ));
@@ -13855,7 +13932,7 @@ impl Emitter {
                         if ctx.lookup(n) == Some(Ty::Dyn) {
                             if let Some(kind) = ctx.lookup_std_obj(n) {
                                 if !kwargs.is_empty() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         "keyword arguments are not supported for psa_std object methods in v1",
                                     ));
@@ -13878,7 +13955,7 @@ impl Emitter {
                 // for methods) and the callable dispatch runs it.
                 if let Expr::Attr(base, mname, _) = &**callee {
                     if !kwargs.is_empty() {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "keyword arguments are not supported when calling a method value yet (D4 v1 method slice)",
                         ));
@@ -13889,7 +13966,7 @@ impl Emitter {
                         self.emit_expr(ctx, base, line)?
                     };
                     if bty != Ty::Dyn {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "calling a method on a non-dynamic value is not supported yet (container/string methods live on dynamic values in D5)",
                         ));
@@ -13921,14 +13998,14 @@ impl Emitter {
                 // the historic loud refusal below.
                 if !matches!(&**callee, Expr::Name(_, _) | Expr::Attr(..)) {
                     if !kwargs.is_empty() {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "keyword arguments are not supported when calling a computed function value yet (D8 v1 closure slice)",
                         ));
                     }
                     let (ccode, cty) = self.emit_expr(ctx, callee, line)?;
                     if cty != Ty::Dyn {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "v0.1 calls only plain function names (no methods, no first-class functions)",
                         ));
@@ -13941,7 +14018,7 @@ impl Emitter {
                 let (fname, fname_anchor) = match &**callee {
                     Expr::Name(n, span) => (n.clone(), span.start),
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "v0.1 calls only plain function names (no methods, no first-class functions)",
                         ))
@@ -13955,7 +14032,7 @@ impl Emitter {
                 if let Some(Ty::Dyn) = ctx.lookup(&fname) {
                     ctx.check_alive(&fname, line, Some(fname_anchor))?;
                     if !kwargs.is_empty() {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             "keyword arguments are not supported when calling a function value yet (D3 v1 callable slice)",
                         ));
@@ -13973,17 +14050,17 @@ impl Emitter {
                     }
                 }
                 if fname == "print" {
-                    return Err(eerr(line, "print() is a statement in v0.1, not an expression"));
+                    return Err(eerr_ctx(ctx, line, "print() is a statement in v0.1, not an expression"));
                 }
                 if fname == "range" {
-                    return Err(eerr(line, "range() is only valid in a for loop header in v0.1"));
+                    return Err(eerr_ctx(ctx, line, "range() is only valid in a for loop header in v0.1"));
                 }
                 if fname == "len" {
                     if args.len() != 1 {
-                        return Err(eerr(line, "len() takes exactly one argument"));
+                        return Err(eerr_ctx(ctx, line, "len() takes exactly one argument"));
                     }
                     if !kwargs.is_empty() {
-                        return Err(eerr(line, "len() takes no keyword arguments"));
+                        return Err(eerr_ctx(ctx, line, "len() takes no keyword arguments"));
                     }
                     if let Expr::Str(s) = &args[0] {
                         let tmp = self.emit_str_temp(ctx, s, line)?;
@@ -13995,7 +14072,7 @@ impl Emitter {
                         return Ok((format!("__psa_dyn_len({})", c), Ty::Int));
                     }
                     if !t.is_list() {
-                        return Err(eerr(line, "len() is only supported on lists in v0.3"));
+                        return Err(eerr_ctx(ctx, line, "len() is only supported on lists in v0.3"));
                     }
                     return Ok((format!("(len({}) as i64)", c), Ty::Int));
                 }
@@ -14043,7 +14120,7 @@ impl Emitter {
                         } else if def.vararg.is_some() {
                             surplus_pos.push(a.clone());
                         } else {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 &format!(
                                     "function `{}` takes {} arguments, called with {} positional",
@@ -14061,7 +14138,7 @@ impl Emitter {
                                 if def.kwarg.is_some() {
                                     surplus_kw.push((k.clone(), v.clone()));
                                 } else {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "function `{}` has no parameter named `{}`",
@@ -14072,7 +14149,7 @@ impl Emitter {
                             }
                             Some(j) => {
                                 if bound[j].is_some() {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "function `{}` got multiple values for argument `{}`",
@@ -14096,7 +14173,7 @@ impl Emitter {
                                         | Expr::Bool(_)
                                         | Expr::NoneLit => {}
                                         _ => {
-                                            return Err(eerr(
+                                            return Err(eerr_ctx(ctx, 
                                                 line,
                                                 &format!(
                                                     "default value for parameter `{}` of `{}` must be a literal (psa evaluates defaults per call; mutable or computed defaults are refused)",
@@ -14108,7 +14185,7 @@ impl Emitter {
                                     *slot = Some(dflt.clone());
                                 }
                                 None => {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "function `{}` missing required argument `{}`",
@@ -14184,7 +14261,7 @@ impl Emitter {
                         // refusal (PSA-E6010), not a runtime unbox:
                         // the literal itself can never fit.
                         if matches!(args[i], Expr::BigInt(_)) {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "integer literal out of i64 range in a static position (dynamic positions accept arbitrary precision)",
                             ));
@@ -14211,7 +14288,7 @@ impl Emitter {
                                 }
                             } else {
                                 if caller_borrowed {
-                                    return Err(eerr(
+                                    return Err(eerr_ctx(ctx, 
                                         line,
                                         &format!(
                                             "cannot move `{}` into `{}`: it is a borrowed parameter of `{}` (spec s7: borrows never transfer ownership)",
@@ -14224,7 +14301,7 @@ impl Emitter {
                         }
                         _ => {
                             if borrow {
-                                return Err(eerr(
+                                return Err(eerr_ctx(ctx, 
                                     line,
                                     "passing a temporary list to a borrowing parameter is not supported in v0.3; bind it to a variable first",
                                 ));
@@ -14273,7 +14350,7 @@ impl Emitter {
                                 ctx.hoist_declare(&name, Ty::Bool);
                             } else {
                                 ctx.declare(&name, Ty::Bool)
-                                    .map_err(|m| eerr(line, &m))?;
+                                    .map_err(|m| eerr_ctx(ctx, line, &m))?;
                                 ctx.line(&format!("let {}: bool = false;", name));
                             }
                             ctx.line(&format!("{} = {};", name, lc));
@@ -14372,7 +14449,7 @@ impl Emitter {
                 // runtime (77082) for other dynamic kinds.
                 let (c, t) = self.emit_expr(ctx, inner, line)?;
                 if t != Ty::Dyn {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "await requires a coroutine value (the result of calling an async def); static values cannot be awaited in psa v1 (D7)",
                     ));
@@ -14383,7 +14460,7 @@ impl Emitter {
             }
             Expr::IfExp { cond, then, els } => {
                 if ctx.in_while_cond {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "if-expressions are not supported in while conditions in D0 (the condition is re-evaluated every iteration); compute the value before the loop",
                     ));
@@ -14404,7 +14481,7 @@ impl Emitter {
                 ctx.indent -= 1;
                 let (ec, et) = els_res?;
                 if tt.is_list() || et.is_list() {
-                    return Err(eerr(
+                    return Err(eerr_ctx(ctx, 
                         line,
                         "if-expression branches cannot be lists in D0 (a branch value would move out of its scope)",
                     ));
@@ -14420,7 +14497,7 @@ impl Emitter {
                             (tmp_res?, Ty::Dyn)
                         }
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "if-expression string branches must be plain string literals in this slice",
                             ))
@@ -14438,7 +14515,7 @@ impl Emitter {
                             (tmp_res?, Ty::Dyn)
                         }
                         _ => {
-                            return Err(eerr(
+                            return Err(eerr_ctx(ctx, 
                                 line,
                                 "if-expression string branches must be plain string literals in this slice",
                             ))
@@ -14482,7 +14559,7 @@ impl Emitter {
                         (Ty::Dyn, tc, ec)
                     }
                     _ => {
-                        return Err(eerr(
+                        return Err(eerr_ctx(ctx, 
                             line,
                             &format!(
                                 "if-expression branches have incompatible types ({} and {})",
@@ -14500,7 +14577,7 @@ impl Emitter {
                     // goes to the function prologue instead.
                     ctx.hoist_declare(&name, ty);
                 } else {
-                    ctx.declare(&name, ty).map_err(|m| eerr(line, &m))?;
+                    ctx.declare(&name, ty).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!("let {}: {} = {};", name, ty.sla(), ty.default_lit()));
                 }
                 ctx.line(&format!("if {} {{", cc));
@@ -14513,7 +14590,7 @@ impl Emitter {
                         ctx.line(&format!("{}.fpay = 0.0;", name));
                     } else {
                         self.emit_dyn_store(ctx, &name, &tc)
-                            .map_err(|m| eerr(line, &m))?;
+                            .map_err(|m| eerr_ctx(ctx, line, &m))?;
                     }
                 } else {
                     ctx.line(&format!("{} = {};", name, tc));
@@ -14529,7 +14606,7 @@ impl Emitter {
                         ctx.line(&format!("{}.fpay = 0.0;", name));
                     } else {
                         self.emit_dyn_store(ctx, &name, &ec)
-                            .map_err(|m| eerr(line, &m))?;
+                            .map_err(|m| eerr_ctx(ctx, line, &m))?;
                     }
                 } else {
                     ctx.line(&format!("{} = {};", name, ec));
@@ -14538,7 +14615,7 @@ impl Emitter {
                 ctx.line("};");
                 Ok((name, ty))
             }
-            Expr::FStr(_) => Err(eerr(
+            Expr::FStr(_) => Err(eerr_ctx(ctx, 
                 line,
                 "f-strings are supported as the sole argument of print() in D0; a general string value needs the string runtime (D2)",
             )),
@@ -14581,7 +14658,7 @@ impl Emitter {
                         Ty::Float,
                     ))
                 }
-                None => Err(eerr(
+                None => Err(eerr_ctx(ctx, 
                     line,
                     "int ** needs a literal exponent in D0: with a computed exponent the Python result type (int vs float) depends on its sign — use a float base, or wait for the dynamic face (D1+)",
                 )),
@@ -14623,7 +14700,7 @@ impl Emitter {
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
         if ctx.in_while_cond {
-            return Err(eerr(
+            return Err(eerr_ctx(ctx, 
                 line,
                 "and/or with a dynamic operand is not supported in while conditions in D1 (the condition is re-evaluated every iteration); compute the value before the loop",
             ));
@@ -14636,11 +14713,11 @@ impl Emitter {
         if ctx.scopes.len() > 1 {
             ctx.hoist_declare(&name, Ty::Dyn);
         } else {
-            ctx.declare(&name, Ty::Dyn).map_err(|m| eerr(line, &m))?;
+            ctx.declare(&name, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
             ctx.line(&format!("let {}: PsaVal = {};", name, Ty::Dyn.default_lit()));
         }
         self.emit_dyn_store(ctx, &name, &lc)
-            .map_err(|m| eerr(line, &m))?;
+            .map_err(|m| eerr_ctx(ctx, line, &m))?;
         if op == BinOp::And {
             ctx.line(&format!("if __psa_dyn_truthy({}) {{", name));
         } else {

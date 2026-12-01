@@ -1,14 +1,14 @@
-# neg case name        expected code  expected kind  site-spec (line:role,...)
-neg use_after_move     PSA-E1001      emit           3:use,2:move
-neg use_after_del      PSA-E1002      emit           3:use,2:del
+# neg case name        expected code  expected kind  site-spec (line:role or line:col:role,...)
+neg use_after_move     PSA-E1001      emit           3:7:use,2:6:move
+neg use_after_del      PSA-E1002      emit           3:7:use,2:1:del
 neg bare_bang          PSA-L012       lex            1:offending-token
 neg expected_colon     PSA-P001       parse          1:found-token
-neg missing_arg        PSA-E3018      emit           4:error
+neg missing_arg        PSA-E3018      emit           4:7:error
 neg missing_arg_positional PSA-E3010  emit           4:error
-neg unknown_kwarg      PSA-E3016      emit           4:error
-neg multi_value        PSA-E3017      emit           4:error
-neg nonliteral_default PSA-E2053      emit           7:error
-neg undefined_var      PSA-E1021      emit           1:error
+neg unknown_kwarg      PSA-E3016      emit           4:7:error
+neg multi_value        PSA-E3017      emit           4:7:error
+neg nonliteral_default PSA-E2053      emit           7:7:error
+neg undefined_var      PSA-E1021      emit           1:7:error
 neg chain_call         PSA-P054       parse          4:found-token
-neg dyn_rebind         PSA-E2032      emit           7:error
-neg powexp             PSA-E5069      emit           2:error
+neg dyn_rebind         PSA-E2032      emit           7:1:error
+neg powexp             PSA-E5069      emit           2:1:error

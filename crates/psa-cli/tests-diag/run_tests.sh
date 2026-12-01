@@ -45,6 +45,9 @@ note_pass() { PASSN=$((PASSN+1)); echo "pass: $1"; }
 
 # check_json_diag <stderr-file> <expected-code> <expected-kind> [min-sites] [site-spec] [hint]
 # site-spec: "line:role,line:role" -- the sites array must match
+# it exactly (count, order, line, role). Block 3: a part may be
+# "line:col:role" to additionally pin the site's column exactly
+# (col must be a number; a JSON null col fails the pin).
 # it exactly (count, order, line, role). The literal 6th arg
 # "hint" requires a non-empty hint field.
 check_json_diag() {
@@ -77,11 +80,20 @@ for s in d["sites"]:
 if site_spec:
     want = []
     for part in site_spec.split(","):
-        ln, role = part.split(":", 1)
-        want.append((int(ln), role))
-    got = [(s["line"], s["role"]) for s in d["sites"]]
-    if got != want:
-        print("sites", got, "!=", want); sys.exit(1)
+        fields = part.split(":")
+        if len(fields) == 3:
+            want.append((int(fields[0]), int(fields[1]), fields[2]))
+        else:
+            ln, role = part.split(":", 1)
+            want.append((int(ln), None, role))
+    got = [(s["line"], s.get("col"), s["role"]) for s in d["sites"]]
+    want_lr = [(ln, role) for (ln, _c, role) in want]
+    got_lr = [(ln, role) for (ln, _c, role) in got]
+    if got_lr != want_lr:
+        print("sites", got_lr, "!=", want_lr); sys.exit(1)
+    for (ln, col, role), g in zip(want, got):
+        if col is not None and g[1] != col:
+            print("site col", g, "!=", (ln, col, role)); sys.exit(1)
 if want_hint and not d.get("hint"):
     print("hint missing or empty"); sys.exit(1)
 sys.exit(0)
