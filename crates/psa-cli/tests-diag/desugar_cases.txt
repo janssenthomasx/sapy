@@ -1,9 +1,14 @@
-# Block 3 slice 2: desugar-stage (closure-conversion)
-# negatives. Their messages are unclassified (PSA-E9000 --
-# no registry entry, hence no hint by design), so this
-# section pins position only: code / kind / exact sites
-# incl. column, in both formats, plus the legal twin
-# emitting cleanly.
+# Desugar-stage (closure-conversion) negatives.
+# Block 3 slice 2 originally pinned these at PSA-E9000:
+# their messages were unregistered, so only position was
+# pinned. The DIAG-REGISTRY batch registered every
+# desugar-stage message (PSA-E5077..E5090 user-facing,
+# E6007..E6013 internal), so this section now pins the
+# real codes like every other section.
 # neg|<name>|<code>|<kind>|<site-spec>; files are
 # cases/neg_<name>.psa and cases/ok_<name>.psa.
-neg|param_global|PSA-E9000|emit|2:5:error
+neg|param_global|PSA-E5078|emit|2:5:error
+neg|both_global_nonlocal|PSA-E5077|emit|3:5:error
+neg|param_nonlocal|PSA-E5079|emit|2:5:error
+neg|nonlocal_nobind|PSA-E5080|emit|3:9:error
+neg|nested_async|PSA-E5081|emit|2:5:error

@@ -1,0 +1,6 @@
+def f():
+    y = 5
+    def g():
+        nonlocal y
+        return y
+    return g()

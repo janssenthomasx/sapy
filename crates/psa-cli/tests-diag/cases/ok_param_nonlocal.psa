@@ -1,0 +1,7 @@
+def outer():
+    y = 1
+    def inner():
+        nonlocal y
+        y = 2
+        return y
+    return inner()

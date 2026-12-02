@@ -188,17 +188,17 @@ while read -r _tag name code kind spec; do
   check_one_clean "$ok" "$name legal-twin"
 done < cases.txt
 
-# ---- block 3 slice 2: desugar-stage (closure-conversion)
-# negatives (desugar_cases.txt). The messages are
-# unclassified (PSA-E9000 -- no registry entry, hence no
-# hint by design), so this section pins position only:
-# code/kind/exact sites with columns, in both formats,
-# plus each legal twin emitting cleanly.
+# ---- desugar-stage (closure-conversion) negatives
+# (desugar_cases.txt). Block 3 slice 2 pinned these at
+# PSA-E9000 (unregistered, position only); the
+# DIAG-REGISTRY batch registered every desugar message,
+# so this section now uses the standard hint-asserting
+# check like every other section.
 while IFS='|' read -r tag name code kind spec; do
   [ -z "${tag:-}" ] && continue
   case "$tag" in \#*) continue;; esac
   if [ "$tag" = "neg" ]; then
-    check_one_negative_nohint "cases/neg_${name}.psa" "desugar $name" "$code" "$kind" "$spec"
+    check_one_negative "cases/neg_${name}.psa" "desugar $name" "$code" "$kind" "$spec"
     check_one_clean "cases/ok_${name}.psa" "desugar $name legal-twin"
   fi
 done < desugar_cases.txt
