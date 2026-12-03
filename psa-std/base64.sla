@@ -25,8 +25,13 @@
 //   machine): the data characters form ONE continuous
 //   6-bit stream, bytes being emitted as the stream
 //   fills them; '=' and non-alphabet bytes never
-//   enter the stream (data after a padded quantum
-//   keeps decoding into the same stream). Validation
+//   enter the stream. A padded quantum (d % 4 == 2
+//   closed by two '=', d % 4 == 3 closed by one)
+//   ENDS the decode: the rest of the input is
+//   ignored, data characters included (so
+//   "QQ==QQ==" decodes to b'A', not b'A\x04\x10';
+//   an earlier statement of this model missed the
+//   stop and was corrected 2026-12-03). Validation
 //   happens only at end of input, over d = the data
 //   character count and tail = the number of '='
 //   after the last data character: d % 4 == 1 is an
@@ -128,8 +133,10 @@ fn __psa_b64_encode(v: PsaVal, alt: bool) -> PsaVal {
 fn __psa_b64_decode(v: PsaVal, alt: bool) -> PsaVal {
     // The a2b_base64 model described in the header:
     // one continuous bit stream over the data
-    // characters; '=' only counts towards the tail
-    // coverage checked at end of input.
+    // characters until a padded quantum completes,
+    // which ends the decode; '=' otherwise only
+    // counts towards the tail coverage checked at
+    // end of input.
     __psa_b64_str(v);
     let out = __psa_str_new();
     let n = __psa_bytes_len_h(v.ipay as ptr);
@@ -142,6 +149,12 @@ fn __psa_b64_decode(v: PsaVal, alt: bool) -> PsaVal {
         let b = __psa_b64_byte(v, i);
         if b == 61 {
             tail = tail + 1;
+            // A padded quantum ends the decode (CPython
+            // a2b_base64 stops there); the rest of the
+            // input is ignored, data characters included.
+            if (dcount % 4 == 2 && tail == 2) || (dcount % 4 == 3 && tail == 1) {
+                break;
+            };
         } else {
             let val = __psa_b64_val(b, alt);
             if val >= 0 {
