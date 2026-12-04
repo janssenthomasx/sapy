@@ -30,6 +30,10 @@ fn main() {
         .ok()
         .and_then(|s| ErrFormat::parse(&s))
         .unwrap_or(ErrFormat::Text);
+    // --no-cache (unified contract v2, muse 32772): accepted before or
+    // after the subcommand / file, like --error-format; stripped here
+    // and carried into run(). Only check / build-exe forward it.
+    let mut no_cache = false;
     let mut args: Vec<String> = Vec::new();
     let mut i = 0;
     while i < raw.len() {
@@ -58,6 +62,11 @@ fn main() {
             i += 1;
             continue;
         }
+        if a == "--no-cache" {
+            no_cache = true;
+            i += 1;
+            continue;
+        }
         args.push(a);
         i += 1;
     }
@@ -66,6 +75,17 @@ fn main() {
         exit(2);
     }
     let cmd = args[1].as_str();
+    // Rule 4 (§4.2): a non-compiling command given --no-cache must
+    // fail loudly (rc=1), never silently ignore the flag.
+    if no_cache && !matches!(cmd, "check" | "build-exe") {
+        if cmd == "emit" {
+            eprintln!("Error: --no-cache only applies to commands that compile; psa emit only writes .sla and uses no cache");
+        } else {
+            eprintln!("Error: --no-cache only applies to commands that compile; psa {} does not compile and uses no cache", cmd);
+        }
+        usage();
+        exit(1);
+    }
     match cmd {
         "emit" | "check" | "build-exe" => {
             if args.len() < 3 {
@@ -80,7 +100,7 @@ fn main() {
             // the source text in the map instead of only its hash.
             let map_out = parse_map_out(&args[3..]);
             let embed_sources = has_flag(&args[3..], "--embed-sources");
-            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources) {
+            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache) {
                 d.fill_file(&file.display().to_string());
                 d.fill_snippets();
                 eprintln!("{}", d.render(format));
@@ -116,7 +136,7 @@ fn main() {
 
 fn usage() {
     eprintln!(
-        "usage: psa [--error-format=text|json] <command> <file.psa> [options]\n\nCommands:\n  emit      print the generated SLA source\n            [--map-out <path>] write the source map there (default: no map file)\n            [--embed-sources] embed source text in the map\n  check     type-check through the sla pipeline (writes <stem>.sla + <stem>.psa-map.json)\n  build-exe build a native executable (delegates to sla + sa)\n            [-o <output>] (default: ./<stem>)\n            (also copies <output>.psa-map.json next to the binary)\n  map-loc   query a .psa-map.json: psa map-loc <map.json> --psa <file>:<line> [--col N]\n            | --sla <line>  (prints JSON; see SOURCEMAP-DESIGN §3.3)\n  explain   explain a diagnostic or panic code (e.g. psa explain 77069)\n  version   print the psa version"
+        "usage: psa [--error-format=text|json] <command> <file.psa> [options]\n\nCommands:\n  emit      print the generated SLA source\n            [--map-out <path>] write the source map there (default: no map file)\n            [--embed-sources] embed source text in the map\n  check     type-check through the sla pipeline (writes <stem>.sla + <stem>.psa-map.json)\n            [--no-cache] bypass every cache for one run (forwarded to sla)\n  build-exe build a native executable (delegates to sla + sa)\n            [-o <output>] (default: ./<stem>)\n            [--no-cache] bypass every cache for one run (forwarded to sla)\n            (also copies <output>.psa-map.json next to the binary)\n  map-loc   query a .psa-map.json: psa map-loc <map.json> --psa <file>:<line> [--col N]\n            | --sla <line>  (prints JSON; see SOURCEMAP-DESIGN §3.3)\n  explain   explain a diagnostic or panic code (e.g. psa explain 77069)\n  version   print the psa version"
     );
 }
 
@@ -163,6 +183,7 @@ fn run(
     out_path: Option<&Path>,
     map_out: Option<&Path>,
     embed_sources: bool,
+    no_cache: bool,
 ) -> Result<(), Diagnostic> {
     if file.extension().map(|e| e != "psa").unwrap_or(true) {
         return Err(Diagnostic::host(
@@ -268,7 +289,17 @@ fn run(
     })?;
     let sla_bin = std::env::var("PSA_SLA").unwrap_or_else(|_| "sla".to_string());
     let mut command = Command::new(&sla_bin);
-    command.arg(cmd).arg(&sla_path);
+    command.arg(cmd);
+    if no_cache {
+        // Rule 1: forward --no-cache verbatim to the sla compile
+        // call (sla <cmd> --no-cache <stem>.sla). The host
+        // --no-incremental is propagated by the sla side; psa
+        // does not pass it. SLA_NO_FRESHNESS_CACHE=1 below stays:
+        // it only closes the freshness gate (face B) and must not
+        // substitute for flag forwarding (faces A/C/D).
+        command.arg("--no-cache");
+    }
+    command.arg(&sla_path);
     // Help the sla pipeline find sa_std when the caller has not pinned
     // it: walk ancestors of the source file for sci/sa_std or sa_std.
     if std::env::var_os("SA_STD_DIR").is_none() {
@@ -312,6 +343,22 @@ fn run(
         }
     }
     command.env("SLA_NO_FRESHNESS_CACHE", "1");
+    // Rule 8 (key-based product location): snapshot the build-exe
+    // cache entries before delegating, so the product can be
+    // identified by the key directory this build produced or
+    // refreshed — not by newest mtime. The delegation prints no
+    // output path, so observation is the only key signal.
+    let (cache_root, legacy_root) = build_exe_cache_roots(&dir);
+    let cache_before = if cmd == "build-exe" {
+        snapshot_output_bins(&[cache_root, legacy_root])
+    } else {
+        Vec::new()
+    };
+    // Same instant: the host rewrites its direct output (the
+    // stem-named file in the build directory) only when it really
+    // builds, so a direct output newer than this instant belongs
+    // to this invocation.
+    let build_started = std::time::SystemTime::now();
     // P3 (sourcemap design §3.5): capture the host's output
     // instead of inheriting stdio — psa can only map a failure
     // it can read. `output()` keeps the exit code semantics of
@@ -363,9 +410,9 @@ fn run(
         // which the text road never writes — build-exe reported
         // success and then failed to find its own product. The old
         // layout stays as a fallback for older hosts.
-        let cache = dir.join(".sa_cache").join("build-exe");
-        let legacy = dir.join(".sla-cache").join("sab").join(".sa_cache").join("build-exe");
-        let bin = newest_output_bin(&cache).or_else(|| newest_output_bin(&legacy)).ok_or_else(|| {
+        let (cache, legacy) = build_exe_cache_roots(&dir);
+        let direct_output = dir.join(&stem);
+        let bin = locate_output_bin(&cache, &legacy, &cache_before, &direct_output, build_started).ok_or_else(|| {
             Diagnostic::host(
                 "PSA-H003",
                 "host-output-missing",
@@ -1785,6 +1832,133 @@ fn stamp_source_pattern(p: &mut ast::Pattern, source: u16) {
         }
         ast::Pattern::Capture(_) | ast::Pattern::Wildcard => {}
     }
+}
+
+/// The two build-exe cache roots, primary then SAB-era legacy.
+fn build_exe_cache_roots(dir: &Path) -> (PathBuf, PathBuf) {
+    (
+        dir.join(".sa_cache").join("build-exe"),
+        dir.join(".sla-cache").join("sab").join(".sa_cache").join("build-exe"),
+    )
+}
+
+/// One build-exe cache entry: its key directory, the directory's own
+/// mtime, and the product's mtime + size when present.
+struct OutputBinEntry {
+    key_dir: PathBuf,
+    dir_mtime: Option<std::time::SystemTime>,
+    bin_mtime: Option<std::time::SystemTime>,
+    bin_size: Option<u64>,
+}
+
+/// Snapshot every build-exe cache entry under the given roots.
+fn snapshot_output_bins(roots: &[PathBuf]) -> Vec<OutputBinEntry> {
+    let mut out = Vec::new();
+    for root in roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for e in entries.flatten() {
+                let key_dir = e.path();
+                if !key_dir.is_dir() {
+                    continue;
+                }
+                let dir_mtime = e.metadata().ok().and_then(|m| m.modified().ok());
+                let cand = key_dir.join("output.bin");
+                let (bin_mtime, bin_size) = match cand.metadata() {
+                    Ok(m) => (m.modified().ok(), Some(m.len())),
+                    Err(_) => (None, None),
+                };
+                out.push(OutputBinEntry {
+                    key_dir,
+                    dir_mtime,
+                    bin_mtime,
+                    bin_size,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Rule 8: locate this build's product by the key directory the
+/// delegation produced or refreshed. An entry counts as touched by
+/// this build when its key directory is new, its directory mtime
+/// moved, or its output.bin (mtime, size) changed since `before`.
+/// Order:
+///  1. a touched entry (key-based; the normal fresh-build path);
+///  2. the host's direct output (`direct_output`, the stem-named
+///     file in the build directory) when it was freshly written by
+///     this invocation — with --no-cache the host builds fresh but
+///     does not populate .sa_cache/build-exe, so the product lands
+///     only there (verified byte-identical to output.bin when both
+///     exist);
+///  3. newest output.bin by mtime, only when cache entries exist
+///     but none were touched (the host reused a cached product) —
+///     explicitly logged, never silent (mtime is only an explicit
+///     fallback, never the default path).
+/// With several touched entries (not expected from one build) the
+/// newest touched one wins and a note is logged. When there are no
+/// entries at all and no fresh direct output, returns None (the
+/// caller reports PSA-H003); no "reused" note is printed for a
+/// cache miss.
+fn locate_output_bin(
+    primary: &Path,
+    legacy: &Path,
+    before: &[OutputBinEntry],
+    direct_output: &Path,
+    build_started: std::time::SystemTime,
+) -> Option<PathBuf> {
+    let after = snapshot_output_bins(&[primary.to_path_buf(), legacy.to_path_buf()]);
+    let mut touched: Vec<&OutputBinEntry> = Vec::new();
+    for entry in &after {
+        let prev = before
+            .iter()
+            .find(|b| b.key_dir == entry.key_dir);
+        let changed = match prev {
+            None => true,
+            Some(p) => {
+                p.dir_mtime != entry.dir_mtime
+                    || p.bin_mtime != entry.bin_mtime
+                    || p.bin_size != entry.bin_size
+            }
+        };
+        if changed && entry.bin_mtime.is_some() {
+            touched.push(entry);
+        }
+    }
+    if touched.len() == 1 {
+        return Some(touched[0].key_dir.join("output.bin"));
+    }
+    if touched.len() > 1 {
+        touched.sort_by_key(|e| e.bin_mtime);
+        let pick = touched.last().unwrap();
+        eprintln!(
+            "psa: note: {} build-exe cache entries changed during this build; using the newest changed output.bin ({})",
+            touched.len(),
+            pick.key_dir.join("output.bin").display()
+        );
+        return Some(pick.key_dir.join("output.bin"));
+    }
+    // No touched entry: take the host's direct output when this
+    // invocation freshly wrote it (a stale stem-named file from an
+    // earlier build has an older mtime and is never taken).
+    if let Ok(m) = direct_output.metadata() {
+        let fresh = m.is_file()
+            && m.len() > 0
+            && m.modified().map(|t| t >= build_started).unwrap_or(false);
+        if fresh {
+            eprintln!(
+                "psa: note: no .sa_cache/build-exe entry for this build; using the host's direct output ({})",
+                direct_output.display()
+            );
+            return Some(direct_output.to_path_buf());
+        }
+    }
+    if after.is_empty() {
+        return None;
+    }
+    // Entries exist but none changed: the host reused a cached product.
+    eprintln!("psa: note: this build reused a cached product (no .sa_cache/build-exe entry changed); falling back to newest output.bin by mtime");
+    newest_output_bin(primary).or_else(|| newest_output_bin(legacy))
 }
 
 fn newest_output_bin(root: &Path) -> Option<PathBuf> {
