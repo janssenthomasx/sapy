@@ -1503,7 +1503,7 @@ fn rename_expr(
             rename_expr(a, key, def_names, attrs, shadow);
             rename_expr(b, key, def_names, attrs, shadow);
         }
-        Expr::ClosureVal(_, env) => rename_expr(env, key, def_names, attrs, shadow),
+        Expr::ClosureVal(_, _, env) => rename_expr(env, key, def_names, attrs, shadow),
         Expr::ModEnv => {}
         Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::NoneLit | Expr::FnVal(_) => {}
@@ -1819,7 +1819,7 @@ fn stamp_source_expr(e: &mut ast::Expr, source: u16) {
             stamp_source_expr(a, source);
             stamp_source_expr(b, source);
         }
-        Expr::ClosureVal(_, env) => stamp_source_expr(env, source),
+        Expr::ClosureVal(_, _, env) => stamp_source_expr(env, source),
         Expr::ModEnv => {}
         Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_)
         | Expr::NoneLit | Expr::FnVal(_) => {}

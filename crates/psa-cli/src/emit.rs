@@ -1963,7 +1963,7 @@ fn collect_names(e: &Expr, out: &mut Vec<String>) {
             collect_names(a, out);
             collect_names(b, out);
         }
-        Expr::ClosureVal(_, env) => collect_names(env, out),
+        Expr::ClosureVal(_, _, env) => collect_names(env, out),
         Expr::ModEnv => {}
         Expr::FStr(parts) => {
             for p in parts {
@@ -2888,7 +2888,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk_expr(a, f);
             walk_expr(b, f);
         }
-        Expr::ClosureVal(_, env) => walk_expr(env, f),
+        Expr::ClosureVal(_, _, env) => walk_expr(env, f),
         _ => {}
     }
 }
@@ -3674,7 +3674,7 @@ impl<'a> Rw<'a> {
                 ));
             }
         }
-        Ok(Expr::ClosureVal(cr.key.clone(), Box::new(Expr::ListLit(elems))))
+        Ok(Expr::ClosureVal(cr.key.clone(), cr.src_name.clone(), Box::new(Expr::ListLit(elems))))
     }
 
     fn take_site(&mut self, is_def: bool, anchor: SourceAnchor) -> Result<ChildResult, Diagnostic> {
@@ -4281,8 +4281,8 @@ impl<'a> Rw<'a> {
                 Box::new(self.rewrite_expr(*a, pre)?),
                 Box::new(self.rewrite_expr(*b, pre)?),
             ),
-            Expr::ClosureVal(k, env) => {
-                Expr::ClosureVal(k, Box::new(self.rewrite_expr(*env, pre)?))
+            Expr::ClosureVal(k, src, env) => {
+                Expr::ClosureVal(k, src, Box::new(self.rewrite_expr(*env, pre)?))
             }
             Expr::Walrus { name, value } => {
                 // The value rewrites first: its reads observe
@@ -4610,9 +4610,13 @@ impl Emitter {
     /// (the hidden environment parameter included) and
     /// defaults / *args / **kwargs are refused loudly,
     /// because the generated adapter binds positionally.
+    /// `display` is the function name as written, used only
+    /// in diagnostics (G-12); `name` is the internal key used
+    /// for every lookup.
     fn closure_val_code(
         &mut self,
         name: &str,
+        display: &str,
         env_code: &str,
         anchor: SourceAnchor,
     ) -> Result<(String, Ty), Diagnostic> {
@@ -4620,6 +4624,13 @@ impl Emitter {
             Some(d) => d.clone(),
             None => return Err(eerr_at(Some(anchor), &format!("undefined function `{}`", name))),
         };
+        // G-12: diagnostics show the function name as written
+        // (e.g. `inner`), not the internal `__psa_nested_*` key
+        // the closure converter assigned it. The key is still
+        // used for every lookup; only the message changes.
+        // A lambda carries no source name (empty string) and
+        // falls back to the key.
+        let show = if display.is_empty() { name } else { display };
         if def.vararg.is_some()
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
@@ -4627,7 +4638,7 @@ impl Emitter {
             return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` has defaults or *args/**kwargs parameters and cannot be used as a closure value yet (D8 v1 closure slice)",
-                    name
+                    show
                 ),
             ));
         }
@@ -4646,7 +4657,7 @@ impl Emitter {
             return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` cannot be used as a closure value: closure functions are pinned to all-dynamic parameters, but it was already emitted with a different one",
-                    name
+                    show
                 ),
             ));
         }
@@ -10955,7 +10966,7 @@ impl Emitter {
                 let vc = self.emit_dyn_value(ctx, v, line)?;
                 Ok((format!("__psa_cell_set({}, {})", cc, vc), Ty::Dyn))
             }
-            Expr::ClosureVal(n, env) => {
+            Expr::ClosureVal(n, src, env) => {
                 // The env is a ListLit of cell names built by
                 // the converter; materialise it as a
                 // dynamic-list temp. A raw emit_expr refuses
@@ -10963,7 +10974,7 @@ impl Emitter {
                 // positions (v0.3 gate), which is exactly the
                 // position a closure value is built in.
                 let env_code = self.emit_dyn_value(ctx, env, line)?;
-                self.closure_val_code(n, &env_code, SourceAnchor::at(line, 0, None))
+                self.closure_val_code(n, src, &env_code, SourceAnchor::at(line, 0, None))
             }
             Expr::ModEnv => {
                 self.used_dyn = true;
@@ -15852,7 +15863,7 @@ fn expr_has_call(e: &Expr) -> bool {
         // expression).
         Expr::CellNew(a) | Expr::CellGet(a) => expr_has_call(a),
         Expr::CellSet(a, b) => expr_has_call(a) || expr_has_call(b),
-        Expr::ClosureVal(_, env) => expr_has_call(env),
+        Expr::ClosureVal(_, _, env) => expr_has_call(env),
         Expr::ModEnv => false,
         _ => false,
     }
@@ -15960,7 +15971,7 @@ fn expr_contains_cellset(e: &Expr) -> bool {
         Expr::Await(a) => expr_contains_cellset(a),
         Expr::CellNew(a) | Expr::CellGet(a) => expr_contains_cellset(a),
         Expr::Walrus { value, .. } => expr_contains_cellset(value),
-        Expr::ClosureVal(_, env) => expr_contains_cellset(env),
+        Expr::ClosureVal(_, _, env) => expr_contains_cellset(env),
         _ => false,
     }
 }
@@ -16059,7 +16070,7 @@ fn collect_walrus_targets(e: &Expr, out: &mut Vec<String>) {
             collect_walrus_targets(a, out);
             collect_walrus_targets(b, out);
         }
-        Expr::ClosureVal(_, env) => collect_walrus_targets(env, out),
+        Expr::ClosureVal(_, _, env) => collect_walrus_targets(env, out),
         _ => {}
     }
 }

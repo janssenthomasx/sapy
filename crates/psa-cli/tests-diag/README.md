@@ -42,7 +42,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   while condition, closure value with defaults, bytes() of a
   typed value, walrus rebinding a comprehension variable,
   f-string field of an unformattable type). PSA-E5087 has no
-  case: it is retired as unreachable (KNOWN-GAPS.md). Each row
+  case: it is retired as unreachable (KNOWN-GAPS.md). PSA-E5091
+  has no case either: no user source is known to reach its
+  check (KNOWN-GAPS.md); the mapping is pinned by a unit test
+  instead. Each row
   pins the code and the exact site (line + role, column where
   known) with the same text+JSON assertions as cases.txt, and
   each has a legal twin.

@@ -860,4 +860,32 @@ mod tests {
             assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint on {}", code);
         }
     }
+
+    // G-12: the f-string Str arm message (emit.rs) is registered
+    // as PSA-E5091, so it never falls to PSA-E9000. The arm is
+    // unreachable from user source (see KNOWN-GAPS.md), so this
+    // unit test -- not a .psa negative -- pins the mapping.
+    #[test]
+    fn str_arm_message_classifies_e5091() {
+        let d = classify(
+            Kind::Emit,
+            2,
+            "error",
+            "a dynamically-built string cannot appear in a formatted f-string field (only string literals become dynamic strings)",
+        );
+        assert_eq!(d.code, "PSA-E5091");
+        assert_eq!(d.rule, "fstring-dynamic-string");
+        let hint = d.hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains("string literal"),
+            "E5091 hint missing: {:?}",
+            d.hint
+        );
+        assert_eq!(
+            d.message,
+            "a dynamically-built string cannot appear in a formatted f-string field (only string literals become dynamic strings)"
+        );
+        assert!(d.render_text().contains("hint:"), "text lacks hint:");
+        assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
+    }
 }

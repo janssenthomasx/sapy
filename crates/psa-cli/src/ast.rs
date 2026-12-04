@@ -329,13 +329,14 @@ pub enum Expr {
     /// evaluates to the stored value.
     CellSet(Box<Expr>, Box<Expr>),
     /// D8 closures: a function value carrying an environment —
-    /// the def key of a synthetic closure def plus the
-    /// environment expression (a dynamic list of cells, in the
-    /// def's capture order). Emitted as a tag-16 PsaVal whose
-    /// payload mirrors the bound-method layout:
-    /// [box_int(callable id), env]. Produced only by the
-    /// closure-conversion pass.
-    ClosureVal(String, Box<Expr>),
+    /// the def key of a synthetic closure def, the function's
+    /// source name as written (for diagnostics; the key is an
+    /// internal `__psa_nested_*` name), plus the environment
+    /// expression (a dynamic list of cells, in the def's capture
+    /// order). Emitted as a tag-16 PsaVal whose payload mirrors
+    /// the bound-method layout: [box_int(callable id), env].
+    /// Produced only by the closure-conversion pass.
+    ClosureVal(String, String, Box<Expr>),
     /// D8 closures: the module environment — the dynamic list
     /// of the module scope's cells, in slot order, fetched at
     /// run time from the sa_std globals cell "psa.modenv"

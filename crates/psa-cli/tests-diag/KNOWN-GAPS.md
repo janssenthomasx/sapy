@@ -133,3 +133,25 @@ argument and then used as a value emits cleanly (rc=0). The
 registry entry is retired in place (note + hint state the
 retirement, following the PSA-E5002 precedent); the code is kept
 for the record and never reused, so it gets no negative case.
+
+## PSA-E5091 is registered but unreachable: f-string field of a dynamically-built string
+
+The `Ty::Str` arm of `emit_formatted_field` (emit.rs) rejects a
+formatted f-string field whose value has static type `Str`, but no
+user source can produce that value: `emit_expr` returns `Ty::Str`
+only for a string literal (`Expr::Str`), and a literal takes the
+`emit_str_temp` path before this arm is reached. Every other way of
+getting a string into a formatted field -- assignment, return value,
+conditional, slice, call result, method result, loop variable,
+unpacking, nested f-string -- yields `Ty::Dyn` (or is rejected
+earlier by an already-registered code). Probes (2026-12-05, head
+c82fcfc): 19 shapes, 15 emit cleanly (rc=0) and 4 land on
+`PSA-E4060` (string concatenation, 2) or `PSA-E5047` (plain field
+of a dynamic value, 2); none reaches the `Ty::Str` arm. The
+sibling `_` arm (`PSA-E5090`) does fire for typed values in
+formatted fields (a list variable lands on it, pinned by
+`neg_fstring_list_formatted`). The registry entry is registered
+in place (pattern + hint + clean) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is
+no source that triggers it. The mapping itself is pinned by a unit
+test (`diag::tests::str_arm_message_classifies_e5091`).
