@@ -362,6 +362,23 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                             pos += 1;
                         }
                     }
+                    // Optional exponent: [eE][+-]?digits (CPython-style
+                    // scientific notation). Only consumed when at least
+                    // one digit follows the optional sign, so a bare
+                    // 1e / 1.0e keeps the old error behaviour.
+                    if pos < n && matches!(bytes[pos], b'e' | b'E') {
+                        let mut epos = pos + 1;
+                        if epos < n && matches!(bytes[epos], b'+' | b'-') {
+                            epos += 1;
+                        }
+                        if epos < n && bytes[epos].is_ascii_digit() {
+                            is_float = true;
+                            pos = epos;
+                            while pos < n && bytes[pos].is_ascii_digit() {
+                                pos += 1;
+                            }
+                        }
+                    }
                     let text: String = src[start..pos].chars().filter(|&ch| ch != '_').collect();
                     if is_float {
                         let v: f64 = text.parse().map_err(|_| err_at(tok_line, tok_col, src, "bad float literal"))?;
