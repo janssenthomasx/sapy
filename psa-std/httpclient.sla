@@ -142,11 +142,46 @@ fn __psa_hc_lit_https() -> PsaVal {
     return s;
 }
 
+fn __psa_hc_lit_conn() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 99u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 110u8); s = __psa_str_push(s, 110u8);
+    return s;
+}
+
+fn __psa_hc_lit_gotresp() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 103u8); s = __psa_str_push(s, 111u8); s = __psa_str_push(s, 116u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 115u8); s = __psa_str_push(s, 112u8);
+    return s;
+}
+
+fn __psa_hc_lit_headers() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 104u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 97u8); s = __psa_str_push(s, 100u8); s = __psa_str_push(s, 101u8); s = __psa_str_push(s, 114u8); s = __psa_str_push(s, 115u8);
+    return s;
+}
+
 // ---- internal helpers ----
 
 fn __psa_hc_conn_check(v: PsaVal) -> PsaVal {
     if v.tag != 5 { panic(77320); };
     if __psa_dict_contains(v, __psa_hc_lit_psahttpconn()) == false { panic(77320); };
+    // A hand-built dict with only the marker is not a
+    // connection: every field the record functions
+    // read must be present, or the first access
+    // would fall through to the runtime's generic
+    // missing-key panic (77054) instead of the
+    // module code (77320). (E; struct marker kin.)
+    if __psa_dict_contains(v, __psa_hc_lit_host()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_port()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_tls()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_timeout()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_client()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_req()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_resp()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_status()) == false { panic(77320); };
+    if __psa_dict_contains(v, __psa_hc_lit_gotresp()) == false { panic(77320); };
+    if __psa_dict_get(v, __psa_hc_lit_host()).tag != 6 { panic(77320); };
+    if __psa_dict_get(v, __psa_hc_lit_port()).tag != 0 { panic(77320); };
     return v;
 }
 
@@ -349,6 +384,7 @@ fn __psa_hc_conn_rec(host: PsaVal, port: PsaVal, tls: i64, timeout: PsaVal) -> P
     __psa_dict_set(rec, __psa_hc_lit_req(), __psa_hc_h1(0));
     __psa_dict_set(rec, __psa_hc_lit_resp(), __psa_hc_h1(0));
     __psa_dict_set(rec, __psa_hc_lit_status(), __psa_hc_h1(0));
+    __psa_dict_set(rec, __psa_hc_lit_gotresp(), __psa_hc_h1(0));
     return rec;
 }
 
@@ -514,6 +550,15 @@ fn psa_httpclient_connection_request(conn: PsaVal, method: PsaVal, url: PsaVal, 
             if k.tag != 6 { __psa_hc_free_handles(client, reqh, 0); panic(77320); };
             if v.tag != 6 { __psa_hc_free_handles(client, reqh, 0); panic(77320); };
             let sth = __psa_hc_add_header(reqh, k, v);
+            // __psa_hc_add_header returns -1 when a
+            // header name/value exceeds the 1024-byte
+            // staging cap (an argument error, 77320);
+            // any other non-zero status is a transport
+            // failure inside the base (77322). The
+            // extern only returns small status codes
+            // (0 ok .. 6 io_error), never -1, so the
+            // sentinel cannot collide. (A)
+            if sth == -1 { __psa_hc_free_handles(client, reqh, 0); panic(77320); };
             if sth != 0 { __psa_hc_free_handles(client, reqh, 0); panic(77322); };
             hi = hi + 1;
         }
@@ -551,6 +596,7 @@ fn psa_httpclient_connection_request(conn: PsaVal, method: PsaVal, url: PsaVal, 
     __psa_hc_hset(rec, __psa_hc_lit_req(), reqh);
     __psa_hc_hset(rec, __psa_hc_lit_resp(), resp);
     __psa_hc_hset(rec, __psa_hc_lit_status(), code);
+    __psa_hc_hset(rec, __psa_hc_lit_gotresp(), 0);
     return __psa_m_none();
 }
 
@@ -558,12 +604,19 @@ fn psa_httpclient_connection_getresponse(conn: PsaVal) -> PsaVal {
     // HTTPConnection.getresponse(): wraps the
     // already-received response (timing note in
     // the header). Without a preceding request it
-    // is CPython's ResponseNotReady (77321).
+    // is CPython's ResponseNotReady (77321); a
+    // second call for the same request is the
+    // same error -- a response is single-use. (C)
     let rec = __psa_hc_conn_check(conn);
     let resp = __psa_hc_hget(rec, __psa_hc_lit_resp());
     if resp == 0 { panic(77321); };
-    // copy the body out (the handles stay in the
-    // connection record for getheader until close)
+    if __psa_hc_hget(rec, __psa_hc_lit_gotresp()) != 0 { panic(77321); };
+    // copy the body out, and copy the headers out
+    // too: the response record keeps its own copy
+    // of the headers (like CPython, where they are
+    // parsed into the response object), so
+    // getheader keeps working after the connection
+    // is closed and the base handle is freed. (D)
     let outb = [0u64; 1];
     let outbl = [0u64; 1];
     let stb = sa_http_client_resp_body_slice(resp as ptr, &outb[0], &outbl[0]);
@@ -575,6 +628,35 @@ fn psa_httpclient_connection_getresponse(conn: PsaVal) -> PsaVal {
             bi = bi + 1;
         }
     };
+    let hd = __psa_dict_new();
+    let hc = sa_http_client_resp_header_count(resp as ptr);
+    let oname = [0u64; 1];
+    let onamelen = [0u64; 1];
+    let oval = [0u64; 1];
+    let ovallen = [0u64; 1];
+    let hi: u64 = 0;
+    while hi < hc {
+        let sth = sa_http_client_resp_header_at(resp as ptr, hi, &oname[0], &onamelen[0], &oval[0], &ovallen[0]);
+        if sth == 0 {
+            let hn = __psa_str_new();
+            let hj: u64 = 0;
+            while hj < onamelen[0] {
+                hn = __psa_str_push(hn, PTR_BYTE_AT(oname[0] as ptr, hj));
+                hj = hj + 1;
+            }
+            let hv = __psa_str_new();
+            let hk: u64 = 0;
+            while hk < ovallen[0] {
+                hv = __psa_str_push(hv, PTR_BYTE_AT(oval[0] as ptr, hk));
+                hk = hk + 1;
+            }
+            let uk = __psa_hc_upper(hn);
+            if __psa_dict_contains(hd, uk) == false {
+                __psa_dict_set(hd, uk, hv);
+            };
+        };
+        hi = hi + 1;
+    }
     let r = __psa_dict_new();
     __psa_dict_set(r, __psa_hc_lit_psahttpresp(), __psa_box_int(1));
     __psa_dict_set(r, __psa_hc_lit_status(), __psa_box_int(__psa_hc_hget(rec, __psa_hc_lit_status())));
@@ -582,6 +664,9 @@ fn psa_httpclient_connection_getresponse(conn: PsaVal) -> PsaVal {
     __psa_dict_set(r, __psa_hc_lit_pos(), __psa_hc_h1(0));
     __psa_dict_set(r, __psa_hc_lit_resp(), __psa_box_int(resp));
     __psa_dict_set(r, __psa_hc_lit_client(), __psa_box_int(0));
+    __psa_dict_set(r, __psa_hc_lit_headers(), hd);
+    __psa_dict_set(r, __psa_hc_lit_conn(), conn);
+    __psa_hc_hset(rec, __psa_hc_lit_gotresp(), 1);
     return r;
 }
 
@@ -614,6 +699,9 @@ fn psa_httpclient_response_read_n(resp: PsaVal, n: PsaVal) -> PsaVal {
     if n.tag != 0 { panic(77320); };
     let posi = __psa_hc_hget(rec, __psa_hc_lit_pos());
     if posi < 0 { panic(77321); };
+    // Only -1 reads all; any other negative length
+    // is an argument error (CPython ValueError). (F)
+    if n.ipay < -1 { panic(77320); };
     let body = __psa_dict_get(rec, __psa_hc_lit_body());
     let total = __psa_hc_len(body);
     let take = total - posi;
@@ -632,11 +720,24 @@ fn psa_httpclient_response_getheader(resp: PsaVal, name: PsaVal) -> PsaVal {
 fn psa_httpclient_response_getheader_default(resp: PsaVal, name: PsaVal, default: PsaVal) -> PsaVal {
     let rec = __psa_hc_resp_check(resp);
     if name.tag != 6 { panic(77320); };
-    let h = __psa_dict_get(rec, __psa_hc_lit_resp());
-    if h.ipay == 0 { panic(77321); };
-    let v = __psa_hc_resp_header(h.ipay, name);
-    if v.tag == 3 { return default; };
-    return v;
+    // Headers are copied into the response record
+    // at getresponse time (see there), so this
+    // keeps working after the connection is closed
+    // and the base handle is freed. Lookup is
+    // case-insensitive: header names are stored
+    // upper-cased at copy time. A record without
+    // a headers copy has no headers to find. (D)
+    if __psa_dict_contains(rec, __psa_hc_lit_headers()) == false { return default; };
+    let hd = __psa_dict_get(rec, __psa_hc_lit_headers());
+    let uname = __psa_hc_upper(name);
+    let hn = __psa_dict_len(hd);
+    let hi: i64 = 0;
+    while hi < hn {
+        let k = __psa_dict_key_at(hd, hi);
+        if __psa_str_eq(k, uname) { return __psa_dict_val_at(hd, hi); };
+        hi = hi + 1;
+    }
+    return default;
 }
 
 fn psa_httpclient_response_getheaders(resp: PsaVal) -> PsaVal {
@@ -656,11 +757,31 @@ fn psa_httpclient_response_reason(resp: PsaVal) -> PsaVal {
 }
 
 fn psa_httpclient_response_close(resp: PsaVal) -> PsaVal {
-    // Marks the response consumed; the handles
-    // themselves live in the connection record and
-    // are released by connection_close (the
-    // response record borrows them -- registered).
+    // Marks the response consumed and releases the
+    // connection for reuse: the in-flight handles
+    // are freed here and the connection's handle
+    // fields cleared, so a second request on the
+    // same connection is allowed once the response
+    // has been consumed and closed (B). The body
+    // and the headers are already copied into the
+    // response record, so nothing the response
+    // still needs touches the base handles.
+    // Closing twice is a no-op (the handles are
+    // already 0); closing after connection_close
+    // is fine too, and a later connection_close
+    // sees all-zero handles.
     let rec = __psa_hc_resp_check(resp);
     __psa_hc_hset(rec, __psa_hc_lit_pos(), -1);
+    if __psa_dict_contains(rec, __psa_hc_lit_conn()) {
+        let conn = __psa_dict_get(rec, __psa_hc_lit_conn());
+        let c = __psa_hc_hget(conn, __psa_hc_lit_client());
+        let q = __psa_hc_hget(conn, __psa_hc_lit_req());
+        let r = __psa_hc_hget(conn, __psa_hc_lit_resp());
+        __psa_hc_free_handles(c, q, r);
+        __psa_hc_hset(conn, __psa_hc_lit_client(), 0);
+        __psa_hc_hset(conn, __psa_hc_lit_req(), 0);
+        __psa_hc_hset(conn, __psa_hc_lit_resp(), 0);
+        __psa_hc_hset(conn, __psa_hc_lit_status(), 0);
+    };
     return __psa_m_none();
 }
