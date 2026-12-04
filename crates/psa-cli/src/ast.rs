@@ -310,9 +310,13 @@ pub enum Expr {
     /// pre-pass into a synthetic def plus an FnVal node.
     Lambda { params: Vec<String>, body: Box<Expr>, line: u32 },
     /// A user function used as a value (D3): a dynamic callable
-    /// (PsaVal tag 7). Produced only by the lambda desugar
-    /// pre-pass; the parser never emits it.
-    FnVal(String),
+    /// (PsaVal tag 7). Produced only by the closure-conversion
+    /// pass (`site_value` in emit.rs); the parser never emits it.
+    /// The first field is the def key (an internal
+    /// `__psa_nested_*` name for nested defs), the second is the
+    /// function name as written, for diagnostics (G-13; a lambda
+    /// carries an empty display name and falls back to the key).
+    FnVal(String, String),
     /// `await <expr>` (D7): runs a tag-14 coroutine value to
     /// completion at the await point (sequential semantics).
     Await(Box<Expr>),

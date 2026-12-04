@@ -41,7 +41,9 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   a captured variable, method call on a captured variable in a
   while condition, closure value with defaults, bytes() of a
   typed value, walrus rebinding a comprehension variable,
-  f-string field of an unformattable type). PSA-E5087 has no
+  f-string field of an unformattable type) and the PSA-E5003
+  function-value rejection (function value with defaults).
+  PSA-E5087 has no
   case: it is retired as unreachable (KNOWN-GAPS.md). PSA-E5091
   has no case either: no user source is known to reach its
   check (KNOWN-GAPS.md); the mapping is pinned by a unit test

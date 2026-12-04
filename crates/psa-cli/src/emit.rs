@@ -3657,7 +3657,7 @@ impl<'a> Rw<'a> {
     /// capture order.
     fn site_value(&mut self, cr: &ChildResult) -> Result<Expr, Diagnostic> {
         if cr.needed.is_empty() {
-            return Ok(Expr::FnVal(cr.key.clone()));
+            return Ok(Expr::FnVal(cr.key.clone(), cr.src_name.clone()));
         }
         let mut elems: Vec<Expr> = Vec::new();
         for n in &cr.needed {
@@ -4533,11 +4533,22 @@ impl Emitter {
     /// loud error. Functions with defaults or collection
     /// parameters cannot be values in v1 (an adapter could not
     /// bind them); direct calls to them are unaffected.
-    fn fn_val_code(&mut self, name: &str, anchor: SourceAnchor) -> Result<(String, Ty), Diagnostic> {
+    /// `display` is the function name as written, used only
+    /// in diagnostics (G-13); `name` is the internal key used
+    /// for every lookup.
+    fn fn_val_code(&mut self, name: &str, display: &str, anchor: SourceAnchor) -> Result<(String, Ty), Diagnostic> {
         let def = match self.defs.get(name) {
             Some(d) => d.clone(),
             None => return Err(eerr_at(Some(anchor), &format!("undefined function `{}`", name))),
         };
+        // G-13: diagnostics show the function name as written
+        // (e.g. `inner`), not the internal `__psa_nested_*` key
+        // the closure converter assigned it. The key is still
+        // used for every lookup; only the message changes.
+        // A lambda carries no source name (empty string) and
+        // falls back to the key; lambda defaults are rejected
+        // earlier by PSA-P053, so no lambda can reach E5003.
+        let show = if display.is_empty() { name } else { display };
         if def.vararg.is_some()
             || def.kwarg.is_some()
             || def.params.iter().any(|(_, d)| d.is_some())
@@ -4545,7 +4556,7 @@ impl Emitter {
             return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` has defaults or *args/**kwargs parameters and cannot be used as a value yet (D3 v1 callable slice)",
-                    name
+                    show
                 ),
             ));
         }
@@ -4570,7 +4581,7 @@ impl Emitter {
             return Err(eerr_at(Some(anchor),
                 &format!(
                     "function `{}` cannot be used as a value: callable functions are pinned to all-dynamic parameters, but it was already emitted with a different one",
-                    name
+                    show
                 ),
             ));
         }
@@ -10923,8 +10934,11 @@ impl Emitter {
                     None => {
                         // A def name in value position is a
                         // function value (D3), not a variable.
+                        // This arm only fires for module-level
+                        // defs, whose key IS the source name, so
+                        // the display name is `n` itself (G-13).
                         if self.defs.contains_key(n) {
-                            self.fn_val_code(n, span.start)
+                            self.fn_val_code(n, n, span.start)
                         } else if let Some(lit) = self.const_names.get(n).cloned() {
                             // D6: a literal name bound by a
                             // from-import evaluates at the read.
@@ -10941,7 +10955,7 @@ impl Emitter {
                     }
                 }
             }
-            Expr::FnVal(n) => self.fn_val_code(n, SourceAnchor::at(line, 0, None)),
+            Expr::FnVal(n, src) => self.fn_val_code(n, src, SourceAnchor::at(line, 0, None)),
             // D8 closures: the cell and environment nodes
             // produced by the closure-conversion pass. A
             // cell's contents are always dynamic: the stored
@@ -12753,7 +12767,7 @@ impl Emitter {
                 // below, and the call line is still covered by its
                 // ordinary User segment — see RESULT.md.
                 match &**callee {
-                    Expr::Name(n, _) | Expr::FnVal(n) => ctx.note_call(Some(self.sla_name(n))),
+                    Expr::Name(n, _) | Expr::FnVal(n, _) => ctx.note_call(Some(self.sla_name(n))),
                     Expr::Attr(..) => ctx.note_call(None),
                     _ => {}
                 }
