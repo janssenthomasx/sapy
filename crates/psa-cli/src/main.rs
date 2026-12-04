@@ -45,8 +45,7 @@ fn main() {
                     i += 2;
                 }
                 None => {
-                    eprintln!("psa: --error-format needs a value (text|json)");
-                    exit(2);
+                    usage_fail(format, "psa: --error-format needs a value (text|json)", false);
                 }
             }
             continue;
@@ -55,8 +54,7 @@ fn main() {
             match ErrFormat::parse(v) {
                 Some(f) => format = f,
                 None => {
-                    eprintln!("psa: bad --error-format value `{}` (text|json)", v);
-                    exit(2);
+                    usage_fail(format, &format!("psa: bad --error-format value `{}` (text|json)", v), false);
                 }
             }
             i += 1;
@@ -71,8 +69,7 @@ fn main() {
         i += 1;
     }
     if args.len() < 2 {
-        usage();
-        exit(2);
+        usage_fail(format, "psa: missing command", true);
     }
     let cmd = args[1].as_str();
     // Rule 4 (§4.2): a non-compiling command given --no-cache must
@@ -89,8 +86,7 @@ fn main() {
     match cmd {
         "emit" | "check" | "build-exe" => {
             if args.len() < 3 {
-                eprintln!("psa {}: missing .psa file", cmd);
-                exit(2);
+                usage_fail(format, &format!("psa {}: missing .psa file", cmd), false);
             }
             let file = PathBuf::from(&args[2]);
             let out_path = parse_out(&args[3..]);
@@ -117,8 +113,7 @@ fn main() {
         }
         "explain" => {
             if args.len() < 3 {
-                eprintln!("psa explain: missing code (e.g. `psa explain 77069`)");
-                exit(2);
+                usage_fail(format, "psa explain: missing code (e.g. `psa explain 77069`)", false);
             }
             exit(explain(&args[2], format));
         }
@@ -127,11 +122,26 @@ fn main() {
         }
         "help" | "--help" | "-h" => usage(),
         other => {
-            eprintln!("psa: unknown command `{}`", other);
-            usage();
-            exit(2);
+            usage_fail(format, &format!("psa: unknown command `{}`", other), true);
         }
     }
+}
+
+/// Usage-class failure (PSA-H001, G-08): a command-line usage
+/// error. Prints the diagnostic in the selected format and exits
+/// 2 (the exit code is unchanged). In text mode the usage text
+/// follows when `show_usage` is set, as before; in JSON mode only
+/// the diagnostic object is printed, so the output stays
+/// parseable. The --no-cache refusal is NOT routed here: it exits
+/// 1 with the contract template verbatim.
+fn usage_fail(fmt: ErrFormat, message: &str, show_usage: bool) -> ! {
+    let d = Diagnostic::host("PSA-H001", "usage-error", message.to_string())
+        .with_hint("run `psa help` for usage".to_string());
+    eprintln!("{}", d.render(fmt));
+    if show_usage && fmt == ErrFormat::Text {
+        usage();
+    }
+    exit(2);
 }
 
 fn usage() {
@@ -369,7 +379,6 @@ fn run(
             "cannot-run-host",
             format!("cannot run `{}`: {}", sla_bin, e),
         )
-        .with_hint("set PSA_SLA to the sla binary".to_string())
     })?;
     if output.status.success() {
         // Success: pass the host output straight through, byte
@@ -548,12 +557,7 @@ fn host_failure_diagnostic(
             e
         ));
     }
-    diag = diag
-    .with_host(report)
-    .with_hint(
-        "run `psa emit` on the source to inspect the generated code; if it looks right, the failure is below psa"
-            .to_string(),
-    );
+    diag = diag.with_host(report);
     if let Some(m) = top_mapping {
         if let (Some(line), Some(col)) = (m.psa_line, m.psa_col) {
             diag = diag.with_psa_site(line, col, m.snippet.clone());
@@ -1992,8 +1996,9 @@ const SPECIAL_CODES: &[(&str, &str, &str)] = &[
     ("PSA-E9000", "unclassified-emit-error", "an emit error whose message is not in the registry yet"),
     ("PSA-L900", "unclassified-lex-error", "a lexer error whose message is not in the registry yet"),
     ("PSA-P900", "unclassified-parse-error", "a parse error whose message is not in the registry yet"),
-    ("PSA-H002", "host-file-error", "a file could not be read, written or copied"),
-    ("PSA-H003", "host-pipeline-error", "the sla/sa host pipeline failed or produced no output"),
+    // PSA-H002/PSA-H003 are multi-rule codes and live in
+    // diag::HOST_RULES (G-01); do not re-add them here.
+    ("PSA-H001", "usage-error", "a command-line usage error (missing file, unknown command, bad flag value)"),
     ("PSA-H004", "circular-import", "modules import each other in a cycle"),
     ("PSA-H005", "module-top-level", "a module top level holds something other than defs, classes and literal assignments"),
     ("PSA-H006", "module-class-collision", "two modules define a class of the same name (the class registry is program-wide in v1)"),
@@ -2069,17 +2074,105 @@ fn explain_panic(n: u32, format: ErrFormat) -> i32 {
     }
 }
 
+/// `psa explain PSA-H002` / `psa explain PSA-H003`: the code covers
+/// several real rules, so render the whole rule list from
+/// diag::HOST_RULES. Text lists each rule with its summary and hint;
+/// JSON prints one diagnostic object per rule (NDJSON).
+fn explain_host_code(code: &str, format: ErrFormat) -> i32 {
+    let count = diag::HOST_RULES
+        .iter()
+        .filter(|(c, _, _, _)| *c == code)
+        .count();
+    if format == ErrFormat::Json {
+        for &(c, r, summary, hint) in diag::HOST_RULES
+            .iter()
+            .filter(|(c, _, _, _)| *c == code)
+        {
+            let d = Diagnostic {
+                code: c.to_string(),
+                rule: r.to_string(),
+                kind: diag::Kind::Host,
+                file: None,
+                sites: Vec::new(),
+                message: summary.to_string(),
+                note: None,
+                hint: Some(hint.to_string()),
+                host: None,
+                mapping: None,
+            };
+            println!("{}", d.render_json());
+        }
+    } else {
+        println!("{} ({} rules)", code, count);
+        for &(_, r, summary, hint) in diag::HOST_RULES
+            .iter()
+            .filter(|(c, _, _, _)| *c == code)
+        {
+            println!("  {}: {}", r, summary);
+            println!("    hint: {}", hint);
+        }
+    }
+    0
+}
+
+/// `psa explain <rule>`: one host rule, rendered like a
+/// SPECIAL_CODES entry but with its hint.
+fn explain_host_rule(code: &str, rule: &str, summary: &str, hint: &str, format: ErrFormat) -> i32 {
+    if format == ErrFormat::Json {
+        let d = Diagnostic {
+            code: code.to_string(),
+            rule: rule.to_string(),
+            kind: diag::Kind::Host,
+            file: None,
+            sites: Vec::new(),
+            message: summary.to_string(),
+            note: None,
+            hint: Some(hint.to_string()),
+            host: None,
+            mapping: None,
+        };
+        println!("{}", d.render_json());
+    } else {
+        println!("{} ({})", code, rule);
+        println!("  {}", summary);
+        println!("  hint: {}", hint);
+    }
+    0
+}
+
 fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
-    if let Some((_, rule, summary)) = SPECIAL_CODES.iter().find(|(c, _, _)| *c == code) {
+    // Host codes with several real rules (G-01): PSA-H002/PSA-H003
+    // used to be explained under made-up rule names
+    // (host-file-error / host-pipeline-error) that never appear in
+    // real output. Render the real rules from diag::HOST_RULES.
+    if code == "PSA-H002" || code == "PSA-H003" {
+        return explain_host_code(code, format);
+    }
+    // A rule name is a valid query too (G-01): `psa explain
+    // cannot-read-file` resolves to its host rule, and likewise
+    // for the single-rule host codes in SPECIAL_CODES below.
+    let query = original.trim().to_ascii_lowercase();
+    if let Some(&(c, r, summary, hint)) = diag::HOST_RULES
+        .iter()
+        .find(|(_, r, _, _)| *r == query.as_str())
+    {
+        return explain_host_rule(c, r, summary, hint, format);
+    }
+    // A SPECIAL_CODES entry, looked up by code or by rule name.
+    let special = SPECIAL_CODES
+        .iter()
+        .find(|(c, _, _)| *c == code)
+        .or_else(|| SPECIAL_CODES.iter().find(|(_, r, _)| *r == query.as_str()));
+    if let Some((found_code, rule, summary)) = special {
         if format == ErrFormat::Json {
             let d = Diagnostic {
-                code: code.to_string(),
+                code: found_code.to_string(),
                 rule: rule.to_string(),
-                kind: if code.starts_with("PSA-H") {
+                kind: if found_code.starts_with("PSA-H") {
                     diag::Kind::Host
-                } else if code.starts_with("PSA-L") {
+                } else if found_code.starts_with("PSA-L") {
                     diag::Kind::Lex
-                } else if code.starts_with("PSA-P") {
+                } else if found_code.starts_with("PSA-P") {
                     diag::Kind::Parse
                 } else {
                     diag::Kind::Emit
@@ -2094,7 +2187,7 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
             };
             println!("{}", d.render_json());
         } else {
-            println!("{} ({})", code, rule);
+            println!("{} ({})", found_code, rule);
             println!("  {}", summary);
         }
         return 0;
@@ -2176,9 +2269,7 @@ fn report_map_error(e: &srcmap::MapError, format: ErrFormat) {
 
 fn map_loc(args: &[String], format: ErrFormat) -> i32 {
     if args.is_empty() {
-        eprintln!("psa map-loc: missing <map.json>");
-        usage();
-        return 2;
+        usage_fail(format, "psa map-loc: missing <map.json>", true);
     }
     let map_path = PathBuf::from(&args[0]);
     let rest = &args[1..];
@@ -2187,13 +2278,10 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
     let col_spec = parse_flag_value(rest, "--col");
     match (&psa_spec, &sla_spec) {
         (Some(_), Some(_)) => {
-            eprintln!("psa map-loc: --psa and --sla are mutually exclusive (one query per invocation)");
-            return 2;
+            usage_fail(format, "psa map-loc: --psa and --sla are mutually exclusive (one query per invocation)", false);
         }
         (None, None) => {
-            eprintln!("psa map-loc: need exactly one of --psa <file>:<line> or --sla <line>");
-            usage();
-            return 2;
+            usage_fail(format, "psa map-loc: need exactly one of --psa <file>:<line> or --sla <line>", true);
         }
         _ => {}
     }
@@ -2201,15 +2289,13 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
         Some(c) => match c.parse::<u32>() {
             Ok(n) if n >= 1 => Some(n),
             _ => {
-                eprintln!("psa map-loc: --col needs a positive integer, got `{}`", c);
-                return 2;
+                usage_fail(format, &format!("psa map-loc: --col needs a positive integer, got `{}`", c), false);
             }
         },
         None => None,
     };
     if col.is_some() && sla_spec.is_some() {
-        eprintln!("psa map-loc: --col only applies to --psa queries");
-        return 2;
+        usage_fail(format, "psa map-loc: --col only applies to --psa queries", false);
     }
     let map = match srcmap::SourceMap::read_from(&map_path) {
         Ok(m) => m,
@@ -2233,15 +2319,13 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
         let (file, line_s) = match spec.rsplit_once(':') {
             Some((f, l)) if !f.is_empty() => (f, l),
             _ => {
-                eprintln!("psa map-loc: --psa needs <file>:<line>, got `{}`", spec);
-                return 2;
+                usage_fail(format, &format!("psa map-loc: --psa needs <file>:<line>, got `{}`", spec), false);
             }
         };
         let line: u32 = match line_s.parse() {
             Ok(n) if n >= 1 => n,
             _ => {
-                eprintln!("psa map-loc: bad psa line in `{}`", spec);
-                return 2;
+                usage_fail(format, &format!("psa map-loc: bad psa line in `{}`", spec), false);
             }
         };
         let source_idx = match map.resolve_source(file, &map_dir) {
@@ -2435,10 +2519,6 @@ fn write_runtime_sibling(dir: &Path, runtime_src: &str) -> Result<RuntimeWrite, 
                         "refusing to overwrite {}: the file exists but was not generated by psa (no psa header marker)",
                         path.display()
                     ),
-                )
-                .with_hint(
-                    "move the existing file aside; psa needs this path for its generated runtime module"
-                        .to_string(),
                 ))
             }
         }

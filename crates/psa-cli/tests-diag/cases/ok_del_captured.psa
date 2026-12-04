@@ -1,0 +1,8 @@
+def outer():
+    x = 5
+    y = 6
+    def inner():
+        return x
+    del y
+    return inner()
+print(outer())

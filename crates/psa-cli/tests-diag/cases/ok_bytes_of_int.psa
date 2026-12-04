@@ -1,0 +1,2 @@
+x = bytes(b"ab")
+print(x)

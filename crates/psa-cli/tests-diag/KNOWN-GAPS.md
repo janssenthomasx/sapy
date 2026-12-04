@@ -35,6 +35,17 @@ now state the retirement. This case stays excluded from the
 emit-level contrast suite because the shape is accepted at
 emit, not refused.
 
+Resolution (2026-12-05): the check-time refusal described above
+no longer occurs. Re-verified 2026-12-05 (head e4a68bd):
+`psa check` and `psa build-exe` both accept
+cases/neg_lambda_capture.psa (rc=0) and the built binary runs
+and prints 6 -- the D8 closure conversion made the capturing
+lambda legal end to end, so there is no host-pipeline refusal
+left to relay as PSA-H003/unmapped. The case stays excluded
+from the emit-level contrast suite because the shape is
+accepted, not refused; the positive twin is
+cases/ok_lambda_capture.psa (a non-capturing lambda).
+
 ## The same class covers 5 of the 13 repo `reject_*` examples
 
 `audit_registry.py` over `examples/reject_*.psa` +
@@ -57,6 +68,12 @@ least the main site", while its own §4.3 runtime example shows
 not found) have no source position and render with empty sites.
 The suite follows §4.3 (empty sites allowed for host/runtime
 renderings). The design doc should be reconciled in a later batch.
+
+Resolved 2026-12-05 (muse 32974): ERROR-FORMAT-DESIGN.md is back
+in the tree and §4 now states the reconciled rule -- `sites` is
+always present, holds the main site when the diagnostic has a
+source position, and is empty for position-less diagnostics
+(host, usage, runtime renderings).
 
 ## Batch-2 audit resolutions (2026-12-01, branch diag-block2)
 
@@ -96,3 +113,23 @@ in runtime_cases.txt.
   runtime negative is cases/rt_argparse_noargs.psa (required
   argument missing at parse_args: usage to stderr, then
   PANIC: code=77161, verified end-to-end in batch 2).
+
+## PSA-E5087 is retired: closure-value signature conflict is unreachable
+
+`closure_val_code` (emit.rs) rejects a closure value whose function
+was already emitted with a non-all-dynamic signature, but no user
+source can produce that state: a capturing nested def is always
+emitted with all-dynamic parameters (the closure machinery pins the
+signature before any call is emitted), direct calls with typed
+arguments adapt to an all-dynamic signature
+(`sig_param_compatible`: a dynamic parameter accepts any scalar
+argument), and psa has no parameter annotations (`def f(x: int)`
+is a parse error, PSA-P001). A module-level function in the same
+situation is rejected earlier by PSA-E5004 (`fn_val_code`).
+Probes (2026-12-05, head e4a68bd): call-then-value at module level
+lands on PSA-E5004; the same shape inside a nested function also
+lands on PSA-E5004; a capturing nested def called with a typed
+argument and then used as a value emits cleanly (rc=0). The
+registry entry is retired in place (note + hint state the
+retirement, following the PSA-E5002 precedent); the code is kept
+for the record and never reused, so it gets no negative case.

@@ -130,13 +130,11 @@ check_one_negative() {
 }
 
 # check_one_negative_nohint <psa-file> <label> <code> <kind> <site-spec>
-# Like check_one_negative but without the hint assertions:
-# for unclassified diagnostics (PSA-E9000 & friends), which
-# carry no hint by design (no registry entry). Pins the
-# code/kind and the exact sites (line:col:role) in JSON and
-# error[<code>]: in text. Used by the block-3 desugar
-# section (desugar_cases.txt), which pins positions of
-# closure-conversion rejections.
+# Like check_one_negative but without the hint assertions.
+# Pins the code/kind and the exact sites (line:col:role) in JSON
+# and error[<code>]: in text. (Kept for sections that pin
+# positions without asserting a hint; currently unused -- the
+# desugar section uses check_one_negative since batch 3.)
 check_one_negative_nohint() {
   local src="$1" label="$2" code="$3" kind="$4" spec="$5"
   local tmp; tmp="$(mktemp -d)"
@@ -342,6 +340,148 @@ assert d.get('note')==want_note, d
     note_pass "explain $arg"
   fi
 done < explain_cases.txt
+
+# host explain (G-01): PSA-H002/PSA-H003 list their real rules
+# (the old host-file-error / host-pipeline-error names are gone),
+# and a rule name resolves to its code.
+for rule in cannot-read-file cannot-write-file cannot-copy-file cannot-read-module not-a-psa-file runtime-file-foreign; do
+  if ! "$PSA" explain "$rule" 2>/dev/null | grep -qF "PSA-H002 ($rule)"; then
+    note_fail "explain $rule: text form lacks PSA-H002 ($rule)"
+  elif ! "$PSA" --error-format=json explain "$rule" 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H002', d
+assert d['rule']=='$rule', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "explain $rule: JSON form mismatch"
+  else
+    note_pass "explain $rule"
+  fi
+done
+for rule in cannot-run-host host-output-missing host-pipeline-failed; do
+  if ! "$PSA" explain "$rule" 2>/dev/null | grep -qF "PSA-H003 ($rule)"; then
+    note_fail "explain $rule: text form lacks PSA-H003 ($rule)"
+  elif ! "$PSA" --error-format=json explain "$rule" 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H003', d
+assert d['rule']=='$rule', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "explain $rule: JSON form mismatch"
+  else
+    note_pass "explain $rule"
+  fi
+done
+# code-level: the whole rule list, text + JSON (NDJSON, one object per rule)
+if ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "PSA-H002 (6 rules)"; then
+  note_fail "explain PSA-H002: text form lacks rule list"
+elif ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "cannot-read-file: a file could not be read"; then
+  note_fail "explain PSA-H002: text form lacks cannot-read-file"
+elif ! "$PSA" --error-format=json explain PSA-H002 2>/dev/null | python3 -c "
+import json,sys
+rows=[json.loads(l) for l in sys.stdin if l.strip()]
+assert [r['rule'] for r in rows]==['cannot-read-file','cannot-write-file','cannot-copy-file','cannot-read-module','not-a-psa-file','runtime-file-foreign'], rows
+assert all(r['code']=='PSA-H002' and r.get('hint') for r in rows), rows
+"; then
+  note_fail "explain PSA-H002: JSON rule list mismatch"
+else
+  note_pass "explain PSA-H002 rule list"
+fi
+if ! "$PSA" explain PSA-H003 2>/dev/null | grep -qF "PSA-H003 (3 rules)"; then
+  note_fail "explain PSA-H003: text form lacks rule list"
+elif ! "$PSA" explain PSA-H003 2>/dev/null | grep -qF "host-output-missing: the host reported success but produced no output.bin"; then
+  note_fail "explain PSA-H003: text form lacks host-output-missing"
+elif ! "$PSA" --error-format=json explain PSA-H003 2>/dev/null | python3 -c "
+import json,sys
+rows=[json.loads(l) for l in sys.stdin if l.strip()]
+assert [r['rule'] for r in rows]==['cannot-run-host','host-output-missing','host-pipeline-failed'], rows
+assert all(r['code']=='PSA-H003' and r.get('hint') for r in rows), rows
+"; then
+  note_fail "explain PSA-H003: JSON rule list mismatch"
+else
+  note_pass "explain PSA-H003 rule list"
+fi
+# the old made-up rule names fail loudly now
+if "$PSA" explain host-file-error >/dev/null 2>&1; then
+  note_fail "explain host-file-error: expected loud failure, got rc=0"
+elif "$PSA" explain host-pipeline-error >/dev/null 2>&1; then
+  note_fail "explain host-pipeline-error: expected loud failure, got rc=0"
+else
+  note_pass "explain host-file-error/host-pipeline-error loud-fail"
+fi
+
+# usage failures (G-08/G-09): PSA-H001, rc=2, text + JSON.
+# check_usage_fail <label> <substring> <usage-0/1> [psa args...]
+# Text: first line error[PSA-H001]:, the substring, a hint: line,
+# and the usage text iff usage=1. JSON (--error-format=json
+# prepended): exactly one object, code PSA-H001, rule usage-error,
+# kind host, non-empty hint, no usage text.
+check_usage_fail() {
+  local label="$1" want="$2" want_usage="$3"; shift 3
+  "$PSA" "$@" >/dev/null 2>/tmp/diag_u.err; local rc=$?
+  if [ "$rc" != 2 ]; then
+    note_fail "$label: rc=$rc, want 2"
+  elif ! head -1 /tmp/diag_u.err | grep -qF "error[PSA-H001]:"; then
+    note_fail "$label: text first line lacks error[PSA-H001]: $(head -1 /tmp/diag_u.err)"
+  elif ! grep -qF -- "$want" /tmp/diag_u.err; then
+    note_fail "$label: text lacks '$want'"
+  elif ! grep -q "^hint:" /tmp/diag_u.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif [ "$want_usage" = 1 ] && ! grep -q "^usage: psa" /tmp/diag_u.err; then
+    note_fail "$label: text form lacks the usage text"
+  elif [ "$want_usage" = 0 ] && grep -q "^usage: psa" /tmp/diag_u.err; then
+    note_fail "$label: text form unexpectedly carries the usage text"
+  elif ! { "$PSA" --error-format=json "$@" >/dev/null 2>/tmp/diag_uj.err; [ "$?" = 2 ]; }; then
+    note_fail "$label: JSON rc is not 2"
+  elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_uj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='PSA-H001', d
+assert d['rule']=='usage-error', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+assert 'usage: psa' not in raw, 'usage text leaked into JSON mode'
+"; then
+    note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_uj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+check_usage_fail "usage no-args" "missing command" 1
+check_usage_fail "usage unknown-command" 'unknown command `frobnicate`' 1 frobnicate
+check_usage_fail "usage missing-file" "missing .psa file" 0 emit
+check_usage_fail "usage bad-format" "bad --error-format value" 0 --error-format=xml emit x.psa
+check_usage_fail "usage format-needs-value" "--error-format needs a value" 0 --error-format
+check_usage_fail "usage explain-missing-code" "missing code" 0 explain
+check_usage_fail "usage map-loc-missing-map" "missing <map.json>" 1 map-loc
+check_usage_fail "usage map-loc-both" "mutually exclusive" 0 map-loc m.json --psa a:1 --sla 2
+check_usage_fail "usage map-loc-need-one" "need exactly one of" 1 map-loc m.json
+check_usage_fail "usage map-loc-bad-col" "--col needs a positive integer" 0 map-loc m.json --psa a:1 --col 0
+check_usage_fail "usage map-loc-col-sla" "--col only applies to --psa" 0 map-loc m.json --sla 2 --col 3
+# a real map for the --psa shape checks: map-loc validates the
+# --psa format only after the map is read and verified.
+printf 'x = 1\n' > /tmp/diag_map.psa
+"$PSA" emit /tmp/diag_map.psa --map-out /tmp/diag_map.json >/dev/null 2>&1
+check_usage_fail "usage map-loc-bad-psa" "--psa needs <file>:<line>" 0 map-loc /tmp/diag_map.json --psa foo
+check_usage_fail "usage map-loc-bad-line" "bad psa line" 0 map-loc /tmp/diag_map.json --psa a:0
+# --no-cache refusal is NOT a usage failure (contract, rc=1).
+"$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
+if [ "$nc_rc" != 1 ]; then
+  note_fail "no-cache emit: rc=$nc_rc, want 1"
+elif ! head -1 /tmp/diag_nc.err | grep -qF "Error: --no-cache only applies to commands that compile"; then
+  note_fail "no-cache emit: contract text changed: $(head -1 /tmp/diag_nc.err)"
+elif grep -qF "PSA-H001" /tmp/diag_nc.err; then
+  note_fail "no-cache emit: leaked PSA-H001"
+else
+  note_pass "no-cache emit refusal unchanged"
+fi
 
 echo "----"
 if [ "$FAIL" = 0 ]; then

@@ -12,3 +12,11 @@ neg|both_global_nonlocal|PSA-E5077|emit|3:5:error
 neg|param_nonlocal|PSA-E5079|emit|2:5:error
 neg|nonlocal_nobind|PSA-E5080|emit|3:9:error
 neg|nested_async|PSA-E5081|emit|2:5:error
+neg|nested_generator|PSA-E5082|emit|2:5:error
+neg|match_pattern_cell|PSA-E5083|emit|5:5:error
+neg|del_captured|PSA-E5084|emit|5:5:error
+neg|captured_method_while|PSA-E5085|emit|5:5:error
+neg|closure_value_defaults|PSA-E5086|emit|3:error
+neg|bytes_of_int|PSA-E5088|emit|1:5:error
+neg|walrus_rebinds_comprehension|PSA-E5089|emit|1:1:error
+neg|fstring_list_formatted|PSA-E5090|emit|2:1:error

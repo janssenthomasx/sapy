@@ -283,6 +283,9 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
         Kind::Parse => ("PSA-P900", "unclassified-parse-error"),
         _ => ("PSA-E9000", "unclassified-emit-error"),
     };
+    // Unclassified fallbacks carry one generic hint (G-03): the
+    // message is unregistered, so the user is told to report it
+    // instead of being left with a bare error line.
     Diagnostic {
         code: code.to_string(),
         rule: rule.to_string(),
@@ -291,11 +294,32 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
         sites: vec![site],
         message: msg.to_string(),
         note: None,
-        hint: None,
+        hint: Some(
+            "this error is not in the diagnostic registry yet; please report it with the source file"
+                .to_string(),
+        ),
         host: None,
         mapping: None,
     }
 }
+
+/// Host rules: the actual (code, rule) pairs the driver emits,
+/// with a one-line summary and an actionable hint. `Diagnostic::host`
+/// attaches the hint automatically, and `psa explain` renders this
+/// same table (G-01/G-02). The old explain table named
+/// `host-file-error` / `host-pipeline-error`, rules that never appear
+/// in real output; those names are gone. (code, rule, summary, hint)
+pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
+    ("PSA-H002", "cannot-read-file", "a file could not be read", "check the path exists and is readable by psa"),
+    ("PSA-H002", "cannot-write-file", "a file could not be written", "check the directory exists and is writable by psa"),
+    ("PSA-H002", "cannot-copy-file", "a file could not be copied", "check the destination directory exists and is writable by psa"),
+    ("PSA-H002", "cannot-read-module", "an imported module file could not be read", "check the module file exists next to the importing file and is readable"),
+    ("PSA-H002", "not-a-psa-file", "the input is not a .psa file", "pass a .psa source file"),
+    ("PSA-H002", "runtime-file-foreign", "the runtime module path holds a foreign file psa refuses to overwrite", "move the existing file aside; psa needs this path for its generated runtime module"),
+    ("PSA-H003", "cannot-run-host", "the sla binary could not be started", "set PSA_SLA to the sla binary"),
+    ("PSA-H003", "host-output-missing", "the host reported success but produced no output.bin", "re-run with --no-cache; if it still happens, run the sla command by hand and check .sa_cache/build-exe"),
+    ("PSA-H003", "host-pipeline-failed", "the sla/sa host pipeline failed", "run `psa emit` on the source to inspect the generated code; if it looks right, the failure is below psa"),
+];
 
 impl Diagnostic {
     pub fn lex(line: u32, msg: &str) -> Diagnostic {
@@ -334,7 +358,15 @@ impl Diagnostic {
     }
 
     /// Host / CLI / IO diagnostic with an explicit code (main.rs).
+    /// The hint comes from HOST_RULES when the (code, rule) pair
+    /// is listed there, so every call site and `psa explain`
+    /// render the same hint (G-02); call sites must not repeat
+    /// the hint inline.
     pub fn host(code: &str, rule: &str, message: String) -> Diagnostic {
+        let hint = HOST_RULES
+            .iter()
+            .find(|(c, r, _, _)| *c == code && *r == rule)
+            .map(|(_, _, _, h)| h.to_string());
         Diagnostic {
             code: code.to_string(),
             rule: rule.to_string(),
@@ -343,7 +375,7 @@ impl Diagnostic {
             sites: Vec::new(),
             message,
             note: None,
-            hint: None,
+            hint,
             host: None,
             mapping: None,
         }
@@ -795,4 +827,37 @@ pub(crate) fn json_str(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // G-03: unclassified fallbacks (L900 / P900 / E9000) carry one
+    // generic hint, and it renders in both formats.
+    #[test]
+    fn fallback_carries_generic_hint() {
+        for (kind, code) in [
+            (Kind::Lex, "PSA-L900"),
+            (Kind::Parse, "PSA-P900"),
+            (Kind::Emit, "PSA-E9000"),
+        ] {
+            let d = classify(
+                kind,
+                1,
+                "error",
+                "some message that matches no registry entry xyzzy",
+            );
+            assert_eq!(d.code, code);
+            let hint = d.hint.as_deref().unwrap_or("");
+            assert!(
+                hint.contains("not in the diagnostic registry yet"),
+                "fallback {} hint missing: {:?}",
+                code,
+                d.hint
+            );
+            assert!(d.render_text().contains("hint:"), "text lacks hint: on {}", code);
+            assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint on {}", code);
+        }
+    }
 }

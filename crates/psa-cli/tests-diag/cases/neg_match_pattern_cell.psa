@@ -1,0 +1,9 @@
+def outer():
+    x = 5
+    def inner():
+        return x
+    match 1:
+        case x:
+            print(x)
+    return inner()
+print(outer())

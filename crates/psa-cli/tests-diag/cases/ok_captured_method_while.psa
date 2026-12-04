@@ -1,0 +1,7 @@
+def outer():
+    xs = [1, 2, 3]
+    def inner():
+        return xs
+    xs.pop()
+    return inner()
+print(outer())

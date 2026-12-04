@@ -4,6 +4,15 @@
 // gen_panic_codes.py: edit entries here, then re-run it.
 // Consistency with the codes actually emitted in the tree is
 // checked by psa-std/check_panic_codes.py.
+//
+// Runtime code allocation (ERROR-FORMAT-DESIGN.md section 5.4):
+// R codes are allocated by family ranges (770xx runtime-core,
+// 771xx stdlib/runtime, 773xx). Gaps are RESERVED, not free:
+// 770xx has holes between the allocated tens, 77102-77109 and
+// 77112-77129 are empty, and the whole 772xx range is empty.
+// `psa explain` rejects those numbers (unknown panic code,
+// exit 1). New codes take the next free number in their family
+// range; a retired number is never reused.
 
 pub struct PanicInfo {
     pub code: u32,

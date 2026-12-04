@@ -34,6 +34,18 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   pin both sites with their roles, in order); the text form
   must carry a `hint:` line. A legal twin `cases/ok_*.psa`
   must emit cleanly (rc=0, empty stderr) in both formats.
+- `desugar_cases.txt`: the closure-conversion (desugar-stage)
+  negatives — the E5077..E5081 parameter/scope rejections plus
+  the E5082..E5086, E5088..E5090 closure-slice rejections
+  (nested generator capture, match-pattern cell capture, del on
+  a captured variable, method call on a captured variable in a
+  while condition, closure value with defaults, bytes() of a
+  typed value, walrus rebinding a comprehension variable,
+  f-string field of an unformattable type). PSA-E5087 has no
+  case: it is retired as unreachable (KNOWN-GAPS.md). Each row
+  pins the code and the exact site (line + role, column where
+  known) with the same text+JSON assertions as cases.txt, and
+  each has a legal twin.
 - `corpus_cases.txt` (batch 2): the bench corpus' eight
   compile-time rejects (PSA_CORPUS, default
   /media/vdb/psa-bench/corpus; section skipped with a note
@@ -72,7 +84,7 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   (PSA-L900 / P900 / E9000).
 
 Known gaps the suite deliberately does NOT pin yet are recorded
-in KNOWN-GAPS.md (sites wording tension; the end-to-end
-on-site panic-code assertion awaits a runnable host harness
-in this tree — the runtime pins sit at the §7.2 fallback
-level).
+in KNOWN-GAPS.md (the end-to-end on-site panic-code assertion
+awaits a runnable host harness in this tree — the runtime pins
+sit at the §7.2 fallback level). The sites wording tension is
+resolved (design §4.3, 2026-12-05).
