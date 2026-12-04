@@ -1041,16 +1041,37 @@ fn __psa_stru_lit_format() -> PsaVal {
     return s;
 }
 
+// Struct record marker: the literal key "psastruct"
+// (README-struct.md: Struct object face is a dict
+// record with marker "psastruct"). Built char by
+// char like __psa_stru_lit_format, since .sla has
+// no string literal syntax for dict keys here.
+fn __psa_stru_lit_marker() -> PsaVal {
+    let s = __psa_str_new();
+    s = __psa_str_push(s, 112u8);
+    s = __psa_str_push(s, 115u8);
+    s = __psa_str_push(s, 97u8);
+    s = __psa_str_push(s, 115u8);
+    s = __psa_str_push(s, 116u8);
+    s = __psa_str_push(s, 114u8);
+    s = __psa_str_push(s, 117u8);
+    s = __psa_str_push(s, 99u8);
+    s = __psa_str_push(s, 116u8);
+    return s;
+}
+
 fn psa_struct_new(fmt: PsaVal) -> PsaVal {
     let parsed = __psa_stru_parse(fmt);
     let d = __psa_dict_new();
     __psa_dict_set(d, __psa_stru_lit_format(), fmt);
+    __psa_dict_set(d, __psa_stru_lit_marker(), __psa_box_int(1));
     return d;
 }
 
 fn __psa_stru_fmt_of(st: PsaVal) -> PsaVal {
     if st.tag != 5 { panic(77190); };
     if !(__psa_dict_contains(st, __psa_stru_lit_format())) { panic(77190); };
+    if !(__psa_dict_contains(st, __psa_stru_lit_marker())) { panic(77190); };
     return __psa_dict_get(st, __psa_stru_lit_format());
 }
 
