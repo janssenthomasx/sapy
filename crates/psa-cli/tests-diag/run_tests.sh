@@ -1074,8 +1074,12 @@ else
   note_pass "no-cache emit json refusal"
 fi
 
-# G-22 / G18-06: emit to a closed pipe is a clean host diagnostic
-# (PSA-H014, rule broken-pipe, rc=1), never a Rust panic (rc=101).
+# G-25 / muse 34873 (3): emit to a closed pipe exits silently with
+# 141 (pipe convention), never a Rust panic (rc=101) and never a
+# diagnostic: EPIPE is not an error to report, the reader just went
+# away. (G-22 used to report PSA-H014 rc=1 here; the ruling
+# supersedes that for EPIPE. Non-EPIPE write errors still report
+# H014 rc=1 — see check_write_full below.)
 # check_broken_pipe <label> [psa args...]: stdout is piped to
 # `head -c 10`, which reads 10 bytes then exits. The fixture emits
 # ~268 KiB of .sla, far over the 64 KiB pipe buffer, so the writer
@@ -1083,39 +1087,18 @@ fi
 # write fails with EPIPE deterministically. (A small fixture is NOT
 # enough: the 587-byte ok.psa output can land whole in the buffer
 # before the reader exits, and the old binary then returned rc=0.)
-# Text: rc=1, first line error[PSA-H014]:, the write-failure message
-# with the Broken pipe cause, a hint: line, no "panicked" text.
-# JSON (--error-format=json prepended): exactly one object, code
-# PSA-H014, rule broken-pipe, kind host, non-empty hint.
+# Text and JSON alike: rc=141, stderr empty, no "panicked" text.
 check_broken_pipe() {
   local label="$1"; shift
   "$PSA" "$@" 2>/tmp/diag_b.err | head -c 10 >/dev/null; local rc=${PIPESTATUS[0]}
-  if [ "$rc" != 1 ]; then
-    note_fail "$label: rc=$rc, want 1"
-  elif ! head -1 /tmp/diag_b.err | grep -qF "error[PSA-H014]:"; then
-    note_fail "$label: text first line lacks error[PSA-H014]: $(head -1 /tmp/diag_b.err)"
-  elif ! grep -qF "cannot write the generated SLA to stdout" /tmp/diag_b.err; then
-    note_fail "$label: text lacks the write-failure message"
-  elif ! grep -qF "Broken pipe" /tmp/diag_b.err; then
-    note_fail "$label: text lacks the Broken pipe cause"
-  elif ! grep -q "^hint:" /tmp/diag_b.err; then
-    note_fail "$label: text form lacks a hint: line"
-  elif grep -q "panicked" /tmp/diag_b.err; then
-    note_fail "$label: Rust panic leaked into stderr"
-  elif ! { "$PSA" --error-format=json "$@" 2>/tmp/diag_bj.err | head -c 10 >/dev/null; [ "${PIPESTATUS[0]}" = 1 ]; }; then
-    note_fail "$label: JSON rc is not 1"
-  elif ! python3 -c "
-import json,sys
-raw=open('/tmp/diag_bj.err').read()
-lines=[l for l in raw.splitlines() if l.strip()]
-assert len(lines)==1, lines
-d=json.loads(lines[0])
-assert d['code']=='PSA-H014', d
-assert d['rule']=='broken-pipe', d
-assert d['kind']=='host', d
-assert d.get('hint'), d
-"; then
-    note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_bj.err))"
+  if [ "$rc" != 141 ]; then
+    note_fail "$label: rc=$rc, want 141"
+  elif [ -s /tmp/diag_b.err ]; then
+    note_fail "$label: stderr not empty on EPIPE: $(head -c 200 /tmp/diag_b.err)"
+  elif ! { "$PSA" --error-format=json "$@" 2>/tmp/diag_bj.err | head -c 10 >/dev/null; [ "${PIPESTATUS[0]}" = 141 ]; }; then
+    note_fail "$label: JSON rc is not 141"
+  elif [ -s /tmp/diag_bj.err ]; then
+    note_fail "$label: JSON stderr not empty on EPIPE"
   else
     note_pass "$label"
   fi
@@ -1134,8 +1117,8 @@ check_broken_pipe "emit broken-pipe map-out" emit /tmp/diag_g22/big.psa --map-ou
 rm -rf /tmp/diag_g22skip; mkdir -p /tmp/diag_g22skip
 cp /tmp/diag_g22/big.psa /tmp/diag_g22skip/ok.psa
 "$PSA" emit /tmp/diag_g22skip/ok.psa --map-out /tmp/diag_g22skip/ok.psa-map.json 2>/tmp/diag_bs.err | head -c 10 >/dev/null; bs_rc=${PIPESTATUS[0]}
-if [ "$bs_rc" != 1 ]; then
-  note_fail "emit broken-pipe skips sibling+map: rc=$bs_rc, want 1"
+if [ "$bs_rc" != 141 ]; then
+  note_fail "emit broken-pipe skips sibling+map: rc=$bs_rc, want 141"
 elif [ -e /tmp/diag_g22skip/psa_runtime.sla ]; then
   note_fail "emit broken-pipe skips sibling+map: runtime sibling was written"
 elif [ -e /tmp/diag_g22skip/ok.psa-map.json ]; then
@@ -1167,7 +1150,7 @@ else
 fi
 if ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "PSA-H014 (1 rules)"; then
   note_fail "explain PSA-H014: text form lacks rule list"
-elif ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "broken-pipe: the generated SLA could not be written to stdout"; then
+elif ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "broken-pipe: stdout output could not be written"; then
   note_fail "explain PSA-H014: text form lacks broken-pipe"
 elif ! "$PSA" --error-format=json explain PSA-H014 2>/dev/null | python3 -c "
 import json,sys
@@ -1178,6 +1161,68 @@ assert all(r['code']=='PSA-H014' and r.get('hint') for r in rows), rows
   note_fail "explain PSA-H014: JSON rule list mismatch"
 else
   note_pass "explain PSA-H014 rule list"
+fi
+
+# G-25 / muse 34873 (3): a non-EPIPE stdout write error still
+# reports PSA-H014 (rc=1). /dev/full fails every write with ENOSPC,
+# deterministically and independent of output size — the small-output
+# race that haunts `| head` cannot happen here.
+# check_write_full <label> [psa args...]: stdout redirected to
+# /dev/full. Text: rc=1, first line error[PSA-H014]:, the
+# write-failure message with the ENOSPC cause, a hint: line, no
+# "panicked" text. JSON: exactly one object, code PSA-H014, rule
+# broken-pipe, kind host, non-empty hint.
+check_write_full() {
+  local label="$1"; shift
+  "$PSA" "$@" >/dev/full 2>/tmp/diag_f.err; local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_f.err | grep -qF "error[PSA-H014]:"; then
+    note_fail "$label: text first line lacks error[PSA-H014]: $(head -1 /tmp/diag_f.err)"
+  elif ! grep -qF "No space left on device" /tmp/diag_f.err; then
+    note_fail "$label: text lacks the ENOSPC cause"
+  elif ! grep -q "^hint:" /tmp/diag_f.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif grep -q "panicked" /tmp/diag_f.err; then
+    note_fail "$label: Rust panic leaked into stderr"
+  else
+    "$PSA" --error-format=json "$@" >/dev/full 2>/tmp/diag_fj.err; local jrc=$?
+    if [ "$jrc" != 1 ]; then
+      note_fail "$label: JSON rc=$jrc, want 1"
+    elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_fj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='PSA-H014', d
+assert d['rule']=='broken-pipe', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+      note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_fj.err))"
+    else
+      note_pass "$label"
+    fi
+  fi
+}
+check_write_full "emit write-full" emit /tmp/diag_g22/big.psa
+check_write_full "emit write-full map-out" emit /tmp/diag_g22/big.psa --map-out /tmp/diag_g22/big.psa-map.json
+check_write_full "version write-full" version
+check_write_full "explain write-full" explain 77069
+check_write_full "map-loc write-full" map-loc /tmp/diag_g24t/base.json --psa ok.psa:1
+# G-25 (1): both streams broken still exits non-zero without a
+# panic. emit to /dev/full (ENOSPC) while stderr is closed: the
+# H014 diagnostic has nowhere to go, so the only observable is
+# the exit code. (Note: with stderr closed, Rust reopens /dev/null
+# for fd 2 at startup, so the render lands there; the probe pins
+# rc=1 either way. The truly-both-broken shape — stderr to
+# /dev/full — is covered by the d08 probe in the .result.)
+"$PSA" emit /tmp/diag_g22/big.psa >/dev/full 2>&-; bb_rc=$?
+if [ "$bb_rc" != 1 ]; then
+  note_fail "emit both-streams-broken: rc=$bb_rc, want 1"
+else
+  note_pass "emit both-streams-broken"
 fi
 
 # G-23: a .psa source file that is not valid UTF-8 is rejected

@@ -160,10 +160,18 @@ for both the runtime hint and `psa explain`:
   file exceeds the 16 MiB size limit and is refused before it
   is parsed; the message states the actual size and the limit.
   Sites stay empty (G-24): a whole-file refusal has no position.
-- `PSA-H014` — one output rule (G-22): `broken-pipe` — the
-  generated SLA could not be written to stdout because the
-  output pipe was closed; the failure is a clean host diagnostic
-  (rc=1) and skips the runtime sibling and --map-out writes.
+- `PSA-H014` — one output rule (G-22, generalized G-25):
+  `broken-pipe` — stdout output could not be written because
+  the output pipe was closed. All stdout writes in the crate
+  converge on one checked write point (G-25, muse 34873 (3)):
+  the whole segment is assembled, then one write_all; EPIPE
+  exits silently with 141 (pipe convention, no panic text),
+  any other write error is a clean host diagnostic (rc=1).
+  The host-output pass-through reports H014 instead of
+  swallowing the failure (G-25 (1)); a failed build-exe status
+  line never presents a successful build as a crash (G-25 (2)).
+  Emit still fails fast: a failed stdout write skips the
+  runtime sibling and --map-out writes.
 - `PSA-H004`–`PSA-H011` — one rule each (import / module
   failures), listed in `main.rs` `SPECIAL_CODES` next to their
   summaries; their rules already match the runtime strings.

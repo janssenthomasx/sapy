@@ -379,7 +379,7 @@ pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
     ("PSA-H012", "not-in-map", "the queried source file is not listed in the source map", "check the --psa file path matches a source listed in the map"),
     ("PSA-H012", "source-index-out-of-range", "a resolved source index exceeds the map format's range", "the map lists more sources than the map format can index; split the build so no single map exceeds 65535 sources"),
     ("PSA-H013", "map-too-large", "the source map file exceeds the 16 MiB size limit", "split the build so no single map exceeds 16 MiB; the map is refused without being parsed"),
-    ("PSA-H014", "broken-pipe", "the generated SLA could not be written to stdout because the output pipe was closed", "keep the output reader open until psa emit finishes, or redirect the output to a file"),
+    ("PSA-H014", "broken-pipe", "stdout output could not be written because the output pipe was closed", "keep the output reader open until psa finishes, or redirect the output to a file"),
 ];
 
 impl Diagnostic {

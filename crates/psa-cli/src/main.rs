@@ -150,7 +150,10 @@ fn main() {
             if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache) {
                 d.fill_file(&file.display().to_string());
                 d.fill_snippets();
-                eprintln!("{}", d.render(format));
+                // G-25 (1): the diagnostic render is a checked
+                // stderr write: when stderr is broken too, exit 1
+                // anyway instead of panicking in eprintln!.
+                write_stderr_checked(&d.render(format));
                 exit(1);
             }
         }
@@ -173,7 +176,11 @@ fn main() {
         "version" | "--version" | "-V" => {
             // G-21 / G18-04: version takes no extra arguments.
             validate_rest_args(&args[2..], &[], "version", format);
-            println!("psa 1.0.0 (sapy v1: D0-D7 complete: static + dynamic faces, kwargs/defaults, ordered dict, lambdas, classes with runtime class-attribute registry, tuples/sets/comprehensions, methods, exceptions with cross-function propagation, with/files, imports incl. psa_std json via `import json`, generators/coroutines, match, overflow guards; unified batch green on the SLA->SA text route; dual-face bench beats CPython)");
+            emit_stdout(
+                concat!("psa 1.0.0 (sapy v1: D0-D7 complete: static + dynamic faces, kwargs/defaults, ordered dict, lambdas, classes with runtime class-attribute registry, tuples/sets/comprehensions, methods, exceptions with cross-function propagation, with/files, imports incl. psa_std json via `import json`, generators/coroutines, match, overflow guards; unified batch green on the SLA->SA text route; dual-face bench beats CPython)", "\n").as_bytes(),
+                "the version",
+                format,
+            );
         }
         "help" | "--help" | "-h" => {
             // G-21 / G18-04: help takes no extra arguments.
@@ -208,6 +215,58 @@ fn usage() {
         "usage: psa [--error-format=text|json] <command> <file.psa> [options]\n\nCommands:\n  emit      print the generated SLA source\n            [--map-out <path>] write the source map there (default: no map file)\n            [--embed-sources] embed source text in the map\n  check     type-check through the sla pipeline (writes <stem>.sla + <stem>.psa-map.json)\n            [--no-cache] bypass every cache for one run (forwarded to sla)\n  build-exe build a native executable (delegates to sla + sa)\n            [-o <output>] (default: ./<stem>)\n            [--no-cache] bypass every cache for one run (forwarded to sla)\n            (also copies <output>.psa-map.json next to the binary)\n  map-loc   query a .psa-map.json: psa map-loc <map.json> --psa <file>:<line> [--col N]\n            | --sla <line>  (prints JSON; see SOURCEMAP-DESIGN §3.3)\n  explain   explain a diagnostic or panic code (e.g. psa explain 77069)\n  version   print the psa version"
     );
 }
+
+/// G-25 (muse 34873 (3)): the single checked stdout write point.
+/// Every stdout write in this crate goes through here: the caller
+/// assembles the whole segment, then one write_all + flush.
+/// EPIPE exits silently with 141 (pipe convention, no panic text,
+/// no diagnostic); any other write error is returned so the caller
+/// reports it as PSA-H014 (rc=1).
+fn write_stdout(bytes: &[u8]) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let mut so = std::io::stdout().lock();
+    match so.write_all(bytes).and_then(|_| so.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => exit(141),
+        Err(e) => Err(e),
+    }
+}
+
+/// G-25: write an assembled stdout segment; on a non-EPIPE failure
+/// report PSA-H014 on stderr (selected format) and exit 1. Never
+/// returns on error. Callers that return i32 use this in place of
+/// println!; callers inside run() return Err instead (same code/rc).
+fn emit_stdout(bytes: &[u8], what: &str, format: ErrFormat) {
+    if let Err(e) = write_stdout(bytes) {
+        stdout_write_failed(e, what, format);
+    }
+}
+
+/// G-25: report a non-EPIPE stdout write failure as PSA-H014 on
+/// stderr and exit 1. Never returns. The stderr write itself is
+/// checked (see write_stderr_checked): if stderr is broken too,
+/// exit 1 anyway (ruling (1): both streams broken still means a
+/// non-zero exit, never a panic).
+fn stdout_write_failed(e: std::io::Error, what: &str, format: ErrFormat) -> ! {
+    let d = Diagnostic::host(
+        "PSA-H014",
+        "broken-pipe",
+        format!("cannot write {} to stdout: {}", what, e),
+    );
+    write_stderr_checked(&d.render(format));
+    exit(1);
+}
+
+/// G-25: a checked stderr write for diagnostics. eprintln! would
+/// panic on a broken stderr (rc=101); this one silently drops the
+/// text and lets the caller exit with the intended code.
+fn write_stderr_checked(text: &str) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    let mut se = stderr.lock();
+    let _ = writeln!(se, "{}", text);
+}
+
 
 fn parse_out(args: &[String]) -> Option<PathBuf> {
     let mut i = 0;
@@ -449,16 +508,16 @@ fn run(
         // return here (fail-fast): the runtime sibling and the
         // --map-out file must not be written, or they would point
         // at output that was never delivered.
-        {
-            use std::io::Write;
-            let mut so = std::io::stdout().lock();
-            if let Err(e) = so.write_all(sla_src.as_bytes()).and_then(|_| so.flush()) {
-                return Err(Diagnostic::host(
-                    "PSA-H014",
-                    "broken-pipe",
-                    format!("cannot write the generated SLA to stdout: {}", e),
-                ));
-            }
+        // G-25 / muse 34873 (3): the write now goes through the
+        // single checked write point: EPIPE exits silently with
+        // 141 (the G-22 H014/rc=1 shape survives only for
+        // non-EPIPE errors); fail-fast is unchanged either way.
+        if let Err(e) = write_stdout(sla_src.as_bytes()) {
+            return Err(Diagnostic::host(
+                "PSA-H014",
+                "broken-pipe",
+                format!("cannot write the generated SLA to stdout: {}", e),
+            ));
         }
         // Stage B: `emit` also lands the runtime module beside
         // the source, so the printed program's @import resolves
@@ -584,15 +643,33 @@ fn run(
         // visible behaviour — e.g. deprecation notes — is
         // unchanged. (Interleaving between the two streams is
         // not preserved: capture cannot know it.)
+        // G-25 (muse 34873 (1)): the host-output pass-through is
+        // checked, never swallowed. A stdout failure reports
+        // PSA-H014 to stderr and exits non-zero; the stderr
+        // pass-through is tightened the same way, and when both
+        // streams are broken the H014 return still exits 1 (the
+        // diagnostic render in main() is a checked write, so no
+        // panic). EPIPE is not silent here: the host output is a
+        // report the caller must know was not delivered.
         use std::io::Write;
         let stdout = std::io::stdout();
         let mut so = stdout.lock();
-        let _ = so.write_all(&output.stdout);
-        let _ = so.flush();
+        if let Err(e) = so.write_all(&output.stdout).and_then(|_| so.flush()) {
+            return Err(Diagnostic::host(
+                "PSA-H014",
+                "broken-pipe",
+                format!("cannot write host output to stdout: {}", e),
+            ));
+        }
         let stderr = std::io::stderr();
         let mut se = stderr.lock();
-        let _ = se.write_all(&output.stderr);
-        let _ = se.flush();
+        if let Err(e) = se.write_all(&output.stderr).and_then(|_| se.flush()) {
+            return Err(Diagnostic::host(
+                "PSA-H014",
+                "broken-pipe",
+                format!("cannot write host output to stderr: {}", e),
+            ));
+        }
     } else {
         // Failure: parse the captured output and present the
         // dual diagnostic (host verbatim + psa mapping).
@@ -663,7 +740,18 @@ fn run(
                 ),
             )
         })?;
-        println!("psa: built {}", target.display());
+        // G-25 (muse 34873 (2)): the status line is a report, not
+        // work: a failed write must not present a successful build
+        // as a crash. EPIPE exits silently with 141 through the
+        // single write point; any other error reports H014 (rc=1).
+        // The built product and map stay on disk either way.
+        if let Err(e) = write_stdout(format!("psa: built {}\n", target.display()).as_bytes()) {
+            return Err(Diagnostic::host(
+                "PSA-H014",
+                "broken-pipe",
+                format!("cannot write the build status line to stdout: {}", e),
+            ));
+        }
     }
     Ok(())
 }
@@ -2263,9 +2351,13 @@ fn explain_panic(n: u32, format: ErrFormat) -> i32 {
                     host: None,
                     mapping: None,
                 };
-                println!("{}", d.render_json());
+                emit_stdout(format!("{}\n", d.render_json()).as_bytes(), "the explain output", format);
             } else {
-                println!("panic {} - reserved: {}", n, info.summary);
+                emit_stdout(
+                    format!("panic {} - reserved: {}\n", n, info.summary).as_bytes(),
+                    "the explain output",
+                    format,
+                );
             }
             0
         }
@@ -2289,16 +2381,20 @@ fn explain_panic(n: u32, format: ErrFormat) -> i32 {
                     host: None,
                     mapping: None,
                 };
-                println!("{}", d.render_json());
+                emit_stdout(format!("{}\n", d.render_json()).as_bytes(), "the explain output", format);
             } else {
-                println!("panic {} - {} (PSA-R{})", n, info.summary, n);
-                println!("  category: {}", info.category);
+                // G-25 (3): the multi-line text form is assembled
+                // first and written once, so a closed pipe fails
+                // atomically instead of after the first line.
+                let mut out = format!("panic {} - {} (PSA-R{})\n", n, info.summary, n);
+                out.push_str(&format!("  category: {}\n", info.category));
                 if let Some(cp) = info.cp_surface {
-                    println!("  CPython surface: {}", cp);
+                    out.push_str(&format!("  CPython surface: {}\n", cp));
                 }
                 if let Some(fix) = info.fix {
-                    println!("  fix: {}", fix);
+                    out.push_str(&format!("  fix: {}\n", fix));
                 }
+                emit_stdout(out.as_bytes(), "the explain output", format);
             }
             0
         }
@@ -2321,6 +2417,9 @@ fn explain_host_code(code: &str, format: ErrFormat) -> i32 {
         .iter()
         .filter(|(c, _, _, _)| *c == code)
         .count();
+    // G-25 (3): both forms are assembled first and written once
+    // (the JSON form is NDJSON: one object per rule).
+    let mut out = String::new();
     if format == ErrFormat::Json {
         for &(c, r, summary, hint) in diag::HOST_RULES
             .iter()
@@ -2341,18 +2440,20 @@ fn explain_host_code(code: &str, format: ErrFormat) -> i32 {
                 host: None,
                 mapping: None,
             };
-            println!("{}", d.render_json());
+            out.push_str(&d.render_json());
+            out.push('\n');
         }
     } else {
-        println!("{} ({} rules)", code, count);
+        out.push_str(&format!("{} ({} rules)\n", code, count));
         for &(_, r, summary, hint) in diag::HOST_RULES
             .iter()
             .filter(|(c, _, _, _)| *c == code)
         {
-            println!("  {}: {}", r, summary);
-            println!("    hint: {}", hint);
+            out.push_str(&format!("  {}: {}\n", r, summary));
+            out.push_str(&format!("    hint: {}\n", hint));
         }
     }
+    emit_stdout(out.as_bytes(), "the explain output", format);
     0
 }
 
@@ -2375,11 +2476,10 @@ fn explain_host_rule(code: &str, rule: &str, summary: &str, hint: &str, format: 
             host: None,
             mapping: None,
         };
-        println!("{}", d.render_json());
+        emit_stdout(format!("{}\n", d.render_json()).as_bytes(), "the explain output", format);
     } else {
-        println!("{} ({})", code, rule);
-        println!("  {}", summary);
-        println!("  hint: {}", hint);
+        let out = format!("{} ({})\n  {}\n  hint: {}\n", code, rule, summary, hint);
+        emit_stdout(out.as_bytes(), "the explain output", format);
     }
     0
 }
@@ -2452,13 +2552,13 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                 host: None,
                 mapping: None,
             };
-            println!("{}", d.render_json());
+            emit_stdout(format!("{}\n", d.render_json()).as_bytes(), "the explain output", format);
         } else {
-            println!("{} ({})", found_code, rule);
-            println!("  {}", summary);
+            let mut out = format!("{} ({})\n  {}\n", found_code, rule, summary);
             if let Some(h) = &hint {
-                println!("  hint: {}", h);
+                out.push_str(&format!("  hint: {}\n", h));
             }
+            emit_stdout(out.as_bytes(), "the explain output", format);
         }
         return 0;
     }
@@ -2491,19 +2591,19 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                     host: None,
                     mapping: None,
                 };
-                println!("{}", d.render_json());
+                emit_stdout(format!("{}\n", d.render_json()).as_bytes(), "the explain output", format);
             } else {
-                println!("{} ({})", e.code, e.rule);
-                println!("  message template: {}", e.pattern);
+                let mut out = format!("{} ({})\n  message template: {}\n", e.code, e.rule, e.pattern);
                 if let Some(clean) = e.clean {
-                    println!("  shown as: {}", clean);
+                    out.push_str(&format!("  shown as: {}\n", clean));
                 }
                 if let Some(n) = e.note {
-                    println!("  note: {}", n);
+                    out.push_str(&format!("  note: {}\n", n));
                 }
                 if let Some(h) = e.hint {
-                    println!("  hint: {}", h);
+                    out.push_str(&format!("  hint: {}\n", h));
                 }
+                emit_stdout(out.as_bytes(), "the explain output", format);
             }
             0
         }
@@ -2705,14 +2805,19 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
                     out.push_str(&format!(",\"note\":{}", json_str(n)));
                 }
                 out.push('}');
-                println!("{}", out);
+                emit_stdout(format!("{}\n", out).as_bytes(), "the map-loc result", format);
             }
             srcmap::PsaLookup::Unmapped { reason } => {
-                println!(
-                    "{{{},\"status\":\"unmapped\",\"approximate\":false,\"reason\":{},\"map\":{}}}",
-                    query_json,
-                    json_str(&reason),
-                    json_str(&map_display)
+                emit_stdout(
+                    format!(
+                        "{{{},\"status\":\"unmapped\",\"approximate\":false,\"reason\":{},\"map\":{}}}\n",
+                        query_json,
+                        json_str(&reason),
+                        json_str(&map_display)
+                    )
+                    .as_bytes(),
+                    "the map-loc result",
+                    format,
                 );
             }
         }
@@ -2793,14 +2898,19 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
                 out.push_str(&format!(",\"note\":{}", json_str(n)));
             }
             out.push('}');
-            println!("{}", out);
+            emit_stdout(format!("{}\n", out).as_bytes(), "the map-loc result", format);
         }
         srcmap::GenLookup::Unmapped { reason } => {
-            println!(
-                "{{{},\"status\":\"unmapped\",\"approximate\":false,\"reason\":{},\"map\":{}}}",
-                query_json,
-                json_str(&reason),
-                json_str(&map_display)
+            emit_stdout(
+                format!(
+                    "{{{},\"status\":\"unmapped\",\"approximate\":false,\"reason\":{},\"map\":{}}}\n",
+                    query_json,
+                    json_str(&reason),
+                    json_str(&map_display)
+                )
+                .as_bytes(),
+                "the map-loc result",
+                format,
             );
         }
     }
