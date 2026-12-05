@@ -1,0 +1,3 @@
+from mod_lit import X
+from mod_lit import X
+print(X)

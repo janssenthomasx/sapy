@@ -75,12 +75,23 @@ fn main() {
     // Rule 4 (§4.2): a non-compiling command given --no-cache must
     // fail loudly (rc=1), never silently ignore the flag.
     if no_cache && !matches!(cmd, "check" | "build-exe") {
-        if cmd == "emit" {
-            eprintln!("Error: --no-cache only applies to commands that compile; psa emit only writes .sla and uses no cache");
+        let msg = if cmd == "emit" {
+            "Error: --no-cache only applies to commands that compile; psa emit only writes .sla and uses no cache".to_string()
         } else {
-            eprintln!("Error: --no-cache only applies to commands that compile; psa {} does not compile and uses no cache", cmd);
+            format!("Error: --no-cache only applies to commands that compile; psa {} does not compile and uses no cache", cmd)
+        };
+        if format == ErrFormat::Json {
+            // G-19 / G18-03: in JSON mode emit the diagnostic object
+            // (usage_fail shape: H001 usage-error) and suppress the
+            // usage text, so the output stays parseable. Text mode
+            // keeps the contract template verbatim (rc=1 unchanged).
+            let d = Diagnostic::host("PSA-H001", "usage-error", msg)
+                .with_hint("run `psa help` for usage".to_string());
+            eprintln!("{}", d.render(format));
+        } else {
+            eprintln!("{}", msg);
+            usage();
         }
-        usage();
         exit(1);
     }
     match cmd {

@@ -47,7 +47,11 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   case: it is retired as unreachable (KNOWN-GAPS.md). PSA-E5091
   has no case either: no user source is known to reach its
   check (KNOWN-GAPS.md); the mapping is pinned by a unit test
-  instead. Each row
+  instead. PSA-E1028 has no case either: it is retired as
+  unreachable (KNOWN-GAPS.md); re-binding a name is legal, and
+  the three shapes are pinned as clean emits
+  (ok_e1028_rebind*.psa); the retirement is pinned by an explain
+  row. Each row
   pins the code and the exact site (line + role, column where
   known) with the same text+JSON assertions as cases.txt, and
   each has a legal twin.

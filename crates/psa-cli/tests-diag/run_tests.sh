@@ -341,6 +341,70 @@ assert d.get('note')==want_note, d
   fi
 done < explain_cases.txt
 
+# ---- import diagnostics (G-19 / G18-01): H004-H010 carry a hint
+# (HOST_RULES) in both formats. An import negative needs its module
+# files next to the main file, so these run in a scratch dir with
+# the modules copied in; the site is the import anchor (line:col,
+# role "import").
+check_import_negative() {
+  local src="$1" label="$2" code="$3" spec="$4"; shift 4
+  local tmp; tmp="$(mktemp -d)"
+  cp "$src" "$tmp/case.psa"
+  for m in "$@"; do cp "cases/$m" "$tmp/"; done
+  if (cd "$tmp" && "$PSA" emit case.psa >/dev/null 2>t.err); then
+    note_fail "$label: negative accepted in text mode"
+  elif ! head -1 "$tmp/t.err" | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 "$tmp/t.err")"
+  elif ! grep -q "^hint:" "$tmp/t.err"; then
+    note_fail "$label: text form lacks a hint: line"
+  else
+    note_pass "$label text"
+  fi
+  if (cd "$tmp" && "$PSA" --error-format=json emit case.psa >/dev/null 2>j.err); then
+    note_fail "$label: negative accepted in JSON mode"
+  elif ! check_json_diag "$tmp/j.err" "$code" "host" 1 "$spec" hint; then
+    note_fail "$label: JSON diagnostic mismatch ($(head -c 200 "$tmp/j.err"))"
+  else
+    note_pass "$label json"
+  fi
+  rm -rf "$tmp"
+}
+
+check_import_negative cases/neg_import_circ.psa "import circular" PSA-H004 "1:1:import" mod_a.psa mod_b.psa
+check_import_negative cases/neg_import_toplevel.psa "import module-top-level" PSA-H005 "1:1:import" mod_top.psa
+check_import_negative cases/neg_import_classcoll.psa "import module-class-collision" PSA-H006 "2:1:import" mod_c1.psa mod_c2.psa
+check_import_negative cases/neg_import_fromcoll.psa "import from-import-collision" PSA-H007 "4:1:import" mod_m.psa
+check_import_negative cases/neg_import_classalias.psa "import from-import-class-alias" PSA-H008 "1:1:import" mod_cls.psa
+check_import_negative cases/neg_import_namecoll.psa "import from-import-name-collision" PSA-H009 "2:1:import" mod_lit.psa
+check_import_negative cases/neg_import_fromstd.psa "import from-import-std-module" PSA-H010 "1:1:import"
+
+# E1028 is retired (G-19): re-binding is legal, so the three shapes
+# must emit cleanly in both formats.
+check_one_clean cases/ok_e1028_rebind.psa "e1028 rebind module-level"
+check_one_clean cases/ok_e1028_rebind_fn.psa "e1028 rebind function-local"
+check_one_clean cases/ok_e1028_rebind_list.psa "e1028 rebind list"
+
+# G-19 / G18-01: the seven import rules live in HOST_RULES, so a
+# rule name resolves to its code with the hint (the runtime
+# diagnostic and the rule-name explain share the same table).
+for pair in circular-import:PSA-H004 module-top-level:PSA-H005 module-class-collision:PSA-H006 from-import-collision:PSA-H007 from-import-class-alias:PSA-H008 from-import-name-collision:PSA-H009 from-import-std-module:PSA-H010; do
+  rule="${pair%%:*}"; code="${pair##*:}"
+  if ! "$PSA" explain "$rule" 2>/dev/null | grep -qF "$code ($rule)"; then
+    note_fail "explain $rule: text form lacks $code ($rule)"
+  elif ! "$PSA" --error-format=json explain "$rule" 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='$code', d
+assert d['rule']=='$rule', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "explain $rule: JSON form mismatch"
+  else
+    note_pass "explain $rule"
+  fi
+done
+
 # host explain (G-01): PSA-H002/PSA-H003 list their real rules
 # (the old host-file-error / host-pipeline-error names are gone),
 # and a rule name resolves to its code.
@@ -620,6 +684,27 @@ elif grep -qF "PSA-H001" /tmp/diag_nc.err; then
   note_fail "no-cache emit: leaked PSA-H001"
 else
   note_pass "no-cache emit refusal unchanged"
+fi
+# G-19 / G18-03: in JSON mode the refusal is a parseable diagnostic
+# object (H001 usage-error, rc=1) with no usage text; text mode
+# keeps the contract template verbatim (pinned above).
+"$PSA" --error-format=json --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc_j.err; ncj_rc=$?
+if [ "$ncj_rc" != 1 ]; then
+  note_fail "no-cache emit json: rc=$ncj_rc, want 1"
+elif grep -qF "usage: psa" /tmp/diag_nc_j.err; then
+  note_fail "no-cache emit json: usage text leaked into JSON mode"
+elif ! python3 -c "
+import json,sys
+d=json.load(open('/tmp/diag_nc_j.err'))
+assert d['code']=='PSA-H001', d
+assert d['rule']=='usage-error', d
+assert d['kind']=='host', d
+assert 'only applies to commands that compile' in d['message'], d
+assert d.get('hint'), d
+"; then
+  note_fail "no-cache emit json: JSON object mismatch ($(head -c 200 /tmp/diag_nc_j.err))"
+else
+  note_pass "no-cache emit json refusal"
 fi
 
 echo "----"

@@ -1,0 +1,2 @@
+from mod_cls import C as D
+print(1)

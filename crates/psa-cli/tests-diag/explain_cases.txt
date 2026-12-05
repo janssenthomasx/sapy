@@ -12,3 +12,4 @@ exp|99999|LOUDFAIL|
 exp|PSA-E1016|move-of-borrowed-parameter|cannot move|borrows never transfer ownership
 exp|77161|argparse-parse-error|command-line parse error (details were written to stderr)
 exp|77080|int-overflow|integer does not fit the target range
+exp|PSA-E1028|assigned-twice|assigned twice in the same scope|retired: re-binding a name in one scope is legal in psa -- module-level, function-local and list re-binding all emit cleanly (G-18 probes: three shapes, rc=0); only a type change on re-binding is rejected, by PSA-E2032; the code is kept for the record and never reused

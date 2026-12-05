@@ -1,0 +1,2 @@
+import mod_a
+print(2)

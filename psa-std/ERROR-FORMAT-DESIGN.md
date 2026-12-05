@@ -141,6 +141,11 @@ for both the runtime hint and `psa explain`:
 - `PSA-H004`–`PSA-H011` — one rule each (import / module
   failures), listed in `main.rs` `SPECIAL_CODES` next to their
   summaries; their rules already match the runtime strings.
+  `PSA-H004`–`PSA-H010` also live in `HOST_RULES` (G-19), so
+  their runtime hint comes from the table like the other host
+  codes; `psa explain <rule>` resolves them through the table,
+  while `psa explain PSA-H004` still renders via `SPECIAL_CODES`
+  (the explain hint gap is G-20, not this change).
 
 `Diagnostic::host` attaches the hint from `HOST_RULES`
 automatically; call sites must not repeat the hint inline.

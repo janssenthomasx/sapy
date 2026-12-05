@@ -155,3 +155,28 @@ in place (pattern + hint + clean) so the message never falls to
 `PSA-E9000`, but the code gets no `.psa` negative case -- there is
 no source that triggers it. The mapping itself is pinned by a unit
 test (`diag::tests::str_arm_message_classifies_e5091`).
+
+## PSA-E1028 is retired: re-binding a name in one scope is legal
+
+The only emission point of PSA-E1028 is `declare()` (emit.rs:642),
+which rejects a second declaration of a name in the same scope,
+but no user source reaches it: ordinary assignments never go
+through `declare()` -- its call sites declare compiler-generated
+temporaries whose names carry a fresh `ctx.tmp` counter
+(`__psa_msubj_N`, `__psa_mdone_N`, `__psa_mel_N`, `__psa_mor_N`,
+`__psa_mok_N`, `__psa_str_N`, `__psa_bytes_N`, `__psa_stg_N`), so
+they can never repeat within one compilation, and the remaining
+call sites declare comprehension loop variables in their own
+scope. Probes (2026-12-05, head 5396107, G-18/G-19): module-level,
+function-local and list re-binding all emit cleanly (rc=0); two
+for loops sharing a variable, a loop variable re-assigned after
+the loop, an assignment before a loop or a comprehension over the
+same name, and two/nested comprehensions sharing a variable also
+emit cleanly (rc=0); the control shape (a type change on
+re-binding, `x = 1` then `x = "s"`) is still rejected, by
+PSA-E2032. The registry entry is retired in place (note + hint
+state the retirement, following the PSA-E5087 precedent); the code
+is kept for the record and never reused, so it gets no negative
+case. The retirement is pinned by an explain row
+(explain_cases.txt) and the three re-binding shapes are pinned as
+clean emits (`ok_e1028_rebind*.psa`).

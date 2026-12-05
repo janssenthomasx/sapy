@@ -1,0 +1,5 @@
+def f():
+    return 9
+
+from mod_m import f
+print(f())
