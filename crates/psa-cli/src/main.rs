@@ -26,10 +26,18 @@ fn main() {
     // before or after the subcommand, as `--error-format=json` or
     // `--error-format json`; PSA_ERROR_FORMAT is the env fallback.
     // Every diagnostic psa prints goes through it.
-    let mut format = std::env::var("PSA_ERROR_FORMAT")
-        .ok()
-        .and_then(|s| ErrFormat::parse(&s))
+    // PSA_ERROR_FORMAT is the env fallback for --error-format.
+    // The env value is only consulted when no --error-format
+    // flag is given on the command line (G-21 / G18-05): a
+    // set-but-invalid env value is a loud usage failure, never a
+    // silent fallback to text. (ErrFormat::parse is exact-match
+    // "text"/"json".)
+    let env_format_raw = std::env::var("PSA_ERROR_FORMAT").ok();
+    let mut format = env_format_raw
+        .as_deref()
+        .and_then(ErrFormat::parse)
         .unwrap_or(ErrFormat::Text);
+    let mut cli_format = false;
     // --no-cache (unified contract v2, muse 32772): accepted before or
     // after the subcommand / file, like --error-format; stripped here
     // and carried into run(). Only check / build-exe forward it.
@@ -42,6 +50,7 @@ fn main() {
             match raw.get(i + 1).and_then(|v| ErrFormat::parse(v)) {
                 Some(f) => {
                     format = f;
+                    cli_format = true;
                     i += 2;
                 }
                 None => {
@@ -52,7 +61,10 @@ fn main() {
         }
         if let Some(v) = a.strip_prefix("--error-format=") {
             match ErrFormat::parse(v) {
-                Some(f) => format = f,
+                Some(f) => {
+                    format = f;
+                    cli_format = true;
+                }
                 None => {
                     usage_fail(format, &format!("psa: bad --error-format value `{}` (text|json)", v), false);
                 }
@@ -67,6 +79,20 @@ fn main() {
         }
         args.push(a);
         i += 1;
+    }
+    // G-21 / G18-05: reject a set-but-invalid env value loudly
+    // (PSA-H001, rc=2) when the flag did not override it. The
+    // failure renders in text: no valid format is selected yet.
+    if !cli_format {
+        if let Some(raw) = env_format_raw.as_deref() {
+            if ErrFormat::parse(raw).is_none() {
+                usage_fail(
+                    ErrFormat::Text,
+                    &format!("psa: bad PSA_ERROR_FORMAT value `{}` (text|json)", raw),
+                    false,
+                );
+            }
+        }
     }
     if args.len() < 2 {
         usage_fail(format, "psa: missing command", true);
@@ -99,6 +125,20 @@ fn main() {
             if args.len() < 3 {
                 usage_fail(format, &format!("psa {}: missing .psa file", cmd), false);
             }
+            // G-21 / G18-04: a flag-like token in the file slot
+            // is a misplaced flag, not a file; reject it loudly
+            // instead of reporting the flag as a missing file.
+            if args[2].starts_with('-') {
+                usage_fail(format, &format!("psa {}: expected a .psa file, got flag-like `{}`", cmd, args[2]), false);
+            }
+            // G-21 / G18-04: only the documented flags are
+            // accepted after the file (-o / --map-out take values,
+            // --embed-sources is bare); anything else is a loud
+            // usage failure, never a silent ignore. (-o and
+            // --map-out are parsed for all three commands today,
+            // as before; only build-exe uses -o and only emit
+            // uses --map-out.)
+            validate_rest_args(&args[3..], &[("-o", true), ("--map-out", true), ("--embed-sources", false)], cmd, format);
             let file = PathBuf::from(&args[2]);
             let out_path = parse_out(&args[3..]);
             // P2: `emit` writes a map only when asked
@@ -126,12 +166,20 @@ fn main() {
             if args.len() < 3 {
                 usage_fail(format, "psa explain: missing code (e.g. `psa explain 77069`)", false);
             }
+            // G-21 / G18-04: explain takes exactly one argument.
+            validate_rest_args(&args[3..], &[], "explain", format);
             exit(explain(&args[2], format));
         }
         "version" | "--version" | "-V" => {
+            // G-21 / G18-04: version takes no extra arguments.
+            validate_rest_args(&args[2..], &[], "version", format);
             println!("psa 1.0.0 (sapy v1: D0-D7 complete: static + dynamic faces, kwargs/defaults, ordered dict, lambdas, classes with runtime class-attribute registry, tuples/sets/comprehensions, methods, exceptions with cross-function propagation, with/files, imports incl. psa_std json via `import json`, generators/coroutines, match, overflow guards; unified batch green on the SLA->SA text route; dual-face bench beats CPython)");
         }
-        "help" | "--help" | "-h" => usage(),
+        "help" | "--help" | "-h" => {
+            // G-21 / G18-04: help takes no extra arguments.
+            validate_rest_args(&args[2..], &[], "help", format);
+            usage()
+        }
         other => {
             usage_fail(format, &format!("psa: unknown command `{}`", other), true);
         }
@@ -196,6 +244,65 @@ fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
 /// Whether a bare `--flag` is present in the arguments.
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+/// CLI strictness (G-21 / G18-04): after the subcommand, only the
+/// flags the command documents are accepted. An unknown flag, an
+/// extra positional, or a value flag without a value is a loud
+/// usage failure (PSA-H001, rc=2), never a silent ignore.
+/// `known` lists (flag, takes_value). A space-separated value
+/// must exist and must not look like another flag (a following
+/// token starting with `-` is not a value — otherwise
+/// `--map-out --embed-sources` would silently write a map file
+/// literally named `--embed-sources`); an attached `=value` must
+/// be non-empty.
+fn validate_rest_args(rest: &[String], known: &[(&str, bool)], cmd: &str, format: ErrFormat) {
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        // `--flag=value` form: only long flags take `=`.
+        if a.starts_with("--") {
+            if let Some(eq) = a.find('=') {
+                let flag = &a[..eq];
+                let value = &a[eq + 1..];
+                match known.iter().find(|(f, _)| *f == flag) {
+                    Some((_, true)) => {
+                        if value.is_empty() {
+                            usage_fail(format, &format!("psa {}: {} needs a value", cmd, flag), false);
+                        }
+                    }
+                    Some((_, false)) => {
+                        usage_fail(format, &format!("psa {}: flag {} takes no value", cmd, flag), false);
+                    }
+                    None => {
+                        usage_fail(format, &format!("psa {}: unknown flag `{}`", cmd, flag), false);
+                    }
+                }
+                i += 1;
+                continue;
+            }
+        }
+        match known.iter().find(|(f, _)| *f == a.as_str()) {
+            Some((_, false)) => {
+                i += 1;
+            }
+            Some((_, true)) => match rest.get(i + 1) {
+                Some(v) if !v.is_empty() && !v.starts_with('-') => {
+                    i += 2;
+                }
+                _ => {
+                    usage_fail(format, &format!("psa {}: {} needs a value", cmd, a), false);
+                }
+            },
+            None => {
+                if a.starts_with('-') {
+                    usage_fail(format, &format!("psa {}: unknown flag `{}`", cmd, a), false);
+                } else {
+                    usage_fail(format, &format!("psa {}: unexpected argument `{}`", cmd, a), false);
+                }
+            }
+        }
+    }
 }
 
 fn run(
@@ -2366,6 +2473,14 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
     if args.is_empty() {
         usage_fail(format, "psa map-loc: missing <map.json>", true);
     }
+    // G-21 / G18-04: a flag-like token in the map-file slot
+    // is a misplaced flag, not a file.
+    if args[0].starts_with('-') {
+        usage_fail(format, &format!("psa map-loc: expected a map file, got flag-like `{}`", args[0]), false);
+    }
+    // G-21 / G18-04: only --psa / --sla / --col (all taking
+    // values) are accepted after the map file.
+    validate_rest_args(&args[1..], &[("--psa", true), ("--sla", true), ("--col", true)], "map-loc", format);
     let map_path = PathBuf::from(&args[0]);
     let rest = &args[1..];
     let psa_spec = parse_flag_value(rest, "--psa");

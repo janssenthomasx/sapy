@@ -179,6 +179,13 @@ or after the subcommand); `PSA_ERROR_FORMAT` sets the default.
 A missing or bad value is a usage failure (PSA-H001, §4.4).
 `--error-format=json` changes only the rendering: the same
 diagnostic, the same exit code.
+`PSA_ERROR_FORMAT` is only consulted when no `--error-format`
+flag is given (G-21): a set-but-invalid env value is then a
+usage failure (PSA-H001, rc=2), never a silent fallback to
+text; a `--error-format` flag on the command line overrides
+the env value, so a bad env value the flag supersedes is
+harmless. The env failure renders in text (no valid format is
+selected yet).
 
 ### 4.2 JSON schema
 
@@ -205,7 +212,16 @@ empty for position-less diagnostics** (host, usage, runtime).
 Command-line usage failures carry code `PSA-H001`, rule
 `usage-error`, exit code 2: a missing `.psa` file, an unknown
 command, a missing `explain` code, a bad `--error-format`
-value, bad `map-loc` arguments. In JSON mode only the
+value, bad `map-loc` arguments, and (G-21) an unknown flag,
+an extra positional argument, a value flag without a value
+(`-o` / `--map-out` / `--psa` / `--sla` / `--col`), a
+flag-like token in a file slot, or a set-but-invalid
+`PSA_ERROR_FORMAT` value. Per-command flags are: `emit` /
+`check` / `build-exe` accept `-o <output>`, `--map-out
+<path>`, `--embed-sources`; `map-loc` accepts `--psa`, `--sla`,
+`--col` (all taking values); `explain`, `version` and `help`
+take no further arguments. A value flag's space-separated
+value must not look like another flag. In JSON mode only the
 diagnostic object is printed (no usage text), so the output
 stays parseable; in text mode the usage text follows the
 diagnostic line, as before. The `--no-cache` refusal is NOT a

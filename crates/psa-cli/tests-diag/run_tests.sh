@@ -708,6 +708,73 @@ check_usage_fail "usage map-loc-bad-line" "bad psa line" 0 map-loc /tmp/diag_map
 # valid first, since --sla is validated after the map is read.
 check_usage_fail "usage map-loc-bad-sla-zero" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla 0
 check_usage_fail "usage map-loc-bad-sla-alpha" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla abc
+# G-21 / G18-04: unknown flags, extra positionals and missing
+# values are loud usage failures (PSA-H001, rc=2), never silent
+# ignores. Each shape was verified fail-before on the c737407
+# binary (rc=0, no output) -- see repro/g21/failbefore/; the
+# flag-like file-slot shapes failed before with a misleading
+# H002 (the flag reported as a missing file) instead of H001.
+# Fixture: emit writes the runtime sibling next to the source,
+# and the worktree cases/ dir is root-owned (ctyun cannot write
+# there) -- run the emit-shape checks against a temp-dir copy.
+mkdir -p /tmp/diag_g21
+cp cases/ok_lambda_capture.psa /tmp/diag_g21/ok.psa
+check_usage_fail "usage emit-unknown-flag" "unknown flag" 0 emit /tmp/diag_g21/ok.psa --bogus-flag
+check_usage_fail "usage emit-extra-positional" "unexpected argument" 0 emit /tmp/diag_g21/ok.psa extra-positional
+check_usage_fail "usage emit-map-out-missing" "--map-out needs a value" 0 emit /tmp/diag_g21/ok.psa --map-out
+check_usage_fail "usage emit-map-out-flag-value" "--map-out needs a value" 0 emit /tmp/diag_g21/ok.psa --map-out --embed-sources
+check_usage_fail "usage emit-map-out-empty" "--map-out needs a value" 0 emit /tmp/diag_g21/ok.psa --map-out=
+check_usage_fail "usage emit-embed-eq" "takes no value" 0 emit /tmp/diag_g21/ok.psa --embed-sources=x
+check_usage_fail "usage emit-bogus-eq" "unknown flag" 0 emit /tmp/diag_g21/ok.psa --bogus=x
+check_usage_fail "usage build-o-missing" "-o needs a value" 0 build-exe /tmp/diag_g21/ok.psa -o
+check_usage_fail "usage build-o-flag-value" "-o needs a value" 0 build-exe /tmp/diag_g21/ok.psa -o --embed-sources
+check_usage_fail "usage build-o-eq" "unknown flag" 0 build-exe /tmp/diag_g21/ok.psa -o=out
+check_usage_fail "usage emit-flag-as-file" "expected a .psa file" 0 emit --bogus-flag /tmp/diag_g21/ok.psa
+check_usage_fail "usage emit-no-cach-typo" "unknown flag" 0 emit /tmp/diag_g21/ok.psa --no-cach
+check_usage_fail "usage explain-extra" "unexpected argument" 0 explain PSA-H002 extra
+check_usage_fail "usage version-extra" "unexpected argument" 0 version extra
+check_usage_fail "usage help-extra" "unexpected argument" 0 help extra
+check_usage_fail "usage map-loc-unknown-flag" "unknown flag" 0 map-loc /tmp/diag_map.json --psa /tmp/diag_map.psa:1 --bogus
+check_usage_fail "usage map-loc-psa-missing" "--psa needs a value" 0 map-loc /tmp/diag_map.json --psa
+check_usage_fail "usage map-loc-col-missing" "--col needs a value" 0 map-loc /tmp/diag_map.json --psa /tmp/diag_map.psa:1 --col
+check_usage_fail "usage map-loc-sla-missing" "--sla needs a value" 0 map-loc /tmp/diag_map.json --sla
+check_usage_fail "usage map-loc-flag-as-file" "expected a map file" 0 map-loc --psa /tmp/diag_map.psa:1
+# G-21 / G18-05: a set-but-invalid PSA_ERROR_FORMAT value is a
+# loud usage failure (PSA-H001, rc=2), never a silent fallback
+# to text. There is no JSON form to pin for this failure: it
+# renders in text because no valid format is selected yet.
+# check_env_bad_format <label> <env-assignment> <substring>:
+# text first line error[PSA-H001]:, the substring, a hint: line,
+# no usage text.
+check_env_bad_format() {
+  local label="$1" envv="$2" want="$3"
+  env "$envv" "$PSA" emit /tmp/diag_g21/ok.psa >/dev/null 2>/tmp/diag_ue.err; local rc=$?
+  if [ "$rc" != 2 ]; then
+    note_fail "$label: rc=$rc, want 2"
+  elif ! head -1 /tmp/diag_ue.err | grep -qF "error[PSA-H001]:"; then
+    note_fail "$label: text first line lacks error[PSA-H001]: $(head -1 /tmp/diag_ue.err)"
+  elif ! grep -qF -- "$want" /tmp/diag_ue.err; then
+    note_fail "$label: text lacks '$want'"
+  elif ! grep -q "^hint:" /tmp/diag_ue.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif grep -q "^usage: psa" /tmp/diag_ue.err; then
+    note_fail "$label: text form unexpectedly carries the usage text"
+  else
+    note_pass "$label"
+  fi
+}
+check_env_bad_format "usage env-bad-format" "PSA_ERROR_FORMAT=xml" "bad PSA_ERROR_FORMAT value"
+check_env_bad_format "usage env-bad-format-empty" "PSA_ERROR_FORMAT=" "bad PSA_ERROR_FORMAT value"
+# G-21 / G18-05: a CLI --error-format flag overrides a bad env
+# value (the env is only a fallback); the command runs normally.
+env PSA_ERROR_FORMAT=xml "$PSA" --error-format=json emit /tmp/diag_g21/ok.psa >/dev/null 2>/tmp/diag_eo.err; eo_rc=$?
+if [ "$eo_rc" != 0 ]; then
+  note_fail "env-bad-format cli-overrides: rc=$eo_rc, want 0"
+elif [ -s /tmp/diag_eo.err ]; then
+  note_fail "env-bad-format cli-overrides: unexpected stderr: $(head -c 200 /tmp/diag_eo.err)"
+else
+  note_pass "env-bad-format cli-overrides"
+fi
 # map-loc failures (G-15 / DEF-PSA-MAPLOC-NO-DIAG-CODE): PSA-H012, rc=1, text + JSON.
 # check_map_error <label> <rule> <substring> [psa args...] pins code PSA-H012;
 # check_map_error_code <label> <code> <rule> <substring> [psa args...] pins
