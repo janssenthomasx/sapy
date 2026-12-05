@@ -312,7 +312,11 @@ fn validate_rest_args(rest: &[String], known: &[(&str, bool)], cmd: &str, format
 /// (valid_up_to), so the character count is exact. The byte offset
 /// itself is 0-based from the start of the file and is the primary
 /// position; line/column are derived from it (G-23 / G18-08).
-fn utf8_error_position(bytes: &[u8], offset: usize) -> (u32, u32) {
+/// G-24: also used by srcmap.rs for map-file parse positions
+/// (same conversion rule: 0-based byte offset in, 1-based
+/// line/column out; line counts newlines, column counts Unicode
+/// scalar values from the start of the line).
+pub(crate) fn utf8_error_position(bytes: &[u8], offset: usize) -> (u32, u32) {
     let valid = &bytes[..offset];
     let line = 1 + valid.iter().filter(|&&b| b == b'\n').count() as u32;
     let line_start = valid
@@ -2526,7 +2530,11 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
 // degraded answer.
 // ---------------------------------------------------------------------
 
-fn report_map_error(e: &srcmap::MapError, format: ErrFormat) {
+fn report_map_error(
+    e: &srcmap::MapError,
+    format: ErrFormat,
+    extra_site: Option<diag::Site>,
+) {
     // G-15 / DEF-PSA-MAPLOC-NO-DIAG-CODE: map failures carry the
     // stable code PSA-H012 (one rule per MapErrorKind, in
     // diag::HOST_RULES), rendered as one Diagnostic in both
@@ -2534,16 +2542,29 @@ fn report_map_error(e: &srcmap::MapError, format: ErrFormat) {
     // G-17: the size guardrail carries its own code PSA-H013
     // (rule map-too-large); every other map failure stays H012.
     // The message keeps the old kind + detail so nothing is lost.
+    // G-24 (muse 34726): sites carry real positions only. A
+    // position the MapError itself carries (bad-map parse /
+    // segment positions) is attached from `e.site`; the query
+    // site for not-in-map / source-index-out-of-range is
+    // attached here from `extra_site` — the query line is only
+    // known at the map-loc call site. File-level failures keep
+    // honestly empty sites (no position to structure).
     let code = if e.kind == srcmap::MapErrorKind::MapTooLarge {
         "PSA-H013"
     } else {
         "PSA-H012"
     };
-    let d = Diagnostic::host(
+    let mut d = Diagnostic::host(
         code,
         e.kind_str(),
         format!("map-loc: {}: {}", e.kind_str(), e.detail),
     );
+    if let Some(site) = &e.site {
+        d.sites.push(site.clone());
+    }
+    if let Some(site) = extra_site {
+        d.sites.push(site);
+    }
     eprintln!("{}", d.render(format));
 }
 
@@ -2588,7 +2609,7 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
     let map = match srcmap::SourceMap::read_from(&map_path) {
         Ok(m) => m,
         Err(e) => {
-            report_map_error(&e, format);
+            report_map_error(&e, format, None);
             return 1;
         }
     };
@@ -2598,7 +2619,7 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
         .unwrap_or_else(|| PathBuf::from("."));
     // A stale map is a loud refusal, never a degraded answer.
     if let Err(e) = map.verify_sources(&map_dir) {
-        report_map_error(&e, format);
+        report_map_error(&e, format, None);
         return 1;
     }
     let map_display = map_path.display().to_string();
@@ -2619,7 +2640,9 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
         let source_idx = match map.resolve_source(file, &map_dir) {
             Ok(i) => i,
             Err(e) => {
-                report_map_error(&e, format);
+                // G-24: the query position is a real position —
+                // the site is the queried file:line, role query.
+                report_map_error(&e, format, Some(diag::Site::new(line, "query")));
                 return 1;
             }
         };
@@ -2636,6 +2659,9 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
                     ),
                 ),
                 format,
+                // G-24: same query site as the not-in-map error
+                // above — the queried file:line is a real position.
+                Some(diag::Site::new(line, "query")),
             );
             return 1;
         }

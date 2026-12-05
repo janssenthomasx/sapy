@@ -47,7 +47,10 @@ note_pass() { PASSN=$((PASSN+1)); echo "pass: $1"; }
 # site-spec: "line:role,line:role" -- the sites array must match
 # it exactly (count, order, line, role). Block 3: a part may be
 # "line:col:role" to additionally pin the site's column exactly
-# (col must be a number; a JSON null col fails the pin).
+# (col must be a number; a JSON null col fails the pin). G-24: a
+# part may be "line:col:byte_offset:role" to additionally pin the
+# site's 0-based byte offset exactly (a JSON null/missing
+# byte_offset fails the pin).
 # it exactly (count, order, line, role). The literal 6th arg
 # "hint" requires a non-empty hint field.
 check_json_diag() {
@@ -81,19 +84,23 @@ if site_spec:
     want = []
     for part in site_spec.split(","):
         fields = part.split(":")
-        if len(fields) == 3:
-            want.append((int(fields[0]), int(fields[1]), fields[2]))
+        if len(fields) == 4:
+            want.append((int(fields[0]), int(fields[1]), int(fields[2]), fields[3]))
+        elif len(fields) == 3:
+            want.append((int(fields[0]), int(fields[1]), None, fields[2]))
         else:
             ln, role = part.split(":", 1)
-            want.append((int(ln), None, role))
-    got = [(s["line"], s.get("col"), s["role"]) for s in d["sites"]]
-    want_lr = [(ln, role) for (ln, _c, role) in want]
-    got_lr = [(ln, role) for (ln, _c, role) in got]
+            want.append((int(ln), None, None, role))
+    got = [(s["line"], s.get("col"), s.get("byte_offset"), s["role"]) for s in d["sites"]]
+    want_lr = [(ln, role) for (ln, _c, _b, role) in want]
+    got_lr = [(ln, role) for (ln, _c, _b, role) in got]
     if got_lr != want_lr:
         print("sites", got_lr, "!=", want_lr); sys.exit(1)
-    for (ln, col, role), g in zip(want, got):
+    for (ln, col, boff, role), g in zip(want, got):
         if col is not None and g[1] != col:
             print("site col", g, "!=", (ln, col, role)); sys.exit(1)
+        if boff is not None and g[2] != boff:
+            print("site byte_offset", g, "!=", (ln, col, boff, role)); sys.exit(1)
 if want_hint and not d.get("hint"):
     print("hint missing or empty"); sys.exit(1)
 sys.exit(0)
@@ -782,13 +789,13 @@ fi
 # Text: first line error[<code>]:, the substring, a hint: line.
 # JSON (--error-format=json prepended): exactly one object, code <code>,
 # rule <rule>, kind host, non-empty hint.
-# NOTE: the sixth H012 rule (source-index-out-of-range) has no black-box
-# case here on purpose: reaching it needs a map with more than 65535
-# sources, and generating such a fixture in the suite is out of scope.
-# (G-16 fixed the parser spin that used to make a 3.6 MB / 65537-source
-# probe hang; the rule is covered by the explain PSA-H012 rule-list
-# check below, and the branch routes through the same report_map_error
-# helper.)
+# NOTE (G-24): the sixth H012 rule (source-index-out-of-range) used to
+# have no black-box case here (a map with more than 65535 sources was
+# considered out of scope to generate; G-16 fixed the parser spin that
+# used to make a 3.6 MB / 65537-source probe hang). The G-24 section
+# below now covers it black-box with a generated 65537-source fixture
+# (empty sha256 entries, so verify_sources skips them) plus its query
+# site; the explain PSA-H012 rule-list check below still pins the rule.
 check_map_error_code() {
   local label="$1" code="$2" rule="$3" want="$4"; shift 4
   "$PSA" "$@" >/dev/null 2>/tmp/diag_m.err; local rc=$?
@@ -850,6 +857,190 @@ check_map_error "map-loc bad-utf8" "bad-map" "map JSON parse error at byte 46" m
 # The message states the actual size and the limit, pinned exactly.
 head -c 16777217 /dev/zero > /tmp/diag_bigmap.json
 check_map_error_code "map-loc map-too-large" "PSA-H013" "map-too-large" "map file is too large (16777217 bytes, limit 16777216 bytes)" map-loc /tmp/diag_bigmap.json --psa ok.psa:1
+# G-24 (muse 34726): map failures carry structured sites for real
+# positions, or honestly empty sites where no position exists.
+# Fixtures mirror the G-24 survey probes (repro/g24): one minimal
+# valid map (single-line JSON, embedded content, matching sha) plus
+# one mutation per shape. The suite directory is /tmp/diag_g24t/
+# (fresh name: the survey's /tmp/diag_g24/ is root-owned and this
+# suite runs as ctyun). The p14 shape reuses /tmp/diag_bigmap.json
+# from the G-17 check above (same whole-file refusal, same rule).
+# check_map_sites <label> <code> <rule> <site-spec> [psa args...]
+# site-spec: "" pins sites == []; else the check_json_diag spec
+# ("line:role" / "line:col:role" / "line:col:byte_offset:role",
+# comma-separated, in order). Runs text + JSON, asserts rc=1, the
+# text first line, a hint: line, the text site line exactly when a
+# site is expected (and no site line when sites are honestly empty),
+# and the exact JSON sites content (code + rule + kind + hint too).
+check_map_sites() {
+  local label="$1" code="$2" rule="$3" spec="$4"; shift 4
+  "$PSA" "$@" >/dev/null 2>/tmp/diag_g24t.err; local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_g24t.err | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 /tmp/diag_g24t.err)"
+  elif ! grep -q "^hint:" /tmp/diag_g24t.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif [ -n "$spec" ] && ! grep -q "^  --> line " /tmp/diag_g24t.err; then
+    note_fail "$label: text form lacks the site line"
+  elif [ -z "$spec" ] && grep -q "^  --> line " /tmp/diag_g24t.err; then
+    note_fail "$label: text form unexpectedly carries a site line"
+  elif ! { "$PSA" --error-format=json "$@" >/dev/null 2>/tmp/diag_g24tj.err; [ "$?" = 1 ]; }; then
+    note_fail "$label: JSON rc is not 1"
+  elif ! check_json_diag /tmp/diag_g24tj.err "$code" host 0 "$spec" hint; then
+    note_fail "$label: JSON diagnostic mismatch ($(head -c 300 /tmp/diag_g24tj.err))"
+  elif ! python3 - "$rule" "$spec" <<'PYEOF'
+import json, sys
+rule, spec = sys.argv[1], sys.argv[2]
+d = json.loads(open('/tmp/diag_g24tj.err').read().splitlines()[0])
+assert d['rule'] == rule, d
+if spec == '':
+    assert d['sites'] == [], d
+PYEOF
+  then
+    note_fail "$label: JSON rule/sites mismatch ($(head -c 300 /tmp/diag_g24tj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+mkdir -p /tmp/diag_g24t
+python3 - <<'PYEOF'
+import json, hashlib, os, copy
+D = "/tmp/diag_g24t"
+os.makedirs(D, exist_ok=True)
+def sha(b): return hashlib.sha256(b).hexdigest()
+content = b"x = 1\n"
+base = {
+  "version": 1,
+  "generator": "psa-g24-probe",
+  "sources": [{"path": "ok.psa", "sha256": sha(content), "content": "x = 1\n"}],
+  "generated": {"path": "ok.sla", "sha256": sha(b"dummy-sla\n"), "lines": 1},
+  "segments": [{"gen": {"line": 1, "col_start": 0, "col_end": 5, "line_end": 1},
+                "src": {"source": 0, "line": 1, "col_start": 0, "col_end": 5},
+                "origin": "user", "kind": "stmt", "name": None, "precision": "exact"}],
+  "panic_sites": []
+}
+def w(name, obj):
+    with open(os.path.join(D, name), "w") as f:
+        json.dump(obj, f)
+w("base.json", base)
+b = copy.deepcopy(base); b["version"] = 2; w("bad-version.json", b)
+b = copy.deepcopy(base); del b["version"]; w("no-version.json", b)
+b = copy.deepcopy(base); del b["sources"]; w("no-sources.json", b)
+b = copy.deepcopy(base); del b["segments"]; w("no-segments.json", b)
+b = copy.deepcopy(base); b["segments"][0]["gen"]["line"] = 3; b["segments"][0]["gen"]["col_start"] = 5; b["segments"][0]["gen"]["col_end"] = 2; w("seg-inverted.json", b)
+b = copy.deepcopy(base); b["segments"][0]["gen"]["line"] = 5; b["segments"][0]["gen"]["line_end"] = 5; b["segments"][0]["src"]["source"] = 70000; w("seg-bad-src.json", b)
+b = copy.deepcopy(base); del b["segments"][0]["gen"]["line"]; w("seg-missing-field.json", b)
+b = copy.deepcopy(base); b["sources"][0]["content"] = "x = 2\n"; w("stale-sha.json", b)
+b = copy.deepcopy(base); b["sources"] = [{"path": "gone.psa", "sha256": sha(b"y = 1\n"), "content": None}]; b["segments"] = []; w("stale-missing.json", b)
+b = copy.deepcopy(base)
+b["sources"] = [
+  {"path": "a/dup.psa", "sha256": sha(b"x = 1\n"), "content": "x = 1\n"},
+  {"path": "b/dup.psa", "sha256": sha(b"x = 1\n"), "content": "x = 1\n"},
+]
+b["segments"] = []; w("ambiguous.json", b)
+srcs = [{"path": "s%d.psa" % i, "sha256": "", "content": None} for i in range(65537)]
+b = copy.deepcopy(base); b["sources"] = srcs; b["segments"] = []; w("many-sources.json", b)
+raw = open(os.path.join(D, "base.json"), "rb").read()
+open(os.path.join(D, "json-syntax.json"), "wb").write(raw[:40])
+open(os.path.join(D, "json-empty.json"), "wb").write(b"")
+open(os.path.join(D, "json-non-object.json"), "wb").write(b"[1,2]")
+prefix = raw[:46]
+assert len(prefix) == 46
+open(os.path.join(D, "bad-utf8.json"), "wb").write(prefix + b"\xff" + raw[46:])
+open(os.path.join(D, "ok.psa"), "wb").write(content)
+PYEOF
+# Controls: valid map queries are answers (rc=0, status mapped).
+"$PSA" map-loc /tmp/diag_g24t/base.json --psa ok.psa:1 >/tmp/diag_g24t.out 2>/tmp/diag_g24t.err; c_rc=$?
+if [ "$c_rc" != 0 ]; then
+  note_fail "map-loc valid psa query: rc=$c_rc, want 0"
+elif ! grep -q '"status":"mapped"' /tmp/diag_g24t.out; then
+  note_fail "map-loc valid psa query: not mapped"
+else
+  note_pass "map-loc valid psa query"
+fi
+"$PSA" map-loc /tmp/diag_g24t/base.json --sla 1 >/tmp/diag_g24t.out 2>/tmp/diag_g24t.err; c_rc=$?
+if [ "$c_rc" != 0 ]; then
+  note_fail "map-loc valid sla query: rc=$c_rc, want 0"
+elif ! grep -q '"status":"mapped"' /tmp/diag_g24t.out; then
+  note_fail "map-loc valid sla query: not mapped"
+else
+  note_pass "map-loc valid sla query"
+fi
+# Map-file parse positions (G24-01): byte offset + converted line/col.
+# base.json is single-line JSON, so byte N sits at line 1, column N+1.
+check_map_sites "map-loc bad-map truncated sites" "PSA-H012" "bad-map" "1:41:40:map-file" map-loc /tmp/diag_g24t/json-syntax.json --psa ok.psa:1
+check_map_sites "map-loc bad-map empty sites" "PSA-H012" "bad-map" "1:1:0:map-file" map-loc /tmp/diag_g24t/json-empty.json --psa ok.psa:1
+check_map_sites "map-loc bad-map bad-utf8 sites" "PSA-H012" "bad-map" "1:47:46:map-file" map-loc /tmp/diag_g24t/bad-utf8.json --psa ok.psa:1
+# Segment structure errors (G24-01): generated line + span-start column
+# (map columns are 0-based, Site columns 1-based, so col = col_start+1).
+check_map_sites "map-loc bad-map inverted-span sites" "PSA-H012" "bad-map" "3:6:generated-segment" map-loc /tmp/diag_g24t/seg-inverted.json --psa ok.psa:1
+check_map_sites "map-loc bad-map bad-src sites" "PSA-H012" "bad-map" "5:1:generated-segment" map-loc /tmp/diag_g24t/seg-bad-src.json --psa ok.psa:1
+# Query positions (G24-03/G24-04): the queried file:line, role query.
+check_map_sites "map-loc not-in-map sites" "PSA-H012" "not-in-map" "1:query" map-loc /tmp/diag_g24t/base.json --psa nosuch.psa:1
+check_map_sites "map-loc not-in-map ambiguous sites" "PSA-H012" "not-in-map" "1:query" map-loc /tmp/diag_g24t/ambiguous.json --psa dup.psa:1
+check_map_sites "map-loc source-index-out-of-range sites" "PSA-H012" "source-index-out-of-range" "1:query" map-loc /tmp/diag_g24t/many-sources.json --psa s65536.psa:1
+# Honestly empty sites (muse 34726): io errors, file-level rejections,
+# missing fields, stale maps — no position exists to structure.
+check_map_sites "map-loc io-error missing sites" "PSA-H012" "io-error" "" map-loc /tmp/diag_g24t/nope.json --psa ok.psa:1
+check_map_sites "map-loc io-error is-dir sites" "PSA-H012" "io-error" "" map-loc /tmp/diag_g24t --psa ok.psa:1
+check_map_sites "map-loc bad-map non-object sites" "PSA-H012" "bad-map" "" map-loc /tmp/diag_g24t/json-non-object.json --psa ok.psa:1
+check_map_sites "map-loc bad-map no-version sites" "PSA-H012" "bad-map" "" map-loc /tmp/diag_g24t/no-version.json --psa ok.psa:1
+check_map_sites "map-loc unsupported-version sites" "PSA-H012" "unsupported-version" "" map-loc /tmp/diag_g24t/bad-version.json --psa ok.psa:1
+check_map_sites "map-loc bad-map no-sources sites" "PSA-H012" "bad-map" "" map-loc /tmp/diag_g24t/no-sources.json --psa ok.psa:1
+check_map_sites "map-loc bad-map no-segments sites" "PSA-H012" "bad-map" "" map-loc /tmp/diag_g24t/no-segments.json --psa ok.psa:1
+check_map_sites "map-loc bad-map missing-field sites" "PSA-H012" "bad-map" "" map-loc /tmp/diag_g24t/seg-missing-field.json --psa ok.psa:1
+check_map_sites "map-loc map-too-large sites" "PSA-H013" "map-too-large" "" map-loc /tmp/diag_bigmap.json --psa ok.psa:1
+check_map_sites "map-loc stale-map sha sites" "PSA-H012" "stale-map" "" map-loc /tmp/diag_g24t/stale-sha.json --psa ok.psa:1
+check_map_sites "map-loc stale-map missing sites" "PSA-H012" "stale-map" "" map-loc /tmp/diag_g24t/stale-missing.json --psa ok.psa:1
+# Usage failures (H001, rc=2) and the emit --map-out write failure
+# (H002, rc=1) keep honestly empty sites by design (G-21 / G-15).
+"$PSA" --error-format=json map-loc /tmp/diag_g24t/base.json --sla abc >/dev/null 2>/tmp/diag_g24tu.err; u_rc=$?
+if [ "$u_rc" != 2 ]; then
+  note_fail "map-loc bad-sla sites: rc=$u_rc, want 2"
+elif ! python3 -c "import json; d=json.loads(open('/tmp/diag_g24tu.err').read().splitlines()[0]); assert d['code']=='PSA-H001' and d['sites']==[], d"; then
+  note_fail "map-loc bad-sla sites: JSON mismatch ($(head -c 200 /tmp/diag_g24tu.err))"
+else
+  note_pass "map-loc bad-sla sites empty"
+fi
+"$PSA" --error-format=json map-loc /tmp/diag_g24t/base.json >/dev/null 2>/tmp/diag_g24tu.err; u_rc=$?
+if [ "$u_rc" != 2 ]; then
+  note_fail "map-loc missing query sites: rc=$u_rc, want 2"
+elif ! python3 -c "import json; d=json.loads(open('/tmp/diag_g24tu.err').read().splitlines()[0]); assert d['code']=='PSA-H001' and d['sites']==[], d"; then
+  note_fail "map-loc missing query sites: JSON mismatch ($(head -c 200 /tmp/diag_g24tu.err))"
+else
+  note_pass "map-loc missing query sites empty"
+fi
+"$PSA" --error-format=json emit /tmp/diag_g24t/ok.psa --map-out /nonexistent-dir/m.json >/dev/null 2>/tmp/diag_g24tu.err; u_rc=$?
+if [ "$u_rc" != 1 ]; then
+  note_fail "map-out write failure sites: rc=$u_rc, want 1"
+elif ! python3 -c "import json; d=json.loads(open('/tmp/diag_g24tu.err').read().splitlines()[0]); assert d['code']=='PSA-H002' and d['rule']=='cannot-write-file' and d['sites']==[], d"; then
+  note_fail "map-out write failure sites: JSON mismatch ($(head -c 200 /tmp/diag_g24tu.err))"
+else
+  note_pass "map-out write failure sites empty"
+fi
+# Explain output (G-20 design): every rule object carries empty sites.
+if ! "$PSA" --error-format=json explain PSA-H012 2>/dev/null | python3 -c "
+import json,sys
+objs=[json.loads(l) for l in sys.stdin if l.strip()]
+assert len(objs)==6, objs
+assert all(o['sites']==[] for o in objs), objs
+"; then
+  note_fail "explain PSA-H012 sites: not all empty"
+else
+  note_pass "explain PSA-H012 sites empty"
+fi
+if ! "$PSA" --error-format=json explain PSA-H013 2>/dev/null | python3 -c "
+import json,sys
+objs=[json.loads(l) for l in sys.stdin if l.strip()]
+assert len(objs)==1, objs
+assert all(o['sites']==[] for o in objs), objs
+"; then
+  note_fail "explain PSA-H013 sites: not all empty"
+else
+  note_pass "explain PSA-H013 sites empty"
+fi
+
 # --no-cache refusal is NOT a usage failure (contract, rc=1).
 "$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
 if [ "$nc_rc" != 1 ]; then

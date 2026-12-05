@@ -99,7 +99,10 @@ schema order; optional fields are omitted when absent:
   `file` is present when the diagnostic names a file. `sites`
   is always present but may be empty (§4.3). A site's `col` is
   a number or `null` (no column known); `snippet` is present
-  when the source line was read.
+  when the source line was read. A site may also carry
+  `byte_offset` (G-24): the 0-based byte offset of the position
+  within its file, present only for map-file parse positions,
+  alongside the converted 1-based `line`/`col`.
 - `kind` is one of `lex` / `parse` / `emit` / `host` / `runtime`
   / `internal`.
 - `host` / `mapping` appear only on host-pipeline diagnostics
@@ -121,8 +124,11 @@ map error, 2 is bad arguments (PSA-H001, §4.4).
 ### 3.4 Host diagnostics (H family)
 
 Host / CLI / IO failures are built by `Diagnostic::host` in
-`main.rs` and carry `kind: host` with empty `sites` (they have
-no source position). The real (code, rule) pairs are the table
+`main.rs` and carry `kind: host`. Most have empty `sites` (they
+have no source position); the map failures below (H012/H013)
+are the exception (G-24): a failure with a real position carries
+it as a structured site, and a failure with no position keeps
+honestly empty sites. The real (code, rule) pairs are the table
 `diag::HOST_RULES` in `diag.rs` — the single source of truth
 for both the runtime hint and `psa explain`:
 
@@ -139,10 +145,21 @@ for both the runtime hint and `psa explain`:
   `host-output-missing`, `host-pipeline-failed`.
 - `PSA-H012` — six map rules (G-15): `io-error`, `bad-map`,
   `unsupported-version`, `stale-map`, `not-in-map`,
-  `source-index-out-of-range`.
+  `source-index-out-of-range`. Sites (G-24, muse 34726 — sites
+  carry real positions only, never identity): `bad-map` parse
+  errors carry the map-file position (`line`/`col` converted
+  1-based plus `byte_offset`, role `map-file`) and segment
+  structure errors carry the generated line plus the span-start
+  column converted 1-based (role `generated-segment`);
+  `not-in-map` and `source-index-out-of-range` carry the queried
+  file:line (role `query`); `io-error`, `unsupported-version`,
+  `stale-map` and missing-field `bad-map` failures keep empty
+  sites (no position exists; the distinguishing detail stays in
+  the message and the rule).
 - `PSA-H013` — one map rule (G-17): `map-too-large` — the map
   file exceeds the 16 MiB size limit and is refused before it
   is parsed; the message states the actual size and the limit.
+  Sites stay empty (G-24): a whole-file refusal has no position.
 - `PSA-H014` — one output rule (G-22): `broken-pipe` — the
   generated SLA could not be written to stdout because the
   output pipe was closed; the failure is a clean host diagnostic

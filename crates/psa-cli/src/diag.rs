@@ -60,6 +60,12 @@ pub struct Site {
     pub col: Option<u32>,
     pub role: String,
     pub snippet: Option<String>,
+    /// G-24: 0-based byte offset of the position within its file
+    /// (map-file parse positions). `None` for positions that have
+    /// no byte offset (psa-source sites, generated-segment sites,
+    /// query sites). Rendered in JSON only when present; the text
+    /// rendering keeps its `--> line:col` form.
+    pub byte_offset: Option<u64>,
 }
 
 impl Site {
@@ -69,6 +75,7 @@ impl Site {
             col: None,
             role: role.to_string(),
             snippet: None,
+            byte_offset: None,
         }
     }
 
@@ -79,6 +86,7 @@ impl Site {
             col: Some(col),
             role: role.to_string(),
             snippet: None,
+            byte_offset: None,
         }
     }
 
@@ -87,6 +95,15 @@ impl Site {
     /// site has no column the excerpt prints without a caret.
     pub fn with_snippet(mut self, snippet: String) -> Site {
         self.snippet = Some(snippet);
+        self
+    }
+
+    /// Attach a 0-based byte offset (G-24, map-file parse
+    /// positions): the offset is kept alongside the converted
+    /// 1-based line/column so JSON consumers can pin the exact
+    /// byte while humans read line/column.
+    pub fn with_byte_offset(mut self, offset: u64) -> Site {
+        self.byte_offset = Some(offset);
         self
     }
 }
@@ -793,11 +810,17 @@ impl Diagnostic {
                 None => "null".to_string(),
             };
             out.push_str(&format!(
-                "{{\"line\":{},\"col\":{},\"role\":{}",
+                "{{\"line\":{},\"col\":{}",
                 s.line,
-                col,
-                json_str(&s.role)
+                col
             ));
+            // G-24: the 0-based byte offset of a map-file parse
+            // position, kept next to the converted 1-based
+            // line/column; omitted when the site has none.
+            if let Some(b) = s.byte_offset {
+                out.push_str(&format!(",\"byte_offset\":{}", b));
+            }
+            out.push_str(&format!(",\"role\":{}", json_str(&s.role)));
             if let Some(snippet) = &s.snippet {
                 out.push_str(&format!(",\"snippet\":{}", json_str(snippet)));
             }

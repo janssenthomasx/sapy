@@ -1442,11 +1442,41 @@ pub enum MapErrorKind {
 pub struct MapError {
     pub kind: MapErrorKind,
     pub detail: String,
+    /// G-24: structured position for this failure, when the
+    /// failure has a real position (bad-map parse errors carry
+    /// the map-file byte offset + converted line/column;
+    /// segment structure errors carry the generated line +
+    /// span-start column). `None` means the failure has no
+    /// position to structure (io errors, file-level rejections,
+    /// stale maps, missing fields) — `sites` stays honestly
+    /// empty for those (muse 34726). The query site for
+    /// not-in-map / source-index-out-of-range is attached by
+    /// the `map-loc` call site, not here: the query line is
+    /// only known there.
+    pub site: Option<crate::diag::Site>,
 }
 
 impl MapError {
     pub fn new(kind: MapErrorKind, detail: String) -> MapError {
-        MapError { kind, detail }
+        MapError {
+            kind,
+            detail,
+            site: None,
+        }
+    }
+
+    /// Attach a structured position (G-24): the failure's real
+    /// position, when it has one.
+    pub fn with_site(
+        kind: MapErrorKind,
+        detail: String,
+        site: crate::diag::Site,
+    ) -> MapError {
+        MapError {
+            kind,
+            detail,
+            site: Some(site),
+        }
     }
 
     pub fn kind_str(&self) -> &'static str {
@@ -1645,12 +1675,19 @@ impl SourceMap {
             )
         })?;
         let text = std::str::from_utf8(&bytes).map_err(|e| {
-            MapError::new(
+            // G-24: same structured position as the parser
+            // errors below — bytes[..valid_up_to] are valid UTF-8
+            // by construction, so the conversion cannot fail.
+            let offset = e.valid_up_to();
+            let (line, col) = crate::utf8_error_position(&bytes, offset);
+            MapError::with_site(
                 MapErrorKind::Parse,
                 format!(
                     "map JSON parse error at byte {}: invalid UTF-8 in string",
-                    e.valid_up_to()
+                    offset
                 ),
+                crate::diag::Site::at(line, col, "map-file")
+                    .with_byte_offset(offset as u64),
             )
         })?;
         SourceMap::from_json(text)
@@ -1741,9 +1778,18 @@ impl<'a> JsonParser<'a> {
     }
 
     fn err(&self, msg: &str) -> MapError {
-        MapError::new(
+        // G-24: the parse position is a real position in the map
+        // file — carry it structured (0-based byte offset plus
+        // the converted 1-based line/column, G-23 conversion
+        // rule) so JSON consumers can pin it instead of parsing
+        // the message. `self.src` is valid UTF-8 (the parser
+        // runs on &str), so the conversion cannot fail.
+        let (line, col) = crate::utf8_error_position(self.src, self.pos);
+        MapError::with_site(
             MapErrorKind::Parse,
             format!("map JSON parse error at byte {}: {}", self.pos, msg),
+            crate::diag::Site::at(line, col, "map-file")
+                .with_byte_offset(self.pos as u64),
         )
     }
 
@@ -2225,12 +2271,17 @@ fn segment_from_json(v: &Json) -> Result<Segment, MapError> {
         .and_then(|x| x.as_u32())
         .ok_or_else(|| missing("gen.line_end"))?;
     if gen_col_end < gen_col_start || gen_line_end < gen_line {
-        return Err(MapError::new(
+        // G-24: the segment's generated position is a real
+        // position — carry it structured. The map format stores
+        // generated columns 0-based; Site columns are 1-based
+        // (G-23 rule), so the span start converts with +1.
+        return Err(MapError::with_site(
             MapErrorKind::Parse,
             format!(
                 "segment at generated line {} has an inverted span (col {}..{} / lines {}..{})",
                 gen_line, gen_col_start, gen_col_end, gen_line, gen_line_end
             ),
+            crate::diag::Site::at(gen_line, gen_col_start.saturating_add(1), "generated-segment"),
         ));
     }
     let src = v.get("src").ok_or_else(|| missing("src"))?;
@@ -2239,12 +2290,16 @@ fn segment_from_json(v: &Json) -> Result<Segment, MapError> {
         .and_then(|x| x.as_u32())
         .ok_or_else(|| missing("src.source"))?;
     if src_source_raw > u16::MAX as u32 {
-        return Err(MapError::new(
+        // G-24: same generated-segment site as the inverted-span
+        // error above (the out-of-range src.source value stays
+        // in the message, per muse 34726).
+        return Err(MapError::with_site(
             MapErrorKind::Parse,
             format!(
                 "segment at generated line {} has src.source {} (exceeds the u16 source-index range)",
                 gen_line, src_source_raw
             ),
+            crate::diag::Site::at(gen_line, gen_col_start.saturating_add(1), "generated-segment"),
         ));
     }
     let src_source = src_source_raw as u16;
