@@ -201,3 +201,13 @@ Both are recorded here as known gaps for a future cluster, not
 as defects: there is no reachable-trigger evidence and no
 ruling. If either is ever probed, the same 256-limit shape
 (a shared counter, a clean diagnostic, rc=1) applies.
+
+Resolution (G-27, muse 35268): both shapes were probed and
+both abort on the baseline (statement nesting at ~850-1700
+levels depending on the construct, match patterns at
+~3000-3500), so the gap is closed, not merely recorded: the
+shared P064 counter now covers indented blocks (parse_block)
+and pattern groups (parse_pattern_atom), same limit 256,
+same diagnostic, rc=1. Class-in-class nesting stays out of
+scope: it is rejected early with PSA-P006 at depth 2 and
+never aborts.

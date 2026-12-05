@@ -391,3 +391,7 @@ text).
   additions are checked (OBS-2, bad-map on overflow); statement
   and match-pattern nesting are recorded as known gaps, not
   covered by the 256 limit.
+- G-27 (muse 35268): the same P064 counter now also bounds
+  statement nesting (one level per indented block) and
+  match-pattern nesting (one level per bracketed or
+  parenthesised group); the G-26 known gap is closed.

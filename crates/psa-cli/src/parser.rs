@@ -33,6 +33,13 @@ pub struct Parser {
     /// so a skipped decrement on an error path is harmless (and
     /// parse_expr restores the entry depth on every return path
     /// anyway).
+    /// G-27: the same counter also bounds statement nesting
+    /// (parse_block: one level per indented block) and match-pattern
+    /// nesting (parse_pattern_atom: one level per bracketed or
+    /// parenthesised group). Statement nesting overflows in a
+    /// post-parse walk and pattern nesting overflows in the parser
+    /// itself (G-27 survey), so both are intercepted here, before
+    /// the AST exists, with the same P064 diagnostic and limit.
     depth: usize,
     /// G-26: the .psa line of the f-string field this sub-parser
     /// lexes (`None` for the main parser). The fragment's tokens
@@ -513,7 +520,29 @@ impl Parser {
 
     /// After a colon: either an indented block or a single simple statement
     /// on the same line (v0.1 supports the block form; one-liners too).
+    /// G-27: statement nesting shares the G-26 depth counter. Each
+    /// indented block is one AST level: bump on entry, restore on exit
+    /// (all paths, like parse_expr), so sibling blocks never
+    /// accumulate each other's depth. The colon just consumed ends
+    /// the compound statement's header; its anchor sites the
+    /// diagnostic at the offending statement. One-line suites do not
+    /// nest, so they take no level. Class bodies do not go through
+    /// here (parse_class has its own loop, and class-in-class nesting
+    /// is rejected early with PSA-P006, never abort-reachable).
     fn parse_block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        if matches!(self.peek(), Tok::Newline) {
+            let saved = self.depth;
+            let colon_anchor = anchor_of(self.prev_tok());
+            self.bump_depth(colon_anchor)?;
+            let r = self.parse_block_inner();
+            self.depth = saved;
+            r
+        } else {
+            self.parse_block_inner()
+        }
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
         if matches!(self.peek(), Tok::Newline) {
             self.bump();
             self.expect(&Tok::Indent)?;
@@ -853,16 +882,24 @@ impl Parser {
         let line = self.line();
         match self.peek().clone() {
             Tok::LBracket => {
+                // G-27: a sequence pattern is one nesting level.
+                let open_anchor = self.anchor();
                 self.bump();
+                self.bump_depth(open_anchor)?;
                 let pats = self.parse_pattern_seq(&Tok::RBracket)?;
+                self.depth -= 1;
                 Ok(Pattern::Seq(pats))
             }
             Tok::LParen => {
+                // G-27: a parenthesised pattern is one nesting level
+                // (the empty `()` takes no level: it does not recurse).
+                let open_anchor = self.anchor();
                 self.bump();
                 if matches!(self.peek(), Tok::RParen) {
                     self.bump();
                     return Ok(Pattern::Seq(Vec::new()));
                 }
+                self.bump_depth(open_anchor)?;
                 let first = self.parse_pattern()?;
                 if matches!(self.peek(), Tok::Comma) {
                     let mut pats = vec![first];
@@ -874,9 +911,11 @@ impl Parser {
                         pats.push(self.parse_pattern()?);
                     }
                     self.expect(&Tok::RParen)?;
+                    self.depth -= 1;
                     return Ok(Pattern::Seq(pats));
                 }
                 self.expect(&Tok::RParen)?;
+                self.depth -= 1;
                 Ok(first)
             }
             Tok::Int(v) => {
@@ -2474,4 +2513,69 @@ fn contains_continue(stmts: &[Stmt]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+
+    fn parse_src(src: &str) -> Result<Program, Diagnostic> {
+        let toks = lex(src).expect("fixture must lex");
+        Parser::new(toks).parse_program()
+    }
+
+    /// G-27: the depth tests parse ~257 nesting levels. The debug
+    /// test binary has much fatter frames than the release binary
+    /// and libtest threads only get a 2 MiB stack, so parsing runs
+    /// on a spawned 64 MiB-stack thread; the limit under test is
+    /// 256, far below what that stack holds even in debug.
+    fn parse_src_big_stack(src: String) -> Result<Program, Diagnostic> {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || parse_src(&src))
+            .expect("spawn parse thread")
+            .join()
+            .expect("parse thread must not panic")
+    }
+
+    // G-27: statement nesting shares the P064 counter: 256 nested
+    // if-blocks parse; the 257th is refused with PSA-P064.
+    #[test]
+    fn stmt_nesting_limit_p064() {
+        let ok: String = (0..256)
+            .map(|i| format!("{}if True:\n", "    ".repeat(i)))
+            .collect::<Vec<_>>()
+            .join("")
+            + &"    ".repeat(256)
+            + "x = 1\n";
+        assert!(parse_src_big_stack(ok.clone()).is_ok(), "256 nested ifs must parse");
+        let deep: String = (0..257)
+            .map(|i| format!("{}if True:\n", "    ".repeat(i)))
+            .collect::<Vec<_>>()
+            .join("")
+            + &"    ".repeat(257)
+            + "x = 1\n";
+        let err = parse_src_big_stack(deep).expect_err("257 nested ifs must be refused");
+        assert_eq!(err.code, "PSA-P064");
+    }
+
+    // G-27: match-pattern nesting shares the P064 counter: 256
+    // nested paren groups parse; the 257th is refused with PSA-P064.
+    #[test]
+    fn pattern_nesting_limit_p064() {
+        let ok = format!(
+            "x = 1\nmatch x:\n    case {}1{}:\n        y = 2\n",
+            "(".repeat(256),
+            ")".repeat(256)
+        );
+        assert!(parse_src_big_stack(ok.clone()).is_ok(), "256 nested paren patterns must parse");
+        let deep = format!(
+            "x = 1\nmatch x:\n    case {}1{}:\n        y = 2\n",
+            "(".repeat(257),
+            ")".repeat(257)
+        );
+        let err = parse_src_big_stack(deep).expect_err("257 nested paren patterns must be refused");
+        assert_eq!(err.code, "PSA-P064");
+    }
 }
