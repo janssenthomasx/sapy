@@ -319,6 +319,12 @@ pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
     ("PSA-H003", "cannot-run-host", "the sla binary could not be started", "set PSA_SLA to the sla binary"),
     ("PSA-H003", "host-output-missing", "the host reported success but produced no output.bin", "re-run with --no-cache; if it still happens, run the sla command by hand and check .sa_cache/build-exe"),
     ("PSA-H003", "host-pipeline-failed", "the sla/sa host pipeline failed", "run `psa emit` on the source to inspect the generated code; if it looks right, the failure is below psa"),
+    ("PSA-H012", "io-error", "the source map file could not be read", "check the map path exists and is readable by psa"),
+    ("PSA-H012", "bad-map", "the source map file could not be parsed", "the map file is not a valid .psa-map.json; re-generate it with psa check or psa build-exe"),
+    ("PSA-H012", "unsupported-version", "the source map version is not supported by this psa", "re-generate the map with the current psa; the map was written by another map format version"),
+    ("PSA-H012", "stale-map", "the source map is stale: a source file changed since the map was written", "re-generate the map; a source file changed since the map was written"),
+    ("PSA-H012", "not-in-map", "the queried source file is not listed in the source map", "check the --psa file path matches a source listed in the map"),
+    ("PSA-H012", "source-index-out-of-range", "a resolved source index exceeds the map format's range", "the map lists more sources than the map format can index; split the build so no single map exceeds 65535 sources"),
 ];
 
 impl Diagnostic {

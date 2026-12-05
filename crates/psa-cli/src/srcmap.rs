@@ -1422,6 +1422,10 @@ pub enum MapErrorKind {
     UnsupportedVersion,
     StaleMap,
     NotInMap,
+    /// A resolved source index exceeds the map format's range
+    /// (u16): reachable only for maps with more than 65535
+    /// sources (G-15; aligned with the other map failures).
+    SourceIndexOutOfRange,
 }
 
 #[derive(Debug, Clone)]
@@ -1442,6 +1446,7 @@ impl MapError {
             MapErrorKind::UnsupportedVersion => "unsupported-version",
             MapErrorKind::StaleMap => "stale-map",
             MapErrorKind::NotInMap => "not-in-map",
+            MapErrorKind::SourceIndexOutOfRange => "source-index-out-of-range",
         }
     }
 }

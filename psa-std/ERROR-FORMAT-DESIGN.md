@@ -132,14 +132,17 @@ for both the runtime hint and `psa explain`:
   `not-a-psa-file`, `runtime-file-foreign`.
 - `PSA-H003` — three pipeline rules: `cannot-run-host`,
   `host-output-missing`, `host-pipeline-failed`.
+- `PSA-H012` — six map rules (G-15): `io-error`, `bad-map`,
+  `unsupported-version`, `stale-map`, `not-in-map`,
+  `source-index-out-of-range`.
 - `PSA-H004`–`PSA-H011` — one rule each (import / module
   failures), listed in `main.rs` `SPECIAL_CODES` next to their
   summaries; their rules already match the runtime strings.
 
 `Diagnostic::host` attaches the hint from `HOST_RULES`
 automatically; call sites must not repeat the hint inline.
-`psa explain PSA-H002` / `PSA-H003` lists all of the code's
-rules; `psa explain <rule>` resolves a single rule.
+`psa explain PSA-H002` / `PSA-H003` / `PSA-H012` lists all of
+the code's rules; `psa explain <rule>` resolves a single rule.
 
 ### 3.5 Host-pipeline diagnostics
 

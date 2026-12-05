@@ -1996,8 +1996,8 @@ const SPECIAL_CODES: &[(&str, &str, &str)] = &[
     ("PSA-E9000", "unclassified-emit-error", "an emit error whose message is not in the registry yet"),
     ("PSA-L900", "unclassified-lex-error", "a lexer error whose message is not in the registry yet"),
     ("PSA-P900", "unclassified-parse-error", "a parse error whose message is not in the registry yet"),
-    // PSA-H002/PSA-H003 are multi-rule codes and live in
-    // diag::HOST_RULES (G-01); do not re-add them here.
+    // PSA-H002/PSA-H003/PSA-H012 are multi-rule codes and live in
+    // diag::HOST_RULES (G-01/G-15); do not re-add them here.
     ("PSA-H001", "usage-error", "a command-line usage error (missing file, unknown command, bad flag value)"),
     ("PSA-H004", "circular-import", "modules import each other in a cycle"),
     ("PSA-H005", "module-top-level", "a module top level holds something other than defs, classes and literal assignments"),
@@ -2145,7 +2145,8 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
     // used to be explained under made-up rule names
     // (host-file-error / host-pipeline-error) that never appear in
     // real output. Render the real rules from diag::HOST_RULES.
-    if code == "PSA-H002" || code == "PSA-H003" {
+    // PSA-H012 (G-15, map-loc failures) is multi-rule the same way.
+    if code == "PSA-H002" || code == "PSA-H003" || code == "PSA-H012" {
         return explain_host_code(code, format);
     }
     // A rule name is a valid query too (G-01): `psa explain
@@ -2252,19 +2253,17 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
 // ---------------------------------------------------------------------
 
 fn report_map_error(e: &srcmap::MapError, format: ErrFormat) {
-    match format {
-        ErrFormat::Json => {
-            eprintln!(
-                "{{\"error\":{},\"kind\":{},\"detail\":{}}}",
-                json_str("map-loc failed"),
-                json_str(e.kind_str()),
-                json_str(&e.detail)
-            );
-        }
-        ErrFormat::Text => {
-            eprintln!("psa map-loc: {}", e);
-        }
-    }
+    // G-15 / DEF-PSA-MAPLOC-NO-DIAG-CODE: map failures carry the
+    // stable code PSA-H012 (one rule per MapErrorKind, in
+    // diag::HOST_RULES), rendered as one Diagnostic in both
+    // formats so text and JSON can never drift apart; rc stays 1.
+    // The message keeps the old kind + detail so nothing is lost.
+    let d = Diagnostic::host(
+        "PSA-H012",
+        e.kind_str(),
+        format!("map-loc: {}: {}", e.kind_str(), e.detail),
+    );
+    eprintln!("{}", d.render(format));
 }
 
 fn map_loc(args: &[String], format: ErrFormat) -> i32 {
@@ -2336,7 +2335,19 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
             }
         };
         if source_idx > u16::MAX as usize {
-            eprintln!("psa map-loc: source index {} exceeds the map format's range", source_idx);
+            // G-15: same defect shape as the other map failures
+            // (bare message, no code); reachable only for maps
+            // with more than 65535 sources. Aligned via PSA-H012.
+            report_map_error(
+                &srcmap::MapError::new(
+                    srcmap::MapErrorKind::SourceIndexOutOfRange,
+                    format!(
+                        "source index {} exceeds the map format's range",
+                        source_idx
+                    ),
+                ),
+                format,
+            );
             return 1;
         }
         let source_path = map.sources[source_idx].path.clone();
@@ -2396,8 +2407,15 @@ fn map_loc(args: &[String], format: ErrFormat) -> i32 {
     let line: u32 = match sla_spec.unwrap().parse() {
         Ok(n) if n >= 1 => n,
         _ => {
-            eprintln!("psa map-loc: --sla needs a positive integer line number");
-            return 2;
+            // G-15 / DEF-PSA-SLA-BADVALUE-BARE-RC2: bad --sla
+            // values are usage failures like bad --col values
+            // (PSA-H001, rc=2, JSON form included); the
+            // message text is unchanged.
+            usage_fail(
+                format,
+                "psa map-loc: --sla needs a positive integer line number",
+                false,
+            );
         }
     };
     let query_json = format!(

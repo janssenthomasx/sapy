@@ -376,6 +376,22 @@ assert d.get('hint'), d
     note_pass "explain $rule"
   fi
 done
+for rule in io-error bad-map unsupported-version stale-map not-in-map source-index-out-of-range; do
+  if ! "$PSA" explain "$rule" 2>/dev/null | grep -qF "PSA-H012 ($rule)"; then
+    note_fail "explain $rule: text form lacks PSA-H012 ($rule)"
+  elif ! "$PSA" --error-format=json explain "$rule" 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H012', d
+assert d['rule']=='$rule', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "explain $rule: JSON form mismatch"
+  else
+    note_pass "explain $rule"
+  fi
+done
 # code-level: the whole rule list, text + JSON (NDJSON, one object per rule)
 if ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "PSA-H002 (6 rules)"; then
   note_fail "explain PSA-H002: text form lacks rule list"
@@ -404,6 +420,20 @@ assert all(r['code']=='PSA-H003' and r.get('hint') for r in rows), rows
   note_fail "explain PSA-H003: JSON rule list mismatch"
 else
   note_pass "explain PSA-H003 rule list"
+fi
+if ! "$PSA" explain PSA-H012 2>/dev/null | grep -qF "PSA-H012 (6 rules)"; then
+  note_fail "explain PSA-H012: text form lacks rule list"
+elif ! "$PSA" explain PSA-H012 2>/dev/null | grep -qF "stale-map: the source map is stale"; then
+  note_fail "explain PSA-H012: text form lacks stale-map"
+elif ! "$PSA" --error-format=json explain PSA-H012 2>/dev/null | python3 -c "
+import json,sys
+rows=[json.loads(l) for l in sys.stdin if l.strip()]
+assert [r['rule'] for r in rows]==['io-error','bad-map','unsupported-version','stale-map','not-in-map','source-index-out-of-range'], rows
+assert all(r['code']=='PSA-H012' and r.get('hint') for r in rows), rows
+"; then
+  note_fail "explain PSA-H012: JSON rule list mismatch"
+else
+  note_pass "explain PSA-H012 rule list"
 fi
 # the old made-up rule names fail loudly now
 if "$PSA" explain host-file-error >/dev/null 2>&1; then
@@ -471,6 +501,67 @@ printf 'x = 1\n' > /tmp/diag_map.psa
 "$PSA" emit /tmp/diag_map.psa --map-out /tmp/diag_map.json >/dev/null 2>&1
 check_usage_fail "usage map-loc-bad-psa" "--psa needs <file>:<line>" 0 map-loc /tmp/diag_map.json --psa foo
 check_usage_fail "usage map-loc-bad-line" "bad psa line" 0 map-loc /tmp/diag_map.json --psa a:0
+# G-15 / DEF-PSA-SLA-BADVALUE-BARE-RC2: bad --sla values are usage
+# failures like bad --col values (PSA-H001, rc=2); the map must be
+# valid first, since --sla is validated after the map is read.
+check_usage_fail "usage map-loc-bad-sla-zero" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla 0
+check_usage_fail "usage map-loc-bad-sla-alpha" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla abc
+# map-loc failures (G-15 / DEF-PSA-MAPLOC-NO-DIAG-CODE): PSA-H012, rc=1, text + JSON.
+# check_map_error <label> <rule> <substring> [psa args...]
+# Text: first line error[PSA-H012]:, the substring, a hint: line.
+# JSON (--error-format=json prepended): exactly one object, code PSA-H012,
+# rule <rule>, kind host, non-empty hint.
+# NOTE: the sixth H012 rule (source-index-out-of-range) has no black-box
+# case here on purpose: reaching it needs a map with more than 65535
+# sources, and probing showed the map reader spins at ~100% CPU for
+# minutes on a 3.6 MB / 65537-source map (pre-existing parser behaviour,
+# untouched by this change), so such a fixture would hang the suite.
+# The rule is covered by the explain PSA-H012 rule-list check below,
+# and the branch routes through the same report_map_error helper.
+check_map_error() {
+  local label="$1" rule="$2" want="$3"; shift 3
+  "$PSA" "$@" >/dev/null 2>/tmp/diag_m.err; local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_m.err | grep -qF "error[PSA-H012]:"; then
+    note_fail "$label: text first line lacks error[PSA-H012]: $(head -1 /tmp/diag_m.err)"
+  elif ! grep -qF -- "$want" /tmp/diag_m.err; then
+    note_fail "$label: text lacks '$want'"
+  elif ! grep -q "^hint:" /tmp/diag_m.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif ! { "$PSA" --error-format=json "$@" >/dev/null 2>/tmp/diag_mj.err; [ "$?" = 1 ]; }; then
+    note_fail "$label: JSON rc is not 1"
+  elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_mj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='PSA-H012', d
+assert d['rule']=='$rule', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_mj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+check_map_error "map-loc io-error" "io-error" "cannot read" map-loc /tmp/diag_nope.json --psa ok.psa:1
+printf 'not json{' > /tmp/diag_badmap.json
+check_map_error "map-loc bad-map" "bad-map" "map JSON parse error" map-loc /tmp/diag_badmap.json --psa ok.psa:1
+python3 -c "
+import json
+m=json.load(open('/tmp/diag_map.json'))
+m['version']=2
+json.dump(m,open('/tmp/diag_ver2.json','w'))
+"
+check_map_error "map-loc unsupported-version" "unsupported-version" "unsupported map version 2" map-loc /tmp/diag_ver2.json --psa ok.psa:1
+cp /tmp/diag_map.psa /tmp/diag_stale.psa
+"$PSA" emit /tmp/diag_stale.psa --map-out /tmp/diag_stale.json >/dev/null 2>&1
+printf 'x = 2\n' >> /tmp/diag_stale.psa
+check_map_error "map-loc stale-map" "stale-map" "sha256 mismatch" map-loc /tmp/diag_stale.json --psa /tmp/diag_stale.psa:1
+check_map_error "map-loc not-in-map" "not-in-map" "is not in this map" map-loc /tmp/diag_map.json --psa /tmp/diag_other.psa:1
 # --no-cache refusal is NOT a usage failure (contract, rc=1).
 "$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
 if [ "$nc_rc" != 1 ]; then
