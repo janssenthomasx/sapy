@@ -513,11 +513,11 @@ check_usage_fail "usage map-loc-bad-sla-alpha" "--sla needs a positive integer" 
 # rule <rule>, kind host, non-empty hint.
 # NOTE: the sixth H012 rule (source-index-out-of-range) has no black-box
 # case here on purpose: reaching it needs a map with more than 65535
-# sources, and probing showed the map reader spins at ~100% CPU for
-# minutes on a 3.6 MB / 65537-source map (pre-existing parser behaviour,
-# untouched by this change), so such a fixture would hang the suite.
-# The rule is covered by the explain PSA-H012 rule-list check below,
-# and the branch routes through the same report_map_error helper.
+# sources, and generating such a fixture in the suite is out of scope.
+# (G-16 fixed the parser spin that used to make a 3.6 MB / 65537-source
+# probe hang; the rule is covered by the explain PSA-H012 rule-list
+# check below, and the branch routes through the same report_map_error
+# helper.)
 check_map_error() {
   local label="$1" rule="$2" want="$3"; shift 3
   "$PSA" "$@" >/dev/null 2>/tmp/diag_m.err; local rc=$?
@@ -562,6 +562,18 @@ cp /tmp/diag_map.psa /tmp/diag_stale.psa
 printf 'x = 2\n' >> /tmp/diag_stale.psa
 check_map_error "map-loc stale-map" "stale-map" "sha256 mismatch" map-loc /tmp/diag_stale.json --psa /tmp/diag_stale.psa:1
 check_map_error "map-loc not-in-map" "not-in-map" "is not in this map" map-loc /tmp/diag_map.json --psa /tmp/diag_other.psa:1
+# G-16 (DEF-PSA-SRCMAP-QUADRATIC-UTF8): illegal UTF-8 in a map is still
+# rejected loudly as bad-map (H012, rc=1), with the byte offset of the
+# first invalid byte. The probe file is built byte-exact: the 0xFF byte
+# sits at offset 46, so the position is pinned, not approximate.
+python3 -c 'open("/tmp/diag_badutf8.json","wb").write(b"{\"version\": 1, \"sources\": [\"ok.psa\"], \"bad\": \"\xff\"}")'
+check_map_error "map-loc bad-utf8" "bad-map" "map JSON parse error at byte 46" map-loc /tmp/diag_badutf8.json --psa ok.psa:1
+# G-16 (D): a map over the size guardrail is rejected loudly (bad-map,
+# H012, rc=1) instead of being parsed. MAX_MAP_BYTES is 16 MiB; the
+# fixture is one byte over. Content is NUL bytes (valid UTF-8); the size
+# check fires before any parsing.
+head -c 16777217 /dev/zero > /tmp/diag_bigmap.json
+check_map_error "map-loc map-too-large" "bad-map" "map file is too large" map-loc /tmp/diag_bigmap.json --psa ok.psa:1
 # --no-cache refusal is NOT a usage failure (contract, rc=1).
 "$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
 if [ "$nc_rc" != 1 ]; then

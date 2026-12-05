@@ -76,6 +76,12 @@ pub const PRELUDE_SOURCE_ID: &str = "psa 1.0.0 (emitter prelude)";
 /// Map format version (design §3.3). Readers reject anything else.
 pub const MAP_VERSION: u32 = 1;
 
+/// Maximum map file size accepted by `read_from` (G-16, guardrail D).
+/// Maps above this are rejected loudly instead of being parsed.
+/// Must stay above the 3.6 MB / 65,537-source regression case, which
+/// has to go through the fixed (linear) parser, not this guardrail.
+const MAX_MAP_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The `generator` string stamped on every map we write.
 pub const GENERATOR: &str = "psa 1.0.0";
 
@@ -1604,13 +1610,42 @@ impl SourceMap {
     /// Sources are NOT verified here — use `load` for the
     /// verifying read.
     pub fn read_from(path: &Path) -> Result<SourceMap, MapError> {
-        let text = std::fs::read_to_string(path).map_err(|e| {
+        // G-16 (D): loud-rejection guardrail for absurdly large maps.
+        // Check the size before reading so a huge file is refused
+        // without being loaded. A metadata failure (e.g. missing file)
+        // falls through to the read below, which reports io-error.
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > MAX_MAP_BYTES {
+                return Err(MapError::new(
+                    MapErrorKind::Parse,
+                    format!(
+                        "map file is too large ({} bytes, limit {} bytes); refusing to parse",
+                        meta.len(),
+                        MAX_MAP_BYTES
+                    ),
+                ));
+            }
+        }
+        // G-16 (A): validate the whole document as UTF-8 exactly once.
+        // The old read_to_string did this too, but its error carried no
+        // byte offset; report the first invalid byte via valid_up_to so
+        // the diagnostic keeps its position (code H012, rc 1 unchanged).
+        let bytes = std::fs::read(path).map_err(|e| {
             MapError::new(
                 MapErrorKind::Io,
                 format!("cannot read {}: {}", path.display(), e),
             )
         })?;
-        SourceMap::from_json(&text)
+        let text = std::str::from_utf8(&bytes).map_err(|e| {
+            MapError::new(
+                MapErrorKind::Parse,
+                format!(
+                    "map JSON parse error at byte {}: invalid UTF-8 in string",
+                    e.valid_up_to()
+                ),
+            )
+        })?;
+        SourceMap::from_json(text)
     }
 
     /// Read, parse and verify a map file: every source that can
@@ -1856,9 +1891,28 @@ impl<'a> JsonParser<'a> {
                     }
                 }
                 _ => {
-                    // Copy one UTF-8 character verbatim.
-                    let rest = &self.src[self.pos..];
-                    let s = std::str::from_utf8(rest)
+                    // Copy one UTF-8 character verbatim. The whole
+                    // document was validated once at entry (read_from),
+                    // so the bytes here are valid UTF-8; decode just
+                    // this one character instead of re-validating the
+                    // rest of the document on every character (that was
+                    // O(N) per char, O(N^2) total — DEF-PSA-SRCMAP-
+                    // QUADRATIC-UTF8, G-16). The length comes from the
+                    // lead byte; the tiny slice is re-checked so a
+                    // broken invariant degrades to the same error
+                    // instead of a panic.
+                    let lead = self.src[self.pos];
+                    let len = match lead {
+                        0x00..=0x7F => 1,
+                        0xC0..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF7 => 4,
+                        _ => 1, // continuation / invalid lead: the check below fails
+                    };
+                    if self.pos + len > self.src.len() {
+                        return Err(self.err("invalid UTF-8 in string"));
+                    }
+                    let s = std::str::from_utf8(&self.src[self.pos..self.pos + len])
                         .map_err(|_| self.err("invalid UTF-8 in string"))?;
                     let ch = s.chars().next().unwrap();
                     out.push(ch);
