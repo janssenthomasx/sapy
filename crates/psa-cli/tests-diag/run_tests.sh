@@ -883,6 +883,112 @@ else
   note_pass "no-cache emit json refusal"
 fi
 
+# G-22 / G18-06: emit to a closed pipe is a clean host diagnostic
+# (PSA-H014, rule broken-pipe, rc=1), never a Rust panic (rc=101).
+# check_broken_pipe <label> [psa args...]: stdout is piped to
+# `head -c 10`, which reads 10 bytes then exits. The fixture emits
+# ~268 KiB of .sla, far over the 64 KiB pipe buffer, so the writer
+# must block on a full buffer once the reader is gone and the next
+# write fails with EPIPE deterministically. (A small fixture is NOT
+# enough: the 587-byte ok.psa output can land whole in the buffer
+# before the reader exits, and the old binary then returned rc=0.)
+# Text: rc=1, first line error[PSA-H014]:, the write-failure message
+# with the Broken pipe cause, a hint: line, no "panicked" text.
+# JSON (--error-format=json prepended): exactly one object, code
+# PSA-H014, rule broken-pipe, kind host, non-empty hint.
+check_broken_pipe() {
+  local label="$1"; shift
+  "$PSA" "$@" 2>/tmp/diag_b.err | head -c 10 >/dev/null; local rc=${PIPESTATUS[0]}
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_b.err | grep -qF "error[PSA-H014]:"; then
+    note_fail "$label: text first line lacks error[PSA-H014]: $(head -1 /tmp/diag_b.err)"
+  elif ! grep -qF "cannot write the generated SLA to stdout" /tmp/diag_b.err; then
+    note_fail "$label: text lacks the write-failure message"
+  elif ! grep -qF "Broken pipe" /tmp/diag_b.err; then
+    note_fail "$label: text lacks the Broken pipe cause"
+  elif ! grep -q "^hint:" /tmp/diag_b.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif grep -q "panicked" /tmp/diag_b.err; then
+    note_fail "$label: Rust panic leaked into stderr"
+  elif ! { "$PSA" --error-format=json "$@" 2>/tmp/diag_bj.err | head -c 10 >/dev/null; [ "${PIPESTATUS[0]}" = 1 ]; }; then
+    note_fail "$label: JSON rc is not 1"
+  elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_bj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='PSA-H014', d
+assert d['rule']=='broken-pipe', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+    note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_bj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+mkdir -p /tmp/diag_g22
+cp cases/ok_lambda_capture.psa /tmp/diag_g22/ok.psa
+# Broken-pipe fixture: 10000 plain assignments emit ~268 KiB of .sla
+# (see the check_broken_pipe comment); generated, not checked in.
+python3 -c "open('/tmp/diag_g22/big.psa','w').write(''.join(f'v{i} = {i}\n' for i in range(10000)))"
+check_broken_pipe "emit broken-pipe" emit /tmp/diag_g22/big.psa
+check_broken_pipe "emit broken-pipe map-out" emit /tmp/diag_g22/big.psa --map-out /tmp/diag_g22/big.psa-map.json
+# G-22 / ruling (3): a failed stdout write skips the runtime sibling
+# and the --map-out file (fail-fast): no artifact may point at
+# output that was never delivered. The control emit to a file proves
+# the fixture would have produced both files on success.
+rm -rf /tmp/diag_g22skip; mkdir -p /tmp/diag_g22skip
+cp /tmp/diag_g22/big.psa /tmp/diag_g22skip/ok.psa
+"$PSA" emit /tmp/diag_g22skip/ok.psa --map-out /tmp/diag_g22skip/ok.psa-map.json 2>/tmp/diag_bs.err | head -c 10 >/dev/null; bs_rc=${PIPESTATUS[0]}
+if [ "$bs_rc" != 1 ]; then
+  note_fail "emit broken-pipe skips sibling+map: rc=$bs_rc, want 1"
+elif [ -e /tmp/diag_g22skip/psa_runtime.sla ]; then
+  note_fail "emit broken-pipe skips sibling+map: runtime sibling was written"
+elif [ -e /tmp/diag_g22skip/ok.psa-map.json ]; then
+  note_fail "emit broken-pipe skips sibling+map: map file was written"
+else
+  "$PSA" emit /tmp/diag_g22skip/ok.psa --map-out /tmp/diag_g22skip/ok.psa-map.json >/tmp/diag_g22skip/ok.sla 2>/tmp/diag_bs2.err; bs2_rc=$?
+  if [ "$bs2_rc" != 0 ]; then
+    note_fail "emit broken-pipe skips sibling+map: control emit rc=$bs2_rc, want 0"
+  elif [ ! -e /tmp/diag_g22skip/psa_runtime.sla ] || [ ! -e /tmp/diag_g22skip/ok.psa-map.json ]; then
+    note_fail "emit broken-pipe skips sibling+map: control emit did not write sibling+map"
+  else
+    note_pass "emit broken-pipe skips sibling+map"
+  fi
+fi
+# G-22: the broken-pipe diagnostic has its own code PSA-H014 (one rule).
+if ! "$PSA" explain broken-pipe 2>/dev/null | grep -qF "PSA-H014 (broken-pipe)"; then
+  note_fail "explain broken-pipe: text form lacks PSA-H014 (broken-pipe)"
+elif ! "$PSA" --error-format=json explain broken-pipe 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H014', d
+assert d['rule']=='broken-pipe', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+  note_fail "explain broken-pipe: JSON form mismatch"
+else
+  note_pass "explain broken-pipe"
+fi
+if ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "PSA-H014 (1 rules)"; then
+  note_fail "explain PSA-H014: text form lacks rule list"
+elif ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "broken-pipe: the generated SLA could not be written to stdout"; then
+  note_fail "explain PSA-H014: text form lacks broken-pipe"
+elif ! "$PSA" --error-format=json explain PSA-H014 2>/dev/null | python3 -c "
+import json,sys
+rows=[json.loads(l) for l in sys.stdin if l.strip()]
+assert [r['rule'] for r in rows]==['broken-pipe'], rows
+assert all(r['code']=='PSA-H014' and r.get('hint') for r in rows), rows
+"; then
+  note_fail "explain PSA-H014: JSON rule list mismatch"
+else
+  note_pass "explain PSA-H014 rule list"
+fi
+
 echo "----"
 if [ "$FAIL" = 0 ]; then
   echo "ALL PASS ($PASSN checks)"

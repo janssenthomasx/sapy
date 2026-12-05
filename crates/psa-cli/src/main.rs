@@ -379,7 +379,24 @@ fn run(
         // `emit` keeps its stdout-pipeline semantics: the SLA
         // goes to stdout and no map file is written unless
         // --map-out explicitly asks for one.
-        print!("{}", sla_src);
+        // G-22 / G18-06: print! panics on a closed pipe (rc=101,
+        // "failed printing to stdout: Broken pipe"); write
+        // explicitly instead and report the failure as a clean
+        // host diagnostic (PSA-H014, rc=1). On a stdout failure
+        // return here (fail-fast): the runtime sibling and the
+        // --map-out file must not be written, or they would point
+        // at output that was never delivered.
+        {
+            use std::io::Write;
+            let mut so = std::io::stdout().lock();
+            if let Err(e) = so.write_all(sla_src.as_bytes()).and_then(|_| so.flush()) {
+                return Err(Diagnostic::host(
+                    "PSA-H014",
+                    "broken-pipe",
+                    format!("cannot write the generated SLA to stdout: {}", e),
+                ));
+            }
+        }
         // Stage B: `emit` also lands the runtime module beside
         // the source, so the printed program's @import resolves
         // when the text is saved next to it.
@@ -2116,7 +2133,8 @@ const SPECIAL_CODES: &[(&str, &str, &str)] = &[
     ("PSA-P900", "unclassified-parse-error", "a parse error whose message is not in the registry yet"),
     // PSA-H002/PSA-H003/PSA-H012 are multi-rule codes and live in
     // diag::HOST_RULES (G-01/G-15); PSA-H013 has one rule but lives
-    // there too (G-17). Do not re-add them here.
+    // there too (G-17), as does PSA-H014 (G-22). Do not re-add them
+    // here.
     ("PSA-H001", "usage-error", "a command-line usage error (missing file, unknown command, bad flag value)"),
     ("PSA-H004", "circular-import", "modules import each other in a cycle"),
     ("PSA-H005", "module-top-level", "a module top level holds something other than defs, classes and literal assignments"),
@@ -2309,8 +2327,8 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
     // real output. Render the real rules from diag::HOST_RULES.
     // PSA-H012 (G-15, map-loc failures) is multi-rule the same way.
     // PSA-H013 (G-17) has one rule but lives in HOST_RULES too, so
-    // it renders through the same list path.
-    if code == "PSA-H002" || code == "PSA-H003" || code == "PSA-H012" || code == "PSA-H013" {
+    // it renders through the same list path; PSA-H014 (G-22) likewise.
+    if code == "PSA-H002" || code == "PSA-H003" || code == "PSA-H012" || code == "PSA-H013" || code == "PSA-H014" {
         return explain_host_code(code, format);
     }
     // A rule name is a valid query too (G-01): `psa explain
