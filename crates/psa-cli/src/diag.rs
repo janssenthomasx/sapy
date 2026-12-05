@@ -993,7 +993,7 @@ mod tests {
             Kind::Parse,
             1,
             "found-token",
-            "expression is nested too deeply (depth 257 exceeds the maximum of 256)",
+            "nesting is too deep (depth 257 exceeds the maximum of 256)",
         );
         assert_eq!(d.code, "PSA-P064");
         assert_eq!(d.rule, "expression-nesting-too-deep");
@@ -1005,7 +1005,7 @@ mod tests {
         );
         assert_eq!(
             d.message,
-            "expression is nested too deeply (depth 257 exceeds the maximum of 256)"
+            "nesting is too deep (depth 257 exceeds the maximum of 256)"
         );
         assert!(d.render_text().contains("hint:"), "text lacks hint:");
         assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");

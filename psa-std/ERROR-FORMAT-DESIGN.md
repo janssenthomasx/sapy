@@ -395,3 +395,8 @@ text).
   statement nesting (one level per indented block) and
   match-pattern nesting (one level per bracketed or
   parenthesised group); the G-26 known gap is closed.
+- G-28 (muse 35361): P064 wording generalised -- the message and
+  hint now cover expression, statement and match-pattern nesting
+  alike ("nesting is too deep"; hint "break the nesting into
+  smaller pieces ..."); code PSA-P064, rule
+  expression-nesting-too-deep, limit 256 and rc=1 unchanged.

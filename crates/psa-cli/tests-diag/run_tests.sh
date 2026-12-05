@@ -1258,7 +1258,7 @@ fi
 # the new code explains, by code and by rule name, in both forms.
 if ! "$PSA" explain PSA-P064 2>/dev/null | grep -qF "PSA-P064 (expression-nesting-too-deep)"; then
   note_fail "explain PSA-P064: text form lacks PSA-P064 (expression-nesting-too-deep)"
-elif ! "$PSA" explain PSA-P064 2>/dev/null | grep -qF "message template: expression is nested too deeply (depth {} exceeds the maximum of {})"; then
+elif ! "$PSA" explain PSA-P064 2>/dev/null | grep -qF "message template: nesting is too deep (depth {} exceeds the maximum of {})"; then
   note_fail "explain PSA-P064: text form lacks the message template"
 # (rule names do not resolve for compile-time codes -- explain
 # takes the code only; host rules are the exception. Verified

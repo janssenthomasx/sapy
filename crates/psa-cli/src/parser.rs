@@ -196,7 +196,7 @@ impl Parser {
             let actual = self.depth;
             self.depth -= 1;
             let msg = format!(
-                "expression is nested too deeply (depth {} exceeds the maximum of {})",
+                "nesting is too deep (depth {} exceeds the maximum of {})",
                 actual, MAX_EXPR_DEPTH
             );
             return Err(match self.fstr_line {
