@@ -2024,7 +2024,8 @@ const SPECIAL_CODES: &[(&str, &str, &str)] = &[
 /// `psa explain <code>`: look a code up in the panic table or the
 /// compile registry and print what it means and how to fix it.
 /// Accepts 77069, PSA-R77069, PSA-E1001, PSA-L014, PSA-H003 forms.
-/// Unknown codes fail loudly (exit 1).
+/// Unknown codes fail loudly as a usage-class failure
+/// (PSA-H001, exit 2).
 fn explain(arg: &str, format: ErrFormat) -> i32 {
     let a = arg.trim().to_ascii_uppercase();
     let digits: Option<String> = if let Some(rest) = a.strip_prefix("PSA-R") {
@@ -2037,10 +2038,15 @@ fn explain(arg: &str, format: ErrFormat) -> i32 {
     if let Some(d) = digits {
         return match d.parse::<u32>() {
             Ok(n) => explain_panic(n, format),
-            Err(_) => {
-                eprintln!("psa explain: `{}` is not a valid panic code", arg);
-                1
-            }
+            // G-20: an unparseable panic code is a usage-class
+            // failure (PSA-H001, rc=2), rendered as one diagnostic
+            // in both formats -- the old bare eprintln gave JSON
+            // consumers non-JSON stderr.
+            Err(_) => usage_fail(
+                format,
+                &format!("psa explain: `{}` is not a valid panic code", arg),
+                false,
+            ),
         };
     }
     explain_compile(&a, arg, format)
@@ -2049,7 +2055,29 @@ fn explain(arg: &str, format: ErrFormat) -> i32 {
 fn explain_panic(n: u32, format: ErrFormat) -> i32 {
     match panic_codes::lookup_panic(n) {
         Some(info) if info.reserved => {
-            println!("panic {} - reserved: {}", n, info.summary);
+            // G-20 (G18-07a): JSON mode prints one diagnostic
+            // object (was plain text, like the text mode). Text
+            // mode is unchanged.
+            if format == ErrFormat::Json {
+                let d = Diagnostic {
+                    code: format!("PSA-R{}", n),
+                    rule: info.rule.to_string(),
+                    kind: diag::Kind::Runtime,
+                    file: None,
+                    sites: Vec::new(),
+                    message: format!("reserved: {}", info.summary),
+                    note: None,
+                    hint: None,
+                    category: Some(info.category.to_string()),
+                    cp_surface: info.cp_surface.map(|s| s.to_string()),
+                    shown_as: None,
+                    host: None,
+                    mapping: None,
+                };
+                println!("{}", d.render_json());
+            } else {
+                println!("panic {} - reserved: {}", n, info.summary);
+            }
             0
         }
         Some(info) => {
@@ -2063,6 +2091,12 @@ fn explain_panic(n: u32, format: ErrFormat) -> i32 {
                     message: info.summary.to_string(),
                     note: None,
                     hint: info.fix.map(|s| s.to_string()),
+                    // G-20 (G18-07b): the JSON object carries the
+                    // category and CPython surface the text mode
+                    // already prints.
+                    category: Some(info.category.to_string()),
+                    cp_surface: info.cp_surface.map(|s| s.to_string()),
+                    shown_as: None,
                     host: None,
                     mapping: None,
                 };
@@ -2079,10 +2113,13 @@ fn explain_panic(n: u32, format: ErrFormat) -> i32 {
             }
             0
         }
-        None => {
-            eprintln!("psa explain: unknown panic code {}", n);
-            1
-        }
+        // G-20: unknown panic code is a usage-class failure
+        // (PSA-H001, rc=2) -- see explain().
+        None => usage_fail(
+            format,
+            &format!("psa explain: unknown panic code {}", n),
+            false,
+        ),
     }
 }
 
@@ -2109,6 +2146,9 @@ fn explain_host_code(code: &str, format: ErrFormat) -> i32 {
                 message: summary.to_string(),
                 note: None,
                 hint: Some(hint.to_string()),
+                category: None,
+                cp_surface: None,
+                shown_as: None,
                 host: None,
                 mapping: None,
             };
@@ -2140,6 +2180,9 @@ fn explain_host_rule(code: &str, rule: &str, summary: &str, hint: &str, format: 
             message: summary.to_string(),
             note: None,
             hint: Some(hint.to_string()),
+            category: None,
+            cp_surface: None,
+            shown_as: None,
             host: None,
             mapping: None,
         };
@@ -2179,6 +2222,23 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
         .find(|(c, _, _)| *c == code)
         .or_else(|| SPECIAL_CODES.iter().find(|(_, r, _)| *r == query.as_str()));
     if let Some((found_code, rule, summary)) = special {
+        // G-20 (G18-07d): the hint comes from the same source as
+        // the runtime diagnostic -- HOST_RULES for H004-H010 (G-19),
+        // the call-site string for H011, the usage-fail string for
+        // H001. The other special codes have no hint source.
+        let hint: Option<String> = diag::HOST_RULES
+            .iter()
+            .find(|(c, _, _, _)| *c == *found_code)
+            .map(|(_, _, _, h)| h.to_string())
+            .or_else(|| {
+                if *found_code == "PSA-H011" {
+                    Some("check that the module defines this name".to_string())
+                } else if *found_code == "PSA-H001" {
+                    Some("run `psa help` for usage".to_string())
+                } else {
+                    None
+                }
+            });
         if format == ErrFormat::Json {
             let d = Diagnostic {
                 code: found_code.to_string(),
@@ -2196,7 +2256,10 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                 sites: Vec::new(),
                 message: summary.to_string(),
                 note: None,
-                hint: None,
+                hint,
+                category: None,
+                cp_surface: None,
+                shown_as: None,
                 host: None,
                 mapping: None,
             };
@@ -2204,6 +2267,9 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
         } else {
             println!("{} ({})", found_code, rule);
             println!("  {}", summary);
+            if let Some(h) = &hint {
+                println!("  hint: {}", h);
+            }
         }
         return 0;
     }
@@ -2227,6 +2293,12 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                     message: e.pattern.to_string(),
                     note: e.note.map(|s| s.to_string()),
                     hint: e.hint.map(|s| s.to_string()),
+                    category: None,
+                    cp_surface: None,
+                    // G-20 (G18-07c): the JSON object carries
+                    // shown_as (the text `shown as:` line); the
+                    // message keeps the raw template.
+                    shown_as: e.clean.map(|s| s.to_string()),
                     host: None,
                     mapping: None,
                 };
@@ -2246,10 +2318,13 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
             }
             0
         }
-        None => {
-            eprintln!("psa explain: unknown code `{}`", original);
-            1
-        }
+        // G-20: unknown code is a usage-class failure (PSA-H001,
+        // rc=2) -- see explain().
+        None => usage_fail(
+            format,
+            &format!("psa explain: unknown code `{}`", original),
+            false,
+        ),
     }
 }
 

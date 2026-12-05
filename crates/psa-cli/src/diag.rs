@@ -101,6 +101,16 @@ pub struct Diagnostic {
     pub message: String,
     pub note: Option<String>,
     pub hint: Option<String>,
+    /// G-20 explain-only metadata: the panic family of a runtime
+    /// code (`runtime-core`, `json`, ...) and the CPython exception
+    /// it surfaces as. `None` for every real diagnostic; rendered
+    /// in JSON only.
+    pub category: Option<String>,
+    pub cp_surface: Option<String>,
+    /// G-20 explain-only: the `clean` rendering of a registry
+    /// template (the text `shown as:` line). `message` keeps the raw
+    /// template; `None` for every real diagnostic.
+    pub shown_as: Option<String>,
     /// P3: the captured host invocation behind a PSA-H003
     /// (its parsed diagnostics carry their own mappings).
     /// `None` for every non-host diagnostic.
@@ -257,6 +267,12 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
                 message,
                 note: e.note.map(|s| s.to_string()),
                 hint: e.hint.map(|s| s.to_string()),
+                category: None,
+
+                cp_surface: None,
+
+                shown_as: None,
+
                 host: None,
                 mapping: None,
             };
@@ -274,6 +290,12 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
             message: msg.to_string(),
             note: Some("this is a psa internal error, not a problem in your code".to_string()),
             hint: Some("please report this with the source file".to_string()),
+            category: None,
+
+            cp_surface: None,
+
+            shown_as: None,
+
             host: None,
             mapping: None,
         };
@@ -298,6 +320,12 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
             "this error is not in the diagnostic registry yet; please report it with the source file"
                 .to_string(),
         ),
+        category: None,
+
+        cp_surface: None,
+
+        shown_as: None,
+
         host: None,
         mapping: None,
     }
@@ -390,6 +418,12 @@ impl Diagnostic {
             message,
             note: None,
             hint,
+            category: None,
+
+            cp_surface: None,
+
+            shown_as: None,
+
             host: None,
             mapping: None,
         }
@@ -440,6 +474,12 @@ impl Diagnostic {
                 "re-bind `{}` before line {}, or bind a copy at line {}",
                 name, use_line, move_line
             )),
+            category: None,
+
+            cp_surface: None,
+
+            shown_as: None,
+
             host: None,
             mapping: None,
         }
@@ -462,6 +502,12 @@ impl Diagnostic {
             message: format!("use of `{}` after `del`", name),
             note: Some("Python raises NameError for a name used after `del`".to_string()),
             hint: Some(format!("re-bind `{}` before line {}", name, use_line)),
+            category: None,
+
+            cp_surface: None,
+
+            shown_as: None,
+
             host: None,
             mapping: None,
         }
@@ -726,6 +772,12 @@ impl Diagnostic {
         out.push_str(&format!("\"code\":{}", json_str(&self.code)));
         out.push_str(&format!(",\"rule\":{}", json_str(&self.rule)));
         out.push_str(&format!(",\"kind\":{}", json_str(self.kind.as_str())));
+        if let Some(category) = &self.category {
+            out.push_str(&format!(",\"category\":{}", json_str(category)));
+        }
+        if let Some(cp) = &self.cp_surface {
+            out.push_str(&format!(",\"cp_surface\":{}", json_str(cp)));
+        }
         if let Some(f) = &self.file {
             out.push_str(&format!(",\"file\":{}", json_str(f)));
         }
@@ -751,6 +803,9 @@ impl Diagnostic {
         }
         out.push(']');
         out.push_str(&format!(",\"message\":{}", json_str(&self.message)));
+        if let Some(shown) = &self.shown_as {
+            out.push_str(&format!(",\"shown_as\":{}", json_str(shown)));
+        }
         if let Some(host) = &self.host {
             out.push_str(&format!(",\"host\":{}", host.render_json()));
         }

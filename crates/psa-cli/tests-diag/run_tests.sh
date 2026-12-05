@@ -341,6 +341,107 @@ assert d.get('note')==want_note, d
   fi
 done < explain_cases.txt
 
+# ---- explain paths (G-20 / G18-02 + G18-07)
+# G18-02: unknown explain codes are usage-class failures
+# (PSA-H001, rc=2), rendered as one diagnostic in both formats --
+# the old bare eprintln gave JSON consumers non-JSON stderr.
+# The message text is unchanged from the old eprintln; only the
+# rendering and the exit code changed (1 -> 2). The four calls
+# live with the other usage failures below (check_usage_fail is
+# defined there); they pin text first line + substring + hint
+# line + no usage text, and the JSON single object + rc=2.
+# G18-07a: a reserved panic code prints a JSON object in JSON mode
+# (was plain text); text mode is unchanged.
+if ! "$PSA" explain 77137 2>/dev/null | grep -qF "panic 77137 - reserved: unassigned in the psa-std segment (77137-77139)"; then
+  note_fail "explain 77137: text form changed"
+elif ! "$PSA" --error-format=json explain 77137 2>/dev/null | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["code"]=="PSA-R77137", d
+assert d["rule"]=="reserved", d
+assert d["kind"]=="runtime", d
+assert d["message"].startswith("reserved:"), d
+assert d.get("category")=="reserved", d
+assert "cp_surface" not in d, d
+'; then
+  note_fail "explain 77137: JSON form mismatch"
+else
+  note_pass "explain 77137 reserved json"
+fi
+# G18-07b: panic JSON carries category + CPython surface (text
+# already prints them); a code with no CPython surface omits it.
+if ! "$PSA" --error-format=json explain 77069 2>/dev/null | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["code"]=="PSA-R77069", d
+assert d["rule"]=="attribute-not-found", d
+assert d["kind"]=="runtime", d
+assert d.get("category")=="runtime-core", d
+assert d.get("cp_surface")=="AttributeError", d
+assert d.get("hint"), d
+'; then
+  note_fail "explain 77069: JSON fields mismatch"
+else
+  note_pass "explain 77069 json fields"
+fi
+if ! "$PSA" --error-format=json explain 77030 2>/dev/null | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["code"]=="PSA-R77030", d
+assert d.get("category")=="runtime-core", d
+assert "cp_surface" not in d, d
+'; then
+  note_fail "explain 77030: JSON fields mismatch"
+else
+  note_pass "explain 77030 json fields"
+fi
+# G18-07c: registry JSON carries shown_as (the text `shown as:`
+# line); the message keeps the raw template.
+check_explain_shown_as() {
+  local code="$1" msg="$2" shown="$3"
+  if ! "$PSA" explain "$code" 2>/dev/null | grep -qF "shown as: $shown"; then
+    note_fail "explain $code: text form lacks shown as"
+  elif ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["message"]==sys.argv[1], d; assert d.get("shown_as")==sys.argv[2], d' "$msg" "$shown"; then
+    note_fail "explain $code: JSON shown_as mismatch"
+  else
+    note_pass "explain $code shown_as"
+  fi
+}
+check_explain_shown_as PSA-E5003 'function `{}` has defaults or *args/**kwargs parameters and cannot be used as a value yet (D3 v1 callable slice)' 'function `{}` has defaults or *args/**kwargs parameters and cannot be used as a value yet'
+check_explain_shown_as PSA-P001 'expected {:?}, found {:?}' 'expected {}, found {}'
+# G18-07d: SPECIAL_CODES explain carries the hint from the same
+# source as the runtime diagnostic (HOST_RULES for H004-H010, the
+# call-site string for H011, the usage-fail string for H001).
+# The other special codes have no hint source: pin the absence.
+check_special_hint() {
+  local code="$1" want="$2"
+  if ! "$PSA" explain "$code" 2>/dev/null | grep -qF "hint: $want"; then
+    note_fail "explain $code: text form lacks hint"
+  elif ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("hint")==sys.argv[1], d' "$want"; then
+    note_fail "explain $code: JSON hint mismatch"
+  else
+    note_pass "explain $code hint"
+  fi
+}
+check_special_hint PSA-H001 'run `psa help` for usage'
+check_special_hint PSA-H004 'break the cycle: move the shared definition into a third module and import it from both sides'
+check_special_hint PSA-H005 'keep module top levels to defs, classes and literal assignments; move other statements into a function'
+check_special_hint PSA-H006 'rename one of the two classes so the names no longer collide'
+check_special_hint PSA-H007 'rename the from-import or the existing definition so the names no longer collide'
+check_special_hint PSA-H008 'import the class by its plain name, or import the module and qualify the class'
+check_special_hint PSA-H009 'rename the from-import or the earlier imported name so they no longer collide'
+check_special_hint PSA-H010 'use `import <module>` and call its functions through the module instead of a from-import'
+check_special_hint PSA-H011 'check that the module defines this name'
+for code in PSA-E1001 PSA-E1002 PSA-E6009 PSA-E9000 PSA-L900 PSA-P900; do
+  if "$PSA" explain "$code" 2>/dev/null | grep -q "hint:"; then
+    note_fail "explain $code: text form unexpectedly carries a hint"
+  elif ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "hint" not in d, d'; then
+    note_fail "explain $code: JSON unexpectedly carries a hint"
+  else
+    note_pass "explain $code no-hint"
+  fi
+done
+
 # ---- import diagnostics (G-19 / G18-01): H004-H010 carry a hint
 # (HOST_RULES) in both formats. An import negative needs its module
 # files next to the main file, so these run in a scratch dir with
@@ -583,6 +684,14 @@ check_usage_fail "usage missing-file" "missing .psa file" 0 emit
 check_usage_fail "usage bad-format" "bad --error-format value" 0 --error-format=xml emit x.psa
 check_usage_fail "usage format-needs-value" "--error-format needs a value" 0 --error-format
 check_usage_fail "usage explain-missing-code" "missing code" 0 explain
+# G-20 / G18-02: unknown explain codes are usage-class failures
+# (PSA-H001, rc=2) -- see the G-20 section above for the rest of
+# the explain-path checks. The message text is unchanged from the
+# old bare eprintln; only the rendering and rc changed (1 -> 2).
+check_usage_fail "explain unknown-code" 'unknown code `PSA-ZZZZ`' 0 explain PSA-ZZZZ
+check_usage_fail "explain unknown-panic-code" "unknown panic code 99999" 0 explain 99999
+check_usage_fail "explain invalid-panic-code" "is not a valid panic code" 0 explain 99999999999999999999
+check_usage_fail "explain unknown-code-no-prefix" 'unknown code `P001`' 0 explain P001
 check_usage_fail "usage map-loc-missing-map" "missing <map.json>" 1 map-loc
 check_usage_fail "usage map-loc-both" "mutually exclusive" 0 map-loc m.json --psa a:1 --sla 2
 check_usage_fail "usage map-loc-need-one" "need exactly one of" 1 map-loc m.json

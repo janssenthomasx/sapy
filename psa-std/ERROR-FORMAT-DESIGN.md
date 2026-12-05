@@ -144,8 +144,9 @@ for both the runtime hint and `psa explain`:
   `PSA-H004`–`PSA-H010` also live in `HOST_RULES` (G-19), so
   their runtime hint comes from the table like the other host
   codes; `psa explain <rule>` resolves them through the table,
-  while `psa explain PSA-H004` still renders via `SPECIAL_CODES`
-  (the explain hint gap is G-20, not this change).
+  and `psa explain PSA-H004` renders via `SPECIAL_CODES` with
+  the hint taken from the same table (G-20); `PSA-H011` takes
+  the call-site string, `PSA-H001` the usage-fail string.
 
 `Diagnostic::host` attaches the hint from `HOST_RULES`
 automatically; call sites must not repeat the hint inline.
@@ -243,9 +244,16 @@ reserved placeholders (77137, 77138, 77139, 77145, 77147, 77159,
 accepted (`psa explain cannot-read-file`, §3.4). Text prints
 `panic N - <summary> (PSA-RN)` plus category / CPython surface
 / fix when present; JSON prints one diagnostic object
-(`kind: runtime`, empty sites). Unknown codes fail loudly
-(exit 1). Reserved entries print
-`panic N - reserved: <summary>`.
+(`kind: runtime`, empty sites) carrying `category` and
+`cp_surface` when the table has them (G-20). Registry codes
+print the raw template as `message` with the filled rendering
+in `shown_as` (G-20); text prints the same rendering as
+`shown as:`. Unknown codes fail loudly as a usage-class
+failure (PSA-H001, exit 2, one diagnostic object in both
+formats). Reserved entries print
+`panic N - reserved: <summary>` in text mode and the same as
+a JSON object (`rule: reserved`, `category: reserved`) in
+JSON mode (G-20).
 
 ### 5.4 Allocation and gaps (reserved, 2026-12-05)
 
@@ -254,7 +262,7 @@ R codes are allocated by family ranges: 770xx runtime-core,
 **reserved, not free**: 770xx has holes between the allocated
 tens; 77102–77109 and 77112–77129 are empty; the whole 772xx
 range is empty. `psa explain` rejects those numbers (unknown
-panic code, exit 1). New codes take the next free number in
+panic code, PSA-H001 usage-error, exit 2). New codes take the next free number in
 their family range; a retired number is never reused. The same
 reservation is noted in the `panic_codes.rs` header.
 
