@@ -435,6 +435,35 @@ assert all(r['code']=='PSA-H012' and r.get('hint') for r in rows), rows
 else
   note_pass "explain PSA-H012 rule list"
 fi
+# G-17: the size guardrail has its own code PSA-H013 (one rule).
+if ! "$PSA" explain map-too-large 2>/dev/null | grep -qF "PSA-H013 (map-too-large)"; then
+  note_fail "explain map-too-large: text form lacks PSA-H013 (map-too-large)"
+elif ! "$PSA" --error-format=json explain map-too-large 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H013', d
+assert d['rule']=='map-too-large', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+  note_fail "explain map-too-large: JSON form mismatch"
+else
+  note_pass "explain map-too-large"
+fi
+if ! "$PSA" explain PSA-H013 2>/dev/null | grep -qF "PSA-H013 (1 rules)"; then
+  note_fail "explain PSA-H013: text form lacks rule list"
+elif ! "$PSA" explain PSA-H013 2>/dev/null | grep -qF "map-too-large: the source map file exceeds the 16 MiB size limit"; then
+  note_fail "explain PSA-H013: text form lacks map-too-large"
+elif ! "$PSA" --error-format=json explain PSA-H013 2>/dev/null | python3 -c "
+import json,sys
+rows=[json.loads(l) for l in sys.stdin if l.strip()]
+assert [r['rule'] for r in rows]==['map-too-large'], rows
+assert all(r['code']=='PSA-H013' and r.get('hint') for r in rows), rows
+"; then
+  note_fail "explain PSA-H013: JSON rule list mismatch"
+else
+  note_pass "explain PSA-H013 rule list"
+fi
 # the old made-up rule names fail loudly now
 if "$PSA" explain host-file-error >/dev/null 2>&1; then
   note_fail "explain host-file-error: expected loud failure, got rc=0"
@@ -507,9 +536,11 @@ check_usage_fail "usage map-loc-bad-line" "bad psa line" 0 map-loc /tmp/diag_map
 check_usage_fail "usage map-loc-bad-sla-zero" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla 0
 check_usage_fail "usage map-loc-bad-sla-alpha" "--sla needs a positive integer" 0 map-loc /tmp/diag_map.json --sla abc
 # map-loc failures (G-15 / DEF-PSA-MAPLOC-NO-DIAG-CODE): PSA-H012, rc=1, text + JSON.
-# check_map_error <label> <rule> <substring> [psa args...]
-# Text: first line error[PSA-H012]:, the substring, a hint: line.
-# JSON (--error-format=json prepended): exactly one object, code PSA-H012,
+# check_map_error <label> <rule> <substring> [psa args...] pins code PSA-H012;
+# check_map_error_code <label> <code> <rule> <substring> [psa args...] pins
+# any code (G-17: the size guardrail is PSA-H013, not H012).
+# Text: first line error[<code>]:, the substring, a hint: line.
+# JSON (--error-format=json prepended): exactly one object, code <code>,
 # rule <rule>, kind host, non-empty hint.
 # NOTE: the sixth H012 rule (source-index-out-of-range) has no black-box
 # case here on purpose: reaching it needs a map with more than 65535
@@ -518,13 +549,13 @@ check_usage_fail "usage map-loc-bad-sla-alpha" "--sla needs a positive integer" 
 # probe hang; the rule is covered by the explain PSA-H012 rule-list
 # check below, and the branch routes through the same report_map_error
 # helper.)
-check_map_error() {
-  local label="$1" rule="$2" want="$3"; shift 3
+check_map_error_code() {
+  local label="$1" code="$2" rule="$3" want="$4"; shift 4
   "$PSA" "$@" >/dev/null 2>/tmp/diag_m.err; local rc=$?
   if [ "$rc" != 1 ]; then
     note_fail "$label: rc=$rc, want 1"
-  elif ! head -1 /tmp/diag_m.err | grep -qF "error[PSA-H012]:"; then
-    note_fail "$label: text first line lacks error[PSA-H012]: $(head -1 /tmp/diag_m.err)"
+  elif ! head -1 /tmp/diag_m.err | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 /tmp/diag_m.err)"
   elif ! grep -qF -- "$want" /tmp/diag_m.err; then
     note_fail "$label: text lacks '$want'"
   elif ! grep -q "^hint:" /tmp/diag_m.err; then
@@ -537,7 +568,7 @@ raw=open('/tmp/diag_mj.err').read()
 lines=[l for l in raw.splitlines() if l.strip()]
 assert len(lines)==1, lines
 d=json.loads(lines[0])
-assert d['code']=='PSA-H012', d
+assert d['code']=='$code', d
 assert d['rule']=='$rule', d
 assert d['kind']=='host', d
 assert d.get('hint'), d
@@ -546,6 +577,10 @@ assert d.get('hint'), d
   else
     note_pass "$label"
   fi
+}
+check_map_error() {
+  local label="$1" rule="$2" want="$3"; shift 3
+  check_map_error_code "$label" "PSA-H012" "$rule" "$want" "$@"
 }
 check_map_error "map-loc io-error" "io-error" "cannot read" map-loc /tmp/diag_nope.json --psa ok.psa:1
 printf 'not json{' > /tmp/diag_badmap.json
@@ -568,12 +603,13 @@ check_map_error "map-loc not-in-map" "not-in-map" "is not in this map" map-loc /
 # sits at offset 46, so the position is pinned, not approximate.
 python3 -c 'open("/tmp/diag_badutf8.json","wb").write(b"{\"version\": 1, \"sources\": [\"ok.psa\"], \"bad\": \"\xff\"}")'
 check_map_error "map-loc bad-utf8" "bad-map" "map JSON parse error at byte 46" map-loc /tmp/diag_badutf8.json --psa ok.psa:1
-# G-16 (D): a map over the size guardrail is rejected loudly (bad-map,
-# H012, rc=1) instead of being parsed. MAX_MAP_BYTES is 16 MiB; the
-# fixture is one byte over. Content is NUL bytes (valid UTF-8); the size
-# check fires before any parsing.
+# G-17: a map over the size guardrail is rejected loudly under its own
+# code PSA-H013 (rule map-too-large, rc=1) instead of being parsed.
+# MAX_MAP_BYTES is 16 MiB; the fixture is one byte over. Content is
+# NUL bytes (valid UTF-8); the size check fires before any parsing.
+# The message states the actual size and the limit, pinned exactly.
 head -c 16777217 /dev/zero > /tmp/diag_bigmap.json
-check_map_error "map-loc map-too-large" "bad-map" "map file is too large" map-loc /tmp/diag_bigmap.json --psa ok.psa:1
+check_map_error_code "map-loc map-too-large" "PSA-H013" "map-too-large" "map file is too large (16777217 bytes, limit 16777216 bytes)" map-loc /tmp/diag_bigmap.json --psa ok.psa:1
 # --no-cache refusal is NOT a usage failure (contract, rc=1).
 "$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
 if [ "$nc_rc" != 1 ]; then

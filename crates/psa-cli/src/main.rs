@@ -1997,7 +1997,8 @@ const SPECIAL_CODES: &[(&str, &str, &str)] = &[
     ("PSA-L900", "unclassified-lex-error", "a lexer error whose message is not in the registry yet"),
     ("PSA-P900", "unclassified-parse-error", "a parse error whose message is not in the registry yet"),
     // PSA-H002/PSA-H003/PSA-H012 are multi-rule codes and live in
-    // diag::HOST_RULES (G-01/G-15); do not re-add them here.
+    // diag::HOST_RULES (G-01/G-15); PSA-H013 has one rule but lives
+    // there too (G-17). Do not re-add them here.
     ("PSA-H001", "usage-error", "a command-line usage error (missing file, unknown command, bad flag value)"),
     ("PSA-H004", "circular-import", "modules import each other in a cycle"),
     ("PSA-H005", "module-top-level", "a module top level holds something other than defs, classes and literal assignments"),
@@ -2146,7 +2147,9 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
     // (host-file-error / host-pipeline-error) that never appear in
     // real output. Render the real rules from diag::HOST_RULES.
     // PSA-H012 (G-15, map-loc failures) is multi-rule the same way.
-    if code == "PSA-H002" || code == "PSA-H003" || code == "PSA-H012" {
+    // PSA-H013 (G-17) has one rule but lives in HOST_RULES too, so
+    // it renders through the same list path.
+    if code == "PSA-H002" || code == "PSA-H003" || code == "PSA-H012" || code == "PSA-H013" {
         return explain_host_code(code, format);
     }
     // A rule name is a valid query too (G-01): `psa explain
@@ -2257,9 +2260,16 @@ fn report_map_error(e: &srcmap::MapError, format: ErrFormat) {
     // stable code PSA-H012 (one rule per MapErrorKind, in
     // diag::HOST_RULES), rendered as one Diagnostic in both
     // formats so text and JSON can never drift apart; rc stays 1.
+    // G-17: the size guardrail carries its own code PSA-H013
+    // (rule map-too-large); every other map failure stays H012.
     // The message keeps the old kind + detail so nothing is lost.
+    let code = if e.kind == srcmap::MapErrorKind::MapTooLarge {
+        "PSA-H013"
+    } else {
+        "PSA-H012"
+    };
     let d = Diagnostic::host(
-        "PSA-H012",
+        code,
         e.kind_str(),
         format!("map-loc: {}: {}", e.kind_str(), e.detail),
     );

@@ -325,6 +325,7 @@ pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
     ("PSA-H012", "stale-map", "the source map is stale: a source file changed since the map was written", "re-generate the map; a source file changed since the map was written"),
     ("PSA-H012", "not-in-map", "the queried source file is not listed in the source map", "check the --psa file path matches a source listed in the map"),
     ("PSA-H012", "source-index-out-of-range", "a resolved source index exceeds the map format's range", "the map lists more sources than the map format can index; split the build so no single map exceeds 65535 sources"),
+    ("PSA-H013", "map-too-large", "the source map file exceeds the 16 MiB size limit", "split the build so no single map exceeds 16 MiB; the map is refused without being parsed"),
 ];
 
 impl Diagnostic {

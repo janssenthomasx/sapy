@@ -135,13 +135,16 @@ for both the runtime hint and `psa explain`:
 - `PSA-H012` — six map rules (G-15): `io-error`, `bad-map`,
   `unsupported-version`, `stale-map`, `not-in-map`,
   `source-index-out-of-range`.
+- `PSA-H013` — one map rule (G-17): `map-too-large` — the map
+  file exceeds the 16 MiB size limit and is refused before it
+  is parsed; the message states the actual size and the limit.
 - `PSA-H004`–`PSA-H011` — one rule each (import / module
   failures), listed in `main.rs` `SPECIAL_CODES` next to their
   summaries; their rules already match the runtime strings.
 
 `Diagnostic::host` attaches the hint from `HOST_RULES`
 automatically; call sites must not repeat the hint inline.
-`psa explain PSA-H002` / `PSA-H003` / `PSA-H012` lists all of
+`psa explain PSA-H002` / `PSA-H003` / `PSA-H012` / `PSA-H013` lists all of
 the code's rules; `psa explain <rule>` resolves a single rule.
 
 ### 3.5 Host-pipeline diagnostics

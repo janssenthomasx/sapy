@@ -1432,6 +1432,10 @@ pub enum MapErrorKind {
     /// (u16): reachable only for maps with more than 65535
     /// sources (G-15; aligned with the other map failures).
     SourceIndexOutOfRange,
+    /// The map file exceeds MAX_MAP_BYTES (G-16 guardrail, G-17
+    /// own code): refused before parsing, under PSA-H013
+    /// (rule map-too-large), not bad-map.
+    MapTooLarge,
 }
 
 #[derive(Debug, Clone)]
@@ -1453,6 +1457,7 @@ impl MapError {
             MapErrorKind::StaleMap => "stale-map",
             MapErrorKind::NotInMap => "not-in-map",
             MapErrorKind::SourceIndexOutOfRange => "source-index-out-of-range",
+            MapErrorKind::MapTooLarge => "map-too-large",
         }
     }
 }
@@ -1614,10 +1619,13 @@ impl SourceMap {
         // Check the size before reading so a huge file is refused
         // without being loaded. A metadata failure (e.g. missing file)
         // falls through to the read below, which reports io-error.
+        // G-17: the refusal carries its own code PSA-H013 (rule
+        // map-too-large), not bad-map; the message keeps the actual
+        // size and the limit.
         if let Ok(meta) = std::fs::metadata(path) {
             if meta.len() > MAX_MAP_BYTES {
                 return Err(MapError::new(
-                    MapErrorKind::Parse,
+                    MapErrorKind::MapTooLarge,
                     format!(
                         "map file is too large ({} bytes, limit {} bytes); refusing to parse",
                         meta.len(),
