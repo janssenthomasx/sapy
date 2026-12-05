@@ -127,9 +127,14 @@ no source position). The real (code, rule) pairs are the table
 for both the runtime hint and `psa explain`:
 
 - `PSA-H001` `usage-error` — command-line usage failures (§4.4).
-- `PSA-H002` — six file rules: `cannot-read-file`,
+- `PSA-H002` — seven file rules: `cannot-read-file`,
   `cannot-write-file`, `cannot-copy-file`, `cannot-read-module`,
-  `not-a-psa-file`, `runtime-file-foreign`.
+  `not-a-psa-file`, `runtime-file-foreign`, `invalid-utf8` (G-23):
+  the .psa source file is not valid UTF-8; the message carries
+  the 0-based byte offset of the first invalid byte and its
+  1-based line/column (line counts newlines; column counts
+  Unicode scalar values from the start of the line), and the
+  position is also attached as a structured site.
 - `PSA-H003` — three pipeline rules: `cannot-run-host`,
   `host-output-missing`, `host-pipeline-failed`.
 - `PSA-H012` — six map rules (G-15): `io-error`, `bad-map`,

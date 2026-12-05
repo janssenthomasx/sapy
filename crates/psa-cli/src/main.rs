@@ -305,6 +305,68 @@ fn validate_rest_args(rest: &[String], known: &[(&str, bool)], cmd: &str, format
     }
 }
 
+/// Byte offset of the first invalid UTF-8 byte -> (line, column).
+/// Line is 1-based and counts b'\n' bytes; column is 1-based and
+/// counts Unicode scalar values from the start of the line. The
+/// prefix before the bad byte is valid UTF-8 by construction
+/// (valid_up_to), so the character count is exact. The byte offset
+/// itself is 0-based from the start of the file and is the primary
+/// position; line/column are derived from it (G-23 / G18-08).
+fn utf8_error_position(bytes: &[u8], offset: usize) -> (u32, u32) {
+    let valid = &bytes[..offset];
+    let line = 1 + valid.iter().filter(|&&b| b == b'\n').count() as u32;
+    let line_start = valid
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let col = 1 + std::str::from_utf8(&valid[line_start..])
+        .unwrap()
+        .chars()
+        .count() as u32;
+    (line, col)
+}
+
+/// Read a .psa source file as UTF-8 text. An unreadable file keeps
+/// the caller's rule (`cannot-read-file` / `cannot-read-module`)
+/// with the OS error; a file that is not valid UTF-8 is reported
+/// under the same code (PSA-H002) with the `invalid-utf8` rule
+/// (G-23): the message carries the 0-based byte offset of the
+/// first invalid byte and its 1-based line/column, the note states
+/// the conversion, and the position is also attached as a
+/// structured site so both formats render it from the same
+/// numbers. The diagnostic's file is filled in here (the module
+/// path for an imported module), so the site's line/column always
+/// belong to the file named in the header.
+fn read_psa_source(path: &Path, rule: &str, what: String) -> Result<String, Diagnostic> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        Diagnostic::host("PSA-H002", rule, format!("{}: {}", what, e))
+    })?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(e) => {
+            let offset = e.utf8_error().valid_up_to();
+            let bytes = e.into_bytes();
+            let (line, col) = utf8_error_position(&bytes, offset);
+            let mut d = Diagnostic::host(
+                "PSA-H002",
+                "invalid-utf8",
+                format!(
+                    "{}: invalid UTF-8 at byte {} (line {}, column {})",
+                    what, offset, line, col
+                ),
+            )
+            .with_note(
+                "byte offset is 0-based from the start of the file; line is 1-based; column is 1-based and counts Unicode scalar values from the start of the line"
+                    .to_string(),
+            )
+            .with_site_at(line, col, "error");
+            d.fill_file(&path.display().to_string());
+            Err(d)
+        }
+    }
+}
+
 fn run(
     cmd: &str,
     file: &Path,
@@ -320,13 +382,10 @@ fn run(
             format!("{} is not a .psa file", file.display()),
         ));
     }
-    let src = std::fs::read_to_string(file).map_err(|e| {
-        Diagnostic::host(
-            "PSA-H002",
-            "cannot-read-file",
-            format!("cannot read {}: {}", file.display(), e),
-        )
-    })?;
+    // G-23 / G18-08: a .psa file that is not valid UTF-8 is
+    // reported with its byte offset (invalid-utf8), not the bare
+    // std "stream did not contain valid UTF-8" text.
+    let src = read_psa_source(file, "cannot-read-file", format!("cannot read {}", file.display()))?;
     let toks = lexer::lex(&src)?;
     let mut p = parser::Parser::new(toks);
     let mut prog = p.parse_program()?;
@@ -819,14 +878,15 @@ fn load_module(
     }
     let rel = key.replace('.', "/") + ".psa";
     let path = base_dir.join(&rel);
-    let src = std::fs::read_to_string(&path).map_err(|e| {
-        Diagnostic::host(
-            "PSA-H002",
-            "cannot-read-module",
-            format!("cannot import module `{}` ({}): {}", key, path.display(), e),
-        )
-        .with_import_site(anchor)
-    })?;
+    // G-23 / G18-08: same UTF-8 offset reporting as the main
+    // file; the import site stays as the second site (the UTF-8
+    // position is primary, in the module file).
+    let src = read_psa_source(
+        &path,
+        "cannot-read-module",
+        format!("cannot import module `{}` ({})", key, path.display()),
+    )
+    .map_err(|d| d.with_import_site(anchor))?;
     let toks = lexer::lex(&src).map_err(|mut d| {
         d.fill_file(&path.display().to_string());
         d

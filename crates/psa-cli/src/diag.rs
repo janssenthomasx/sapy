@@ -339,6 +339,7 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
 /// in real output; those names are gone. (code, rule, summary, hint)
 pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
     ("PSA-H002", "cannot-read-file", "a file could not be read", "check the path exists and is readable by psa"),
+    ("PSA-H002", "invalid-utf8", "the .psa source file is not valid UTF-8", "remove or re-encode the invalid byte; the file must be valid UTF-8"),
     ("PSA-H002", "cannot-write-file", "a file could not be written", "check the directory exists and is writable by psa"),
     ("PSA-H002", "cannot-copy-file", "a file could not be copied", "check the destination directory exists and is writable by psa"),
     ("PSA-H002", "cannot-read-module", "an imported module file could not be read", "check the module file exists next to the importing file and is readable"),

@@ -509,7 +509,7 @@ done
 # host explain (G-01): PSA-H002/PSA-H003 list their real rules
 # (the old host-file-error / host-pipeline-error names are gone),
 # and a rule name resolves to its code.
-for rule in cannot-read-file cannot-write-file cannot-copy-file cannot-read-module not-a-psa-file runtime-file-foreign; do
+for rule in cannot-read-file invalid-utf8 cannot-write-file cannot-copy-file cannot-read-module not-a-psa-file runtime-file-foreign; do
   if ! "$PSA" explain "$rule" 2>/dev/null | grep -qF "PSA-H002 ($rule)"; then
     note_fail "explain $rule: text form lacks PSA-H002 ($rule)"
   elif ! "$PSA" --error-format=json explain "$rule" 2>/dev/null | python3 -c "
@@ -558,14 +558,14 @@ assert d.get('hint'), d
   fi
 done
 # code-level: the whole rule list, text + JSON (NDJSON, one object per rule)
-if ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "PSA-H002 (6 rules)"; then
+if ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "PSA-H002 (7 rules)"; then
   note_fail "explain PSA-H002: text form lacks rule list"
 elif ! "$PSA" explain PSA-H002 2>/dev/null | grep -qF "cannot-read-file: a file could not be read"; then
   note_fail "explain PSA-H002: text form lacks cannot-read-file"
 elif ! "$PSA" --error-format=json explain PSA-H002 2>/dev/null | python3 -c "
 import json,sys
 rows=[json.loads(l) for l in sys.stdin if l.strip()]
-assert [r['rule'] for r in rows]==['cannot-read-file','cannot-write-file','cannot-copy-file','cannot-read-module','not-a-psa-file','runtime-file-foreign'], rows
+assert [r['rule'] for r in rows]==['cannot-read-file','invalid-utf8','cannot-write-file','cannot-copy-file','cannot-read-module','not-a-psa-file','runtime-file-foreign'], rows
 assert all(r['code']=='PSA-H002' and r.get('hint') for r in rows), rows
 "; then
   note_fail "explain PSA-H002: JSON rule list mismatch"
@@ -988,6 +988,79 @@ assert all(r['code']=='PSA-H014' and r.get('hint') for r in rows), rows
 else
   note_pass "explain PSA-H014 rule list"
 fi
+
+# G-23: a .psa source file that is not valid UTF-8 is rejected
+# under PSA-H002/invalid-utf8 with the byte offset of the first
+# invalid byte and its line/column (text + JSON, same numbers).
+# Fixtures are generated here (printf, no quoting games):
+#   bad1.psa: 0xFF at byte 6 (line 2, col 1)
+#   bad2.psa: 0xFF at byte 4, after two 2-byte chars (line 1, col 3
+#     in Unicode scalar values -- the byte offset and the column
+#     deliberately differ, so the column counts characters)
+#   mainmod.psa + badmod.psa: the bad byte is in the imported
+#   module (byte 6, line 2, col 1); the import site is the second
+#   site and the header names the module file.
+mkdir -p /tmp/diag_g23
+printf "x = 1\n\xff\ny = 2\n" > /tmp/diag_g23/bad1.psa
+printf "\xc3\xa9\xc3\xa9\xff\n" > /tmp/diag_g23/bad2.psa
+printf "import badmod\nprint(badmod.v)\n" > /tmp/diag_g23/mainmod.psa
+printf "v = 1\n\xff\n" > /tmp/diag_g23/badmod.psa
+# check_bad_utf8 <label> <file> <byte> <line> <col> <msg-substring>
+#   <header-file> <second-site-or-empty> <psa args...>
+# Pins: rc=1; text first line error[PSA-H002] with the offset
+# wording; the --> header names the file the position belongs to;
+# the conversion note; a hint line; no bare std UTF-8 text; JSON
+# one object, rule invalid-utf8, message with the same numbers,
+# sites[0] the UTF-8 position, optional sites[1] the second site.
+check_bad_utf8() {
+  local label="$1" file="$2" byte="$3" line="$4" col="$5" msgsub="$6" hdr="$7" secondsite="$8"; shift 8
+  local want="invalid UTF-8 at byte $byte (line $line, column $col)"
+  "$PSA" "$@" "$file" >/dev/null 2>/tmp/diag_u.err; local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_u.err | grep -qF "error[PSA-H002]:"; then
+    note_fail "$label: text first line lacks error[PSA-H002]: $(head -1 /tmp/diag_u.err)"
+  elif ! grep -qF "$want" /tmp/diag_u.err; then
+    note_fail "$label: text lacks '$want': $(head -1 /tmp/diag_u.err)"
+  elif ! grep -qF "$msgsub" /tmp/diag_u.err; then
+    note_fail "$label: text lacks '$msgsub'"
+  elif ! sed -n '2p' /tmp/diag_u.err | grep -qF "  --> $hdr:$line:$col"; then
+    note_fail "$label: text header is not '  --> $hdr:$line:$col': $(sed -n '2p' /tmp/diag_u.err)"
+  elif ! grep -qF "note: byte offset is 0-based" /tmp/diag_u.err; then
+    note_fail "$label: text lacks the offset-conversion note"
+  elif ! grep -q "^hint:" /tmp/diag_u.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif grep -q "stream did not contain valid UTF-8" /tmp/diag_u.err; then
+    note_fail "$label: bare std UTF-8 text leaked into the message"
+  elif ! { "$PSA" --error-format=json "$@" "$file" >/dev/null 2>/tmp/diag_uj.err; [ "$?" = 1 ]; }; then
+    note_fail "$label: JSON rc is not 1"
+  elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_uj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='PSA-H002', d
+assert d['rule']=='invalid-utf8', d
+assert d['kind']=='host', d
+assert 'invalid UTF-8 at byte $byte (line $line, column $col)' in d['message'], d
+assert '$msgsub' in d['message'], d
+assert d['sites'] and d['sites'][0]['line']==$line and d['sites'][0]['col']==$col and d['sites'][0]['role']=='error', d
+if '$secondsite':
+    ln, cl, role = '$secondsite'.split(':')
+    assert len(d['sites'])==2 and d['sites'][1]['line']==int(ln) and d['sites'][1]['col']==int(cl) and d['sites'][1]['role']==role, d
+assert d.get('note','').startswith('byte offset is 0-based'), d
+assert d.get('hint'), d
+"; then
+    note_fail "$label: JSON form mismatch ($(head -c 300 /tmp/diag_uj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+check_bad_utf8 "bad-utf8 main file" /tmp/diag_g23/bad1.psa 6 2 1 "cannot read" /tmp/diag_g23/bad1.psa "" emit
+check_bad_utf8 "bad-utf8 multibyte col" /tmp/diag_g23/bad2.psa 4 1 3 "cannot read" /tmp/diag_g23/bad2.psa "" emit
+check_bad_utf8 "bad-utf8 check command" /tmp/diag_g23/bad1.psa 6 2 1 "cannot read" /tmp/diag_g23/bad1.psa "" check
+check_bad_utf8 "bad-utf8 module" /tmp/diag_g23/mainmod.psa 6 2 1 "cannot import module \`badmod\`" /tmp/diag_g23/badmod.psa "1:1:import" emit
 
 echo "----"
 if [ "$FAIL" = 0 ]; then
