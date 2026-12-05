@@ -703,9 +703,23 @@ fn run(
                 "sla reported success but no output.bin was found under .sa_cache/build-exe".to_string(),
             )
         })?;
-        let target = out_path.map(|p| p.to_path_buf()).unwrap_or_else(|| {
-            std::env::current_dir().unwrap().join(&stem)
-        });
+        let target = match out_path.map(|p| p.to_path_buf()) {
+            Some(p) => p,
+            // G-26 (G26-02): the current directory is a host
+            // fact, not a constant -- if the working directory
+            // was removed during the build, current_dir() fails
+            // and psa must say so (PSA-H014) instead of panicking.
+            None => match std::env::current_dir() {
+                Ok(cwd) => cwd.join(&stem),
+                Err(e) => {
+                    return Err(Diagnostic::host(
+                        "PSA-H014",
+                        "current-dir-unknown",
+                        format!("cannot determine the current working directory: {}", e),
+                    ));
+                }
+            },
+        };
         std::fs::copy(&bin, &target).map_err(|e| {
             Diagnostic::host(
                 "PSA-H002",

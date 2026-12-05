@@ -650,21 +650,62 @@ impl SourceMap {
     /// P2 API (map merging); the P1 emitter rebases through
     /// `SegmentWriter::append_chunk` instead.
     #[allow(dead_code)]
-    pub fn append_rebased(&mut self, other: &SourceMap, line_offset: u32) {
+    pub fn append_rebased(&mut self, other: &SourceMap, line_offset: u32) -> Result<(), MapError> {
+        // G-26 (OBS-2): the two rebase additions below (and the
+        // two panic-site additions in the same function) are
+        // checked: an overflow now fails loudly as a bad-map
+        // (H012) instead of silently wrapping. No callers exist
+        // today (dead-code API), so the new Result return type
+        // breaks nothing; a future caller must handle the error.
         let base_seg = self.segments.len();
         for seg in &other.segments {
             let mut s = seg.clone();
-            s.gen.line += line_offset;
-            s.gen.line_end += line_offset;
+            s.gen.line = s.gen.line.checked_add(line_offset).ok_or_else(|| {
+                MapError::new(
+                    MapErrorKind::Parse,
+                    format!(
+                        "source map rebase overflow: generated line {} + offset {} exceeds u32",
+                        s.gen.line, line_offset
+                    ),
+                )
+            })?;
+            s.gen.line_end = s.gen.line_end.checked_add(line_offset).ok_or_else(|| {
+                MapError::new(
+                    MapErrorKind::Parse,
+                    format!(
+                        "source map rebase overflow: generated line_end {} + offset {} exceeds u32",
+                        s.gen.line_end, line_offset
+                    ),
+                )
+            })?;
             self.segments.push(s);
         }
         for p in &other.panic_sites {
+            let gen_line = p.gen_line.checked_add(line_offset).ok_or_else(|| {
+                MapError::new(
+                    MapErrorKind::Parse,
+                    format!(
+                        "source map rebase overflow: panic-site line {} + offset {} exceeds u32",
+                        p.gen_line, line_offset
+                    ),
+                )
+            })?;
+            let segment = base_seg.checked_add(p.segment).ok_or_else(|| {
+                MapError::new(
+                    MapErrorKind::Parse,
+                    format!(
+                        "source map rebase overflow: panic-site segment {} + base {} exceeds usize",
+                        p.segment, base_seg
+                    ),
+                )
+            })?;
             self.panic_sites.push(PanicSite {
                 code: p.code,
-                gen_line: p.gen_line + line_offset,
-                segment: base_seg + p.segment,
+                gen_line,
+                segment,
             });
         }
+        Ok(())
     }
 
     /// Name-bridge lookup for a generated symbol.
@@ -1793,6 +1834,16 @@ impl<'a> JsonParser<'a> {
         )
     }
 
+    /// G-26: the depth-limit failure for map JSON (see
+    /// parse_value). Carries the limit and the actual depth, and
+    /// the map-file site, like every other parse error here.
+    fn err_depth(&self, depth: usize) -> MapError {
+        self.err(&format!(
+            "JSON nesting exceeds the maximum depth of {} (depth {}); reduce the nesting in the source file and re-generate the map",
+            crate::parser::MAX_EXPR_DEPTH, depth
+        ))
+    }
+
     fn skip_ws(&mut self) {
         while self.pos < self.src.len() && matches!(self.src[self.pos], b' ' | b'\t' | b'\n' | b'\r')
         {
@@ -1804,11 +1855,19 @@ impl<'a> JsonParser<'a> {
         self.src.get(self.pos).cloned()
     }
 
-    fn parse_value(&mut self) -> Result<Json, MapError> {
+    /// `depth` is this value's nesting level (the document root
+    /// is 1); containers recurse with `depth + 1`. The limit is
+    /// enforced when a container is entered (parse_object /
+    /// parse_array): a scalar inside 256 containers sits at depth
+    /// 257 but adds no level of its own, so it is accepted -- the
+    /// same boundary as the parser side, where the atom inside
+    /// 256 parens is accepted. A map 30 000 levels deep used to
+    /// overflow the stack (rc=134).
+    fn parse_value(&mut self, depth: usize) -> Result<Json, MapError> {
         self.skip_ws();
         match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
+            Some(b'{') => self.parse_object(depth),
+            Some(b'[') => self.parse_array(depth),
             Some(b'"') => Ok(Json::Str(self.parse_string()?)),
             Some(b't') => self.parse_lit("true", Json::Bool(true)),
             Some(b'f') => self.parse_lit("false", Json::Bool(false)),
@@ -1827,7 +1886,12 @@ impl<'a> JsonParser<'a> {
         Ok(value)
     }
 
-    fn parse_object(&mut self) -> Result<Json, MapError> {
+    fn parse_object(&mut self, depth: usize) -> Result<Json, MapError> {
+        // G-26: bound container nesting to the shared limit (see
+        // parse_value's doc for why the check lives here).
+        if depth > crate::parser::MAX_EXPR_DEPTH {
+            return Err(self.err_depth(depth));
+        }
         self.pos += 1; // '{'
         let mut pairs: Vec<(String, Json)> = Vec::new();
         self.skip_ws();
@@ -1846,7 +1910,7 @@ impl<'a> JsonParser<'a> {
                 return Err(self.err("expected ':' after object key"));
             }
             self.pos += 1;
-            let value = self.parse_value()?;
+            let value = self.parse_value(depth + 1)?;
             pairs.push((key, value));
             self.skip_ws();
             match self.peek() {
@@ -1862,7 +1926,12 @@ impl<'a> JsonParser<'a> {
         }
     }
 
-    fn parse_array(&mut self) -> Result<Json, MapError> {
+    fn parse_array(&mut self, depth: usize) -> Result<Json, MapError> {
+        // G-26: bound container nesting to the shared limit (see
+        // parse_value's doc for why the check lives here).
+        if depth > crate::parser::MAX_EXPR_DEPTH {
+            return Err(self.err_depth(depth));
+        }
         self.pos += 1; // '['
         let mut items: Vec<Json> = Vec::new();
         self.skip_ws();
@@ -1871,7 +1940,7 @@ impl<'a> JsonParser<'a> {
             return Ok(Json::Arr(items));
         }
         loop {
-            let value = self.parse_value()?;
+            let value = self.parse_value(depth + 1)?;
             items.push(value);
             self.skip_ws();
             match self.peek() {
@@ -2042,7 +2111,7 @@ impl<'a> JsonParser<'a> {
 impl SourceMap {
     pub fn from_json(text: &str) -> Result<SourceMap, MapError> {
         let mut p = JsonParser::new(text);
-        let root = p.parse_value()?;
+        let root = p.parse_value(1)?;
         p.finish()?;
         let version = root
             .get("version")

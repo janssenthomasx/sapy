@@ -1133,7 +1133,7 @@ else
     note_pass "emit broken-pipe skips sibling+map"
   fi
 fi
-# G-22: the broken-pipe diagnostic has its own code PSA-H014 (one rule).
+# G-22: the broken-pipe diagnostic has its own code PSA-H014 (two rules since G-26).
 if ! "$PSA" explain broken-pipe 2>/dev/null | grep -qF "PSA-H014 (broken-pipe)"; then
   note_fail "explain broken-pipe: text form lacks PSA-H014 (broken-pipe)"
 elif ! "$PSA" --error-format=json explain broken-pipe 2>/dev/null | python3 -c "
@@ -1148,19 +1148,133 @@ assert d.get('hint'), d
 else
   note_pass "explain broken-pipe"
 fi
-if ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "PSA-H014 (1 rules)"; then
+# G-26 (G26-02): the second H014 rule, for a build-exe whose
+# working directory vanished mid-build.
+if ! "$PSA" explain current-dir-unknown 2>/dev/null | grep -qF "PSA-H014 (current-dir-unknown)"; then
+  note_fail "explain current-dir-unknown: text form lacks PSA-H014 (current-dir-unknown)"
+elif ! "$PSA" --error-format=json explain current-dir-unknown 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-H014', d
+assert d['rule']=='current-dir-unknown', d
+assert d['kind']=='host', d
+assert d.get('hint'), d
+"; then
+  note_fail "explain current-dir-unknown: JSON form mismatch"
+else
+  note_pass "explain current-dir-unknown"
+fi
+if ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "PSA-H014 (2 rules)"; then
   note_fail "explain PSA-H014: text form lacks rule list"
 elif ! "$PSA" explain PSA-H014 2>/dev/null | grep -qF "broken-pipe: stdout output could not be written"; then
   note_fail "explain PSA-H014: text form lacks broken-pipe"
 elif ! "$PSA" --error-format=json explain PSA-H014 2>/dev/null | python3 -c "
 import json,sys
 rows=[json.loads(l) for l in sys.stdin if l.strip()]
-assert [r['rule'] for r in rows]==['broken-pipe'], rows
+assert [r['rule'] for r in rows]==['broken-pipe', 'current-dir-unknown'], rows
 assert all(r['code']=='PSA-H014' and r.get('hint') for r in rows), rows
 "; then
   note_fail "explain PSA-H014: JSON rule list mismatch"
 else
   note_pass "explain PSA-H014 rule list"
+fi
+
+# G-26 / muse 35038 (1): the expression-nesting depth limit
+# (PSA-P064, 256 levels) turns the old stack-overflow aborts
+# (rc=134) into clean parse diagnostics (rc=1); the map JSON
+# parser bounds its nesting to the same limit (H012 bad-map,
+# rc=1). The old binary aborted on every shape below; the new
+# binary must reject all of them cleanly, and 256 levels must
+# still emit (boundary). Deep calls bisect to the same 257
+# boundary (see the fix result); statement and match-pattern
+# nesting are not covered (KNOWN-GAPS.md).
+# check_depth_shape <label> <code> <rule> <kind> <site-role> [psa args...]:
+# rc=1, first stderr line error[<code>]:, a hint: line, no
+# panic text; the JSON form carries the same code/rule/kind,
+# a hint, and a site of the pinned role.
+check_depth_shape() {
+  local label="$1" code="$2" rule="$3" kind="$4" role="$5"; shift 5
+  "$PSA" "$@" >/dev/null 2>/tmp/diag_d.err; local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "$label: rc=$rc, want 1"
+  elif ! head -1 /tmp/diag_d.err | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 /tmp/diag_d.err)"
+  elif grep -q "panicked" /tmp/diag_d.err; then
+    note_fail "$label: panic text leaked into the diagnostic"
+  elif ! grep -q "^hint:" /tmp/diag_d.err; then
+    note_fail "$label: text form lacks a hint: line"
+  elif ! { "$PSA" --error-format=json "$@" >/dev/null 2>/tmp/diag_dj.err; [ "$?" = 1 ]; }; then
+    note_fail "$label: JSON rc is not 1"
+  elif ! python3 -c "
+import json,sys
+raw=open('/tmp/diag_dj.err').read()
+lines=[l for l in raw.splitlines() if l.strip()]
+assert len(lines)==1, lines
+d=json.loads(lines[0])
+assert d['code']=='$code', d
+assert d['rule']=='$rule', d
+assert d['kind']=='$kind', d
+assert d.get('hint'), d
+assert d['sites'] and d['sites'][0]['role']=='$role', d
+"; then
+    note_fail "$label: JSON form mismatch ($(head -c 200 /tmp/diag_dj.err))"
+  else
+    note_pass "$label"
+  fi
+}
+mkdir -p /tmp/diag_g26t
+python3 - <<'PYEOF'
+import json
+D = "/tmp/diag_g26t"
+open(f"{D}/paren-300.psa", "w").write("x = " + "("*300 + "1" + ")"*300 + "\n")
+open(f"{D}/paren-600.psa", "w").write("x = " + "("*600 + "1" + ")"*600 + "\n")
+open(f"{D}/list-300.psa", "w").write("x = " + "["*300 + "1" + "]"*300 + "\n")
+open(f"{D}/binop-300.psa", "w").write("x = " + "1+"*300 + "1\n")
+open(f"{D}/attr-300.psa", "w").write("x = a" + ".b"*300 + "\n")
+open(f"{D}/call-300.psa", "w").write("x = " + "f("*300 + "1" + ")"*300 + "\n")
+open(f"{D}/fstr-1000.psa", "w").write("x = f\"" + "{f\""*1000 + "1" + "\"}"*1000 + "\"\n")
+open(f"{D}/json-30000.json", "w").write("["*30000 + "1" + "]"*30000 + "\n")
+open(f"{D}/paren-256.psa", "w").write("x = " + "("*256 + "1" + ")"*256 + "\n")
+open(f"{D}/paren-257.psa", "w").write("x = " + "("*257 + "1" + ")"*257 + "\n")
+PYEOF
+check_depth_shape "deep paren 300" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/paren-300.psa
+check_depth_shape "deep paren 600" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/paren-600.psa
+check_depth_shape "deep list 300" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/list-300.psa
+check_depth_shape "deep binop 300" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/binop-300.psa
+check_depth_shape "deep attr 300" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/attr-300.psa
+check_depth_shape "deep call 300" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/call-300.psa
+check_depth_shape "deep f-string 1000" PSA-P064 expression-nesting-too-deep parse found-token emit /tmp/diag_g26t/fstr-1000.psa
+check_depth_shape "deep JSON 30000" PSA-H012 bad-map host map-file map-loc /tmp/diag_g26t/json-30000.json --sla 1
+# boundary: 256 parens still emit, 257 are refused with P064.
+(cd /tmp/diag_g26t && "$PSA" emit paren-256.psa >/dev/null 2>/tmp/diag_d256.err); rc256=$?
+"$PSA" emit /tmp/diag_g26t/paren-257.psa >/dev/null 2>/tmp/diag_d257.err; rc257=$?
+if [ "$rc256" != 0 ]; then
+  note_fail "deep paren 256: expected clean emit, got rc=$rc256 ($(head -1 /tmp/diag_d256.err))"
+elif [ "$rc257" != 1 ] || ! grep -qF "error[PSA-P064]:" /tmp/diag_d257.err; then
+  note_fail "deep paren 257: expected PSA-P064 rc=1 (rc=$rc257, $(head -1 /tmp/diag_d257.err))"
+else
+  note_pass "deep paren boundary 256/257"
+fi
+# the new code explains, by code and by rule name, in both forms.
+if ! "$PSA" explain PSA-P064 2>/dev/null | grep -qF "PSA-P064 (expression-nesting-too-deep)"; then
+  note_fail "explain PSA-P064: text form lacks PSA-P064 (expression-nesting-too-deep)"
+elif ! "$PSA" explain PSA-P064 2>/dev/null | grep -qF "message template: expression is nested too deeply (depth {} exceeds the maximum of {})"; then
+  note_fail "explain PSA-P064: text form lacks the message template"
+# (rule names do not resolve for compile-time codes -- explain
+# takes the code only; host rules are the exception. Verified
+# against the old binary: `explain expected-token` is H001.)
+elif ! "$PSA" --error-format=json explain PSA-P064 2>/dev/null | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+assert d['code']=='PSA-P064', d
+assert d['rule']=='expression-nesting-too-deep', d
+assert d['kind']=='parse', d
+assert d.get('hint'), d
+assert d.get('note'), d
+"; then
+  note_fail "explain PSA-P064: JSON form mismatch"
+else
+  note_pass "explain PSA-P064"
 fi
 
 # G-25 / muse 34873 (3): a non-EPIPE stdout write error still

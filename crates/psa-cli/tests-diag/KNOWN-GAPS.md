@@ -180,3 +180,24 @@ is kept for the record and never reused, so it gets no negative
 case. The retirement is pinned by an explain row
 (explain_cases.txt) and the three re-binding shapes are pinned as
 clean emits (`ok_e1028_rebind*.psa`).
+
+## Expression-nesting limit does not cover statement or match-pattern nesting (G-26)
+
+The PSA-P064 limit (256 levels, muse 35038 (1)) bounds expression
+nesting: parser recursion and loop-built expression depth, the
+map JSON parser, and nested f-string fields. Two recursion
+shapes were not in the G-26 survey and are not covered:
+
+- statement nesting (`if`/`for`/`while` blocks, `try` bodies):
+  the statement parser recurses per block level, so a program
+  with very deeply nested blocks could still overflow the
+  stack. No user-input threshold was measured; the shape is
+  implausible in real code (indentation alone makes it
+  unreadable long before the stack gives out).
+- match-pattern nesting: patterns recurse in the pattern
+  parser, which has no depth counter.
+
+Both are recorded here as known gaps for a future cluster, not
+as defects: there is no reachable-trigger evidence and no
+ruling. If either is ever probed, the same 256-limit shape
+(a shared counter, a clean diagnostic, rc=1) applies.

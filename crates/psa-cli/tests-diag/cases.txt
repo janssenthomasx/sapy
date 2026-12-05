@@ -12,3 +12,4 @@ neg undefined_var      PSA-E1021      emit           1:7:error
 neg chain_call         PSA-P054       parse          4:found-token
 neg dyn_rebind         PSA-E2032      emit           7:1:error
 neg powexp             PSA-E5069      emit           2:1:error
+neg deep_nest        PSA-P064      parse          1:261:found-token

@@ -5,9 +5,42 @@ use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::lexer::{Tok, Token};
 
+/// G-26: maximum expression-nesting depth (muse 35038 (1)).
+/// Default 256: serde_json's precedent is 128, the paren abort
+/// threshold on the stock 8 MB stack is ~600, so 256 leaves more
+/// than 2x headroom there; the fix cluster re-verifies the bound
+/// empirically after implementation (binop/attr chains abort at
+/// ~300-400, so their margin is thinner -- see the G-26 fix
+/// result). The same limit bounds the map JSON parser
+/// (srcmap::JsonParser) and the f-string sub-parser, which
+/// inherits the enclosing depth instead of resetting it.
+pub const MAX_EXPR_DEPTH: usize = 256;
+
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    /// G-26: current expression-nesting depth, counted from the
+    /// statement-level expression root. One shared counter for
+    /// parser recursion (parens, brackets, calls, unary, ternary,
+    /// power, lambda) and loop-built AST depth (binary chains,
+    /// attribute/index/call chains): both consume stack downstream
+    /// (parser frames, then emit/drop recursion over the AST), so
+    /// both must be bounded before the AST exists. Sibling
+    /// expressions never accumulate each other's depth (parse_expr
+    /// saves/restores it); bracketed constructs decrement after
+    /// their closer so siblings inside one expression are not
+    /// charged either. On a parse error the Parser is discarded,
+    /// so a skipped decrement on an error path is harmless (and
+    /// parse_expr restores the entry depth on every return path
+    /// anyway).
+    depth: usize,
+    /// G-26: the .psa line of the f-string field this sub-parser
+    /// lexes (`None` for the main parser). The fragment's tokens
+    /// are numbered from line 1, so a sub-parser's columns are
+    /// fragment-relative and must not be reported as .psa
+    /// columns; a depth error from a sub-parser is line-only
+    /// (the f-string convention).
+    fstr_line: Option<u32>,
 }
 
 fn perr(line: u32, msg: &str) -> Diagnostic {
@@ -134,7 +167,41 @@ fn tok_word(t: &Tok) -> String {
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, pos: 0 }
+        Parser { toks, pos: 0, depth: 0, fstr_line: None }
+    }
+
+    /// G-26: a sub-parser that inherits the enclosing depth
+    /// (f-string interpolation expressions): a fresh counter
+    /// would reset the bound at every field, so a deeply nested
+    /// f-string could still overflow the stack. `line` is the
+    /// .psa line of the field (see `fstr_line`).
+    pub fn new_with_depth(toks: Vec<Token>, depth: usize, line: u32) -> Self {
+        Parser { toks, pos: 0, depth, fstr_line: Some(line) }
+    }
+
+    /// G-26: enter one more nesting level; fail loudly with the
+    /// depth-limit diagnostic (PSA-P064) when the level would
+    /// exceed MAX_EXPR_DEPTH. The anchor is the construct's
+    /// opening token, so the site pins where the limit was hit.
+    fn bump_depth(&mut self, anchor: SourceAnchor) -> Result<(), Diagnostic> {
+        self.depth += 1;
+        if self.depth > MAX_EXPR_DEPTH {
+            let actual = self.depth;
+            self.depth -= 1;
+            let msg = format!(
+                "expression is nested too deeply (depth {} exceeds the maximum of {})",
+                actual, MAX_EXPR_DEPTH
+            );
+            return Err(match self.fstr_line {
+                // G-26: a sub-parser's columns are
+                // fragment-relative, so its depth error is
+                // line-only (the f-string convention); the line
+                // is the field's .psa line.
+                Some(l) => perr(l, &msg),
+                None => perr_at(self.line(), anchor, &msg),
+            });
+        }
+        Ok(())
     }
 
     fn peek(&self) -> &Tok {
@@ -1443,7 +1510,20 @@ impl Parser {
         }
     }
 
+    /// G-26: the depth counter is scoped per expression. The
+    /// increments made while parsing this expression (loop-built
+    /// chains, nested constructs) are restored on exit, so
+    /// sibling expressions never accumulate each other's depth
+    /// (a list of calls, or two statements, each start from the
+    /// enclosing depth). The restore runs on error paths too.
     pub fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
+        let saved = self.depth;
+        let r = self.parse_expr_inner();
+        self.depth = saved;
+        r
+    }
+
+    fn parse_expr_inner(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek(), Tok::Lambda) {
             return self.parse_lambda();
         }
@@ -1465,6 +1545,8 @@ impl Parser {
                 _ => unreachable!(),
             };
             self.bump(); // :=
+            // G-26: the walrus value is one level deeper.
+            self.bump_depth(self.anchor())?;
             let value = self.parse_expr()?;
             return Ok(Expr::Walrus { name, value: Box::new(value) });
         }
@@ -1528,6 +1610,8 @@ impl Parser {
             }
         }
         self.expect(&Tok::Colon)?;
+        // G-26: the lambda body is one level deeper (Lambda node).
+        self.bump_depth(self.anchor())?;
         let body = self.parse_expr()?;
         Ok(Expr::Lambda { params, body: Box::new(body), line })
     }
@@ -1540,7 +1624,10 @@ impl Parser {
         if matches!(self.peek(), Tok::If) {
             self.bump();
             let cond = self.parse_or()?;
+            let else_anchor = self.anchor();
             self.expect(&Tok::Else)?;
+            // G-26: the else branch is one level deeper (IfExp node).
+            self.bump_depth(else_anchor)?;
             let els = self.parse_expr()?;
             return Ok(Expr::IfExp {
                 cond: Box::new(cond),
@@ -1554,7 +1641,10 @@ impl Parser {
     fn parse_or(&mut self) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_and()?;
         while matches!(self.peek(), Tok::Or) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `or` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_and()?;
             lhs = Expr::Bin(Box::new(lhs), BinOp::Or, Box::new(rhs));
         }
@@ -1564,7 +1654,10 @@ impl Parser {
     fn parse_and(&mut self) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_not()?;
         while matches!(self.peek(), Tok::And) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `and` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_not()?;
             lhs = Expr::Bin(Box::new(lhs), BinOp::And, Box::new(rhs));
         }
@@ -1573,7 +1666,10 @@ impl Parser {
 
     fn parse_not(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek(), Tok::Not) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: `not` adds one Unary level (and one recursion level).
+            self.bump_depth(op_anchor)?;
             let e = self.parse_not()?;
             return Ok(Expr::Unary(UnOp::Not, Box::new(e)));
         }
@@ -1611,7 +1707,10 @@ impl Parser {
                 _ => break,
             };
             ops.push(op);
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each comparison adds one level to the chain.
+            self.bump_depth(op_anchor)?;
             operands.push(self.parse_bitor()?);
         }
         if ops.is_empty() {
@@ -1646,7 +1745,10 @@ impl Parser {
     fn parse_bitor(&mut self) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_bitxor()?;
         while matches!(self.peek(), Tok::BitOr) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `|` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_bitxor()?;
             lhs = Expr::Bin(Box::new(lhs), BinOp::BitOr, Box::new(rhs));
         }
@@ -1656,7 +1758,10 @@ impl Parser {
     fn parse_bitxor(&mut self) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_bitand()?;
         while matches!(self.peek(), Tok::BitXor) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `^` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_bitand()?;
             lhs = Expr::Bin(Box::new(lhs), BinOp::BitXor, Box::new(rhs));
         }
@@ -1666,7 +1771,10 @@ impl Parser {
     fn parse_bitand(&mut self) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_shift()?;
         while matches!(self.peek(), Tok::BitAnd) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `&` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_shift()?;
             lhs = Expr::Bin(Box::new(lhs), BinOp::BitAnd, Box::new(rhs));
         }
@@ -1681,7 +1789,10 @@ impl Parser {
                 Tok::Shr => BinOp::Shr,
                 _ => break,
             };
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each shift adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_add()?;
             lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
         }
@@ -1696,7 +1807,10 @@ impl Parser {
                 Tok::Minus => BinOp::Sub,
                 _ => break,
             };
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `+`/`-` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_mul()?;
             lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
         }
@@ -1713,7 +1827,10 @@ impl Parser {
                 Tok::Percent => BinOp::Mod,
                 _ => break,
             };
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: each `*`/`/`/`//`/`%` adds one Bin level to the chain.
+            self.bump_depth(op_anchor)?;
             let rhs = self.parse_unary()?;
             lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
         }
@@ -1722,21 +1839,36 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
         if matches!(self.peek(), Tok::Await) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: `await` adds one level (and one recursion level).
+            self.bump_depth(op_anchor)?;
             let e = self.parse_unary()?;
             return Ok(Expr::Await(Box::new(e)));
         }
         if matches!(self.peek(), Tok::Minus) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: unary `-` adds one Unary level (and one recursion level).
+            self.bump_depth(op_anchor)?;
             let e = self.parse_unary()?;
             return Ok(Expr::Unary(UnOp::Neg, Box::new(e)));
         }
         if matches!(self.peek(), Tok::Plus) {
+            let op_anchor = self.anchor();
             self.bump();
-            return self.parse_unary();
+            // G-26: unary `+` is transparent (no AST node), so its
+            // level is released once the operand is parsed.
+            self.bump_depth(op_anchor)?;
+            let r = self.parse_unary();
+            self.depth -= 1;
+            return r;
         }
         if matches!(self.peek(), Tok::Tilde) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: `~` adds one Unary level (and one recursion level).
+            self.bump_depth(op_anchor)?;
             let e = self.parse_unary()?;
             return Ok(Expr::Unary(UnOp::BitNot, Box::new(e)));
         }
@@ -1749,7 +1881,10 @@ impl Parser {
     fn parse_power(&mut self) -> Result<Expr, Diagnostic> {
         let base = self.parse_postfix()?;
         if matches!(self.peek(), Tok::Pow) {
+            let op_anchor = self.anchor();
             self.bump();
+            // G-26: `**` adds one Bin level (right-associative recursion).
+            self.bump_depth(op_anchor)?;
             let exp = self.parse_unary()?;
             return Ok(Expr::Bin(Box::new(base), BinOp::Pow, Box::new(exp)));
         }
@@ -1766,7 +1901,10 @@ impl Parser {
         loop {
             match self.peek() {
                 Tok::LParen => {
+                    let open_anchor = self.anchor();
                     self.bump();
+                    // G-26: a call adds one level (Call node).
+                    self.bump_depth(open_anchor)?;
                     let mut args = Vec::new();
                     let mut kwargs: Vec<(String, Expr)> = Vec::new();
                     if !matches!(self.peek(), Tok::RParen) {
@@ -1818,7 +1956,10 @@ impl Parser {
                     e = Expr::Call(Box::new(e), args, kwargs, call_span);
                 }
                 Tok::LBracket => {
+                    let open_anchor = self.anchor();
                     self.bump();
+                    // G-26: a subscript/slice adds one level (Index/Slice node).
+                    self.bump_depth(open_anchor)?;
                     // Subscript parts are named expressions in
                     // CPython's grammar: `a[x := 5]` (and slice
                     // bounds) are legal unparenthesised.
@@ -1848,7 +1989,10 @@ impl Parser {
                     }
                 }
                 Tok::Dot => {
+                    let dot_anchor = self.anchor();
                     self.bump();
+                    // G-26: an attribute step adds one level (Attr/Call node).
+                    self.bump_depth(dot_anchor)?;
                     // The attribute-name token, for the Attr span's
                     // end (P0b). Captured before the bump consumes it.
                     let method_tok = self.cur_tok().clone();
@@ -1965,9 +2109,14 @@ impl Parser {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::Bytes(bs) => Ok(Expr::Bytes(bs)),
             Tok::FStr(parts) => {
+                // G-26: an f-string is one AST level, and its
+                // fields inherit this depth (see new_with_depth),
+                // so nested f-strings accumulate instead of
+                // resetting the bound at every field.
+                self.bump_depth(start)?;
                 let mut out = Vec::new();
                 for p in parts {
-                    out.push(parse_fstr_part(p, line)?);
+                    out.push(parse_fstr_part(p, line, self.depth)?);
                 }
                 Ok(Expr::FStr(out))
             }
@@ -1979,8 +2128,13 @@ impl Parser {
                 Ok(Expr::Name(n, span))
             }
             Tok::LParen => {
+                // G-26: parens add parser recursion but no AST node,
+                // so the level is released after the closer; every
+                // return in this arm carries the paired decrement.
+                self.bump_depth(start)?;
                 if matches!(self.peek(), Tok::RParen) {
                     self.bump();
+                    self.depth -= 1;
                     return Ok(Expr::TupleLit(Vec::new()));
                 }
                 let first_anchor = self.anchor();
@@ -2001,11 +2155,13 @@ impl Parser {
                     self.bump();
                     let value = self.parse_expr()?;
                     self.expect(&Tok::RParen)?;
+                    self.depth -= 1;
                     return Ok(Expr::Walrus { name, value: Box::new(value) });
                 }
                 if matches!(self.peek(), Tok::For) {
                     let clauses = self.parse_comp_clauses()?;
                     self.expect(&Tok::RParen)?;
+                    self.depth -= 1;
                     return Ok(Expr::Comp {
                         kind: CompKind::GenExp,
                         key: Box::new(first),
@@ -2023,18 +2179,25 @@ impl Parser {
                         elems.push(self.parse_expr()?);
                     }
                     self.expect(&Tok::RParen)?;
+                    self.depth -= 1;
                     return Ok(Expr::TupleLit(elems));
                 }
                 self.expect(&Tok::RParen)?;
+                self.depth -= 1;
                 Ok(first)
             }
             Tok::LBracket => {
+                // G-26: a list literal is one AST level while its
+                // elements parse; released after the closer (same
+                // pairing discipline as the paren arm).
+                self.bump_depth(start)?;
                 let mut elems = Vec::new();
                 if !matches!(self.peek(), Tok::RBracket) {
                     let first = self.parse_expr()?;
                     if matches!(self.peek(), Tok::For) {
                         let clauses = self.parse_comp_clauses()?;
                         self.expect(&Tok::RBracket)?;
+                        self.depth -= 1;
                         return Ok(Expr::Comp {
                             kind: CompKind::List,
                             key: Box::new(first),
@@ -2052,11 +2215,16 @@ impl Parser {
                     }
                 }
                 self.expect(&Tok::RBracket)?;
+                self.depth -= 1;
                 Ok(Expr::ListLit(elems))
             }
             Tok::LBrace => {
+                // G-26: a dict/set literal is one AST level while
+                // its elements parse; released after the closer.
+                self.bump_depth(start)?;
                 if matches!(self.peek(), Tok::RBrace) {
                     self.bump();
+                    self.depth -= 1;
                     return Ok(Expr::DictLit(Vec::new()));
                 }
                 let first = self.parse_expr()?;
@@ -2066,6 +2234,7 @@ impl Parser {
                     if matches!(self.peek(), Tok::For) {
                         let clauses = self.parse_comp_clauses()?;
                         self.expect(&Tok::RBrace)?;
+                        self.depth -= 1;
                         return Ok(Expr::Comp {
                             kind: CompKind::Dict,
                             key: Box::new(first),
@@ -2085,11 +2254,13 @@ impl Parser {
                         pairs.push((k, v));
                     }
                     self.expect(&Tok::RBrace)?;
+                    self.depth -= 1;
                     return Ok(Expr::DictLit(pairs));
                 }
                 if matches!(self.peek(), Tok::For) {
                     let clauses = self.parse_comp_clauses()?;
                     self.expect(&Tok::RBrace)?;
+                    self.depth -= 1;
                     return Ok(Expr::Comp {
                         kind: CompKind::Set,
                         key: Box::new(first),
@@ -2106,6 +2277,7 @@ impl Parser {
                     elems.push(self.parse_expr()?);
                 }
                 self.expect(&Tok::RBrace)?;
+                self.depth -= 1;
                 Ok(Expr::SetLit(elems))
             }
             t => Err(perr_at(line, anchor_of(self.prev_tok()), &format!("unexpected token {:?} in expression", t))),
@@ -2163,12 +2335,24 @@ fn fstr_ctx(mut d: Diagnostic, line: u32) -> Diagnostic {
     if let Some(s) = d.sites.first_mut() {
         s.line = line;
     }
-    d.with_note("raised inside an f-string expression".to_string())
+    // G-26: the note is a single marker, not one per nesting
+    // level -- nested f-string fields re-enter fstr_ctx once
+    // per level, and with_note appends, so without this guard a
+    // 257-deep f-string would carry the marker 256 times.
+    if !d.note
+        .as_deref()
+        .is_some_and(|n| n.contains("raised inside an f-string expression"))
+    {
+        d = d.with_note("raised inside an f-string expression".to_string());
+    }
+    d
 }
 
-fn parse_fstr_expr(src: &str, line: u32) -> Result<Expr, Diagnostic> {
+fn parse_fstr_expr(src: &str, line: u32, depth: usize) -> Result<Expr, Diagnostic> {
     let toks = crate::lexer::lex(src).map_err(|d| fstr_ctx(d, line))?;
-    let mut p = Parser::new(toks);
+    // G-26: inherit the enclosing depth (see Parser::new_with_depth)
+    // and the field's .psa line (see `fstr_line`).
+    let mut p = Parser::new_with_depth(toks, depth, line);
     let e = p.parse_expr().map_err(|d| fstr_ctx(d, line))?;
     match p.peek() {
         Tok::Newline | Tok::Eof => Ok(e),
@@ -2188,11 +2372,11 @@ fn parse_fstr_expr(src: &str, line: u32) -> Result<Expr, Diagnostic> {
 /// spec is parsed recursively: the spec source is scanned as a
 /// mini f-string whose nested fields may carry their own
 /// conversions and specs.
-fn parse_fstr_part(p: crate::lexer::FPart, line: u32) -> Result<FStrPart, Diagnostic> {
+fn parse_fstr_part(p: crate::lexer::FPart, line: u32, depth: usize) -> Result<FStrPart, Diagnostic> {
     match p {
         crate::lexer::FPart::Lit(s) => Ok(FStrPart::Lit(s)),
         crate::lexer::FPart::Expr(src) => Ok(FStrPart::Field {
-            value: parse_fstr_expr(&src, line)?,
+            value: parse_fstr_expr(&src, line, depth)?,
             conv: None,
             debug: None,
             spec: None,
@@ -2204,14 +2388,14 @@ fn parse_fstr_part(p: crate::lexer::FPart, line: u32) -> Result<FStrPart, Diagno
                         .map_err(|d| fstr_ctx(d, line))?;
                     let mut parts = Vec::new();
                     for sp in raw {
-                        parts.push(parse_fstr_part(sp, line)?);
+                        parts.push(parse_fstr_part(sp, line, depth)?);
                     }
                     Some(parts)
                 }
                 None => None,
             };
             Ok(FStrPart::Field {
-                value: parse_fstr_expr(&src, line)?,
+                value: parse_fstr_expr(&src, line, depth)?,
                 conv,
                 debug,
                 spec,

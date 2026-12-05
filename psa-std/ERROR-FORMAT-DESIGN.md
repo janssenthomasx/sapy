@@ -160,7 +160,8 @@ for both the runtime hint and `psa explain`:
   file exceeds the 16 MiB size limit and is refused before it
   is parsed; the message states the actual size and the limit.
   Sites stay empty (G-24): a whole-file refusal has no position.
-- `PSA-H014` — one output rule (G-22, generalized G-25):
+- `PSA-H014` — two rules (G-22, generalized G-25; second
+  rule G-26):
   `broken-pipe` — stdout output could not be written because
   the output pipe was closed. All stdout writes in the crate
   converge on one checked write point (G-25, muse 34873 (3)):
@@ -172,6 +173,9 @@ for both the runtime hint and `psa explain`:
   line never presents a successful build as a crash (G-25 (2)).
   Emit still fails fast: a failed stdout write skips the
   runtime sibling and --map-out writes.
+  `current-dir-unknown` (G-26, G26-02) — build-exe without
+  --out could not determine the current working directory (the
+  directory was removed during the build); rc=1.
 - `PSA-H004`–`PSA-H011` — one rule each (import / module
   failures), listed in `main.rs` `SPECIAL_CODES` next to their
   summaries; their rules already match the runtime strings.
@@ -379,3 +383,11 @@ text).
   failures; §3.4 `HOST_RULES` (the old `host-file-error` /
   `host-pipeline-error` explain names retired); §5.4 R-family
   gap reservation; §2 fallback hint.
+- G-26 (muse 35038): expression-nesting depth limit (PSA-P064,
+  256 levels, parse family rc=1) shared by the parser, the
+  map JSON parser and the f-string sub-parser (which inherits
+  the enclosing depth); `PSA-H014` gains the
+  `current-dir-unknown` rule (G26-02); `append_rebased`
+  additions are checked (OBS-2, bad-map on overflow); statement
+  and match-pattern nesting are recorded as known gaps, not
+  covered by the 256 limit.

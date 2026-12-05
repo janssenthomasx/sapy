@@ -380,6 +380,7 @@ pub static HOST_RULES: &[(&str, &str, &str, &str)] = &[
     ("PSA-H012", "source-index-out-of-range", "a resolved source index exceeds the map format's range", "the map lists more sources than the map format can index; split the build so no single map exceeds 65535 sources"),
     ("PSA-H013", "map-too-large", "the source map file exceeds the 16 MiB size limit", "split the build so no single map exceeds 16 MiB; the map is refused without being parsed"),
     ("PSA-H014", "broken-pipe", "stdout output could not be written because the output pipe was closed", "keep the output reader open until psa finishes, or redirect the output to a file"),
+    ("PSA-H014", "current-dir-unknown", "the current working directory could not be determined", "change to a directory that exists and rebuild; the working directory was removed during the build"),
 ];
 
 impl Diagnostic {
@@ -978,6 +979,33 @@ mod tests {
         assert_eq!(
             d.message,
             "a dynamically-built string cannot appear in a formatted f-string field (only string literals become dynamic strings)"
+        );
+        assert!(d.render_text().contains("hint:"), "text lacks hint:");
+        assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
+    }
+
+    // G-26: the expression-nesting depth limit classifies as
+    // PSA-P064, so it never falls to PSA-P900. The message
+    // carries the limit and the actual depth.
+    #[test]
+    fn depth_limit_classifies_p064() {
+        let d = classify(
+            Kind::Parse,
+            1,
+            "found-token",
+            "expression is nested too deeply (depth 257 exceeds the maximum of 256)",
+        );
+        assert_eq!(d.code, "PSA-P064");
+        assert_eq!(d.rule, "expression-nesting-too-deep");
+        let hint = d.hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains("smaller pieces"),
+            "P064 hint missing: {:?}",
+            d.hint
+        );
+        assert_eq!(
+            d.message,
+            "expression is nested too deeply (depth 257 exceeds the maximum of 256)"
         );
         assert!(d.render_text().contains("hint:"), "text lacks hint:");
         assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
