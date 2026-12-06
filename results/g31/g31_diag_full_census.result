@@ -1,0 +1,292 @@
+G-31: psa 诊断面全量普查（census-first，只普查不动代码）
+=============================================================================================
+date: 2026-12-06 (CST, Asia/Shanghai)
+baseline: sapy main c8128929 (G-30 landing, muse 35750)
+worktree: /media/vdb/psa-g31-survey (branch psa-g31-survey, detached at c8128929, clean)
+dispatch: muse 35760 (2026-12-06 09:26) — enumerate every psa-cli reject/panic exit
+  (compile-time check/emit + runtime), verify four elements (stable code, location,
+  one human sentence, actionable fix) + --error-format=json machine form per exit,
+  minim evidence per gap; verify PANIC code table (122 codes) field by field.
+  Gaps listed only, no fix, no DEF; muse rules before any fix segment.
+  Built on G-29 ledger (/media/vdb/repro/g29/g29_ledger.md), expanded to full census.
+
+binaries and backend (all sha256 verified by hand):
+  new (survey): /media/vdb/psa-g31-target/release/psa, 3673624 B,
+    sha256 606a94f6aadde2f084693c453b229a6ab6981ceb6e64068618412a5080cfc8dc
+    (ctyun toolchain cargo/rustc 1.100.0, CARGO_TARGET_DIR=/media/vdb/psa-g31-target,
+    CARGO_BUILD_JOBS=2; build log /tmp/g31_build.log, Finished in 24s)
+  old (fail-before reference): /media/vdb/psa-g30-target/release/psa, 3673624 B,
+    sha256 606a94f6aadde2f084693c453b229a6ab6981ceb6e64068618412a5080cfc8dc
+    (identical sha: same source, same toolchain — build reproducible)
+  sla backend: /media/vdb/plugin-87b451bc/zig-out/bin/sla, 38550976 B, Dec 4 14:39,
+    sha256 ce5d26f490607ab91f5660dd2d12d20d0b19ad5982bd7c9ce9515a4c33ed7509
+    (standard PSA_SLA per muse 35750; nocache sla was deleted by data-disk cleanup, not used)
+  env: SA_PLUGIN_DEV=1, SA_STD_DIR=/media/vdb/sa_all/sci/sa_std,
+    SLA_STD_DIR=/media/vdb/sa_all/sa_plugin_sla/sla_std
+  sa binary for build-exe: /media/vdb/sa_all/sci/zig-out/bin/sa
+
+ledger: /media/vdb/repro/g31/g31_ledger.md (this file's companion; local copy
+  ~/workspace/goals/muse/hidden_files/g31_ledger.md)
+probes: /media/vdb/repro/g31/probes/ (r1–r7, 622 files, 171 distinct stems incl _j variants)
+probe scripts: /tmp/g31_probes{1..7}.sh
+static scripts: /tmp/g31_static.py, /tmp/g31_agree.py, /tmp/g31_cover.py,
+  /tmp/g31_hosts.py, /tmp/g31_panic.py, /tmp/g31_sweep.py, /tmp/g31_static_lib.py,
+  /tmp/g31_unres.py, /tmp/g31_unres2.py
+harness script: /media/vdb/psa-uo-work/repro/g14/run_all_g31.sh (adapted from run_all_g30.sh;
+  only SAPY/STD/PSA_BIN paths, PSA_SLA, and log name changed; log repro/g14/harness_g31.log)
+
+=============================================================================================
+§1  Enumeration totals
+---------------------------------------------------------------------------------------------
+  registry diag_registry.rs: 425 entries (Emit 313, Lex 22, Parse 90),
+    399 distinct codes (E 313, L 22, P 64; 90 Parse entries share 64 P codes,
+    26 multi-template by design)
+  HOST_RULES (diag.rs:357): 26 tuples — H002x7, H003x3, H004-H010x7, H012x6, H013x1, H014x2
+  host codes total: 14 (H001, H002, H003, H004, H005, H006, H007, H008, H009,
+    H010, H011, H012, H013, H014); H codes are NOT in the registry
+  diagnostic codes total (registry + H): 413
+  PANIC_CODES panic_codes.rs: 122 (114 active + 8 reserved:
+    77137, 77138, 77139, 77145, 77147, 77159, 77179, 77319), range 77010-77323, no dupes
+  main.rs exit paths: 8 kinds (usage_fail, read_psa_source, sla subprocess failure
+    via H003 x3 rules, build-exe write/copy failure, emit write failure,
+    map-loc H012/H013, explain, version/help which are not errors)
+  fallback codes: 4 — L900, P900, E9000 (diag.rs:321-323) + internal E6009
+    (diag.rs:302, hardcoded, NOT a registry entry)
+  dynamic probe shapes: ~120 (r1 22, r2 14, r3 10, r4 ~50, r5 ~15, r6 ~6, r7 ~3)
+
+=============================================================================================
+§2  Static census (four elements, structural)
+---------------------------------------------------------------------------------------------
+  registry hints: hint: None count = 0 (425/425 have a hint)
+  registry notes: note: Some = 29; 396 without note — note is optional, NOT a gap
+  internal entries: internal: true = 11 (E60xx segment)
+  clean templates: clean: Some = 252; only PSA-E6012 placeholder-count mismatch
+    (pattern 1 placeholder, clean 0) — fill() silently drops the captured name;
+    by clean's design intent (hide detail), harmless observation, NOT a gap
+  HOST_RULES: all 26 tuples have summary + hint
+  host call sites: all 30 Diagnostic::host call sites have a hint source
+    (table lookup by (code, rule); H001/H011 hand-added .with_hint at call sites)
+  classify (diag.rs:258): always attaches a site (line at minimum)
+  render_json (diag.rs:789): always emits code/rule/kind/sites/message
+  render (diag.rs:658 text): dispatches by format
+  PANIC codes: active 114/114 have category + summary + fix; check_panic_codes.py PASS
+  template-vs-callsite agreement: initial screen 17 DEAD + 29 NOFB; after per-item
+    review the false positives are P064 (msg passed via variable, bump_depth
+    parser.rs:193-205), E2067-E2071 (passed straight through cond_code),
+    E5002/E1028/E5087 (note says retired, kept as documentation); the 49
+    eerr_ctx sites passing variable &m were traced to Ctx::declare (E1028 text,
+    user code unreachable) and emit_dyn_store (pass-through of declare errors only);
+    no hidden unregistered message found. Genuine dead entries: see G31-01.
+
+=============================================================================================
+§3  Dynamic probes (text + JSON dual form, new binary + standard plugin sla)
+---------------------------------------------------------------------------------------------
+  r1 (22 shapes): lex/emit fallback first screen + clarifications
+    L900: lex_radix (0b102), lex_esc_bytes (b"a\q"), lex_unterm_bytes,
+      lex_bytes_nonascii, lex_fconv_bad (f"{1!z}")
+    E9000: emit_bytes (bytes(65,"utf-8")), emit_walrus_while, emit_walrus_nested,
+      emit_is_static ("a" is "b"), emit_nonlocal_mod, emit_lambda_default
+    P900: parse_walrus_target ((1 + 2 := 3))
+    clarifications (NOT gaps): string escapes via L009; bool conditions via
+      E2069/E2070; kwargs computed function value via E5062; __psa_env both shapes rc=0;
+      print(3.5)/str(3.5)/f"{3.5}" all rc=0 (float landed); huge int rc=0 (accepted);
+      x=1; x=2 rebind rc=0 (E1028 retired, confirmed)
+  r2 (14 shapes): bytes/f-string/walrus/genexp follow-ups
+    L900: lex_bytes_triple, lex_bytes_esc_trunc (b"a\x1"), lex_bytes_esc_bad (b"a\xy"),
+      lex_bytes_octal (b"a\400"), lex_bytes_esc_unterm (b"abc\), lex_fconv_colon (f"{1!r q}")
+    E9000: emit_walrus_nested_val (while (x := (y := 1)))
+    NOT fallback: emit_genexp_walrus -> registered E5049; emit_fstr_* float shapes rc=0
+  r3 (10 shapes): variant re-checks
+    trunc2/unterm2 are repeat variants of the same shapes as r2 trunc/unterm
+    emit_genexp_walrus_elem -> registered E5089
+    flt_fn (function returning float interpolated) -> registered E5046, alive
+  r4 (~50 shapes): host/usage/explain/map-loc matrix, dual form
+    H001 all usage failures (no args, unknown command, missing file, unknown flag,
+      bad --error-format, explain missing code, map-loc missing map): text+JSON, rc=2
+    H002 all shapes (missing file, not-.psa, bad UTF-8 with site+note,
+      --map-out write failure, build-exe -o copy failure, missing module,
+      runtime foreign file)
+    H004-H011 all reachable (H007 via double from-import, H009 via module-literal
+      attribute double from-import)
+    H012/H013 map-loc all shapes (missing map, bad map, stale map, not-in-map,
+      >16MiB, bad --col/--sla, mutually exclusive)
+    explain: all SPECIAL_CODES (main.rs:2293, 14 entries) + all 122 panic codes swept;
+      0 structural problems; active panic-code JSON all carry hint; text form uses
+      `fix:` label, not `hint:` label (label difference, NOT a gap)
+    map-loc queries mapped/unmapped rc=0
+  r5 (~15 shapes): H003/H014 fault injection + build-exe
+    H003 host-pipeline-failed (fake sla exit 1 + garbage output; host+mapping objects
+      complete, raw text preserved), host-output-missing (build-exe + fake sla exit 0),
+      cannot-run-host
+    H014 broken-pipe rc=141 silent; /dev/full write failure H014 rc=1 dual form;
+      current-dir fault injection (getcwd_fail.c, LD_PRELOAD) rc=1 dual form
+  r6 (~6 shapes): explain sweep + supplement (lex_fdebug2 etc.)
+    f-string debug-field error message exists in lexer.rs but no triggering shape found
+    this round (f"{1=2}" and f"{x=1}" both take registered P063)
+  r7 (~3 shapes): map-loc bad params + supplements (h3_outmissing_bexe etc.)
+
+=============================================================================================
+§4  Gap list (listed only, no fix, no DEF — muse rules first)
+---------------------------------------------------------------------------------------------
+G31-01 (HIGH): 20 reachable shapes land on fallback codes; 9 registry entries dead.
+  L900 x11, E9000 x8, P900 x1. Fallback text+JSON forms themselves carry all four
+  elements (code L900/P900/E9000, location, message, generic hint) — what is missing
+  is a STABLE DEDICATED code: one fallback code carries many different messages,
+  so consumers cannot distinguish by code; and 9 registry entries are dead,
+  i.e. registry and emit sites have drifted.
+  L900 x11 (probes/r1-r2, text + JSON each):
+    1. x = 0b102 -> error[PSA-L900]: bad radix literal (r1/lex_radix; L004 dead)
+    2. x = b"a\q" -> unsupported escape \q in bytes literal (r1/lex_esc_bytes; L006 dead)
+    3. x = b"abc (unterminated bytes) -> L900 (r1/lex_unterm_bytes; L011 dead)
+    4. x = b"""abc (triple-quoted bytes) -> L900 (r2/lex_bytes_triple; L019/L020 dead)
+    5. bytes non-ASCII -> L900 (r2/lex_bytes_nonascii)
+    6. x = b"a\x1" (truncated \x escape, closed + unclosed variants) -> L900
+       (r2/lex_bytes_esc_trunc, r3/lex_bytes_esc_trunc2)
+    7. x = b"a\xy" (bad \xNN) -> L900 (r2/lex_bytes_esc_bad)
+    8. x = b"a\400" (octal over \377) -> L900 (r2/lex_bytes_octal)
+    9. x = b"abc\ (line-end unclosed escape, two variants) -> L900
+       (r2/lex_bytes_esc_unterm, r3/lex_bytes_esc_unterm2)
+    10. x = f"{1!z}" (illegal f-string conversion) -> L900 (r1/lex_fconv_bad)
+    11. x = f"{1!r q}" (illegal char after conversion) -> L900 (r2/lex_fconv_colon)
+  E9000 x8 (probes/r1-r2, r5, text + JSON each):
+    1. x = bytes(65, "utf-8") -> bytes() with an encoding argument is not supported
+       in v1 (r1/emit_bytes; E5051 dead)
+    2. while (x := 1) == 1: -> E9000 (r1/emit_walrus_while)
+    3. while ((x := 1) == 1): -> E9000 (r1/emit_walrus_nested)
+    4. while (x := (y := 1)): -> E9000 (r2/emit_walrus_nested_val)
+    5. x = ((y := 1) for y in [1]) -> E9000 (r5/emit_genexp2)
+    6. x = "a" is "b" -> E9000 (r1/emit_is_static)
+    7. nonlocal x (module level) -> E9000 (r1/emit_nonlocal_mod)
+    8. def f(x=lambda: 1): -> E9000 (r1/emit_lambda_default)
+  P900 x1:
+    1. x = (1 + 2 := 3) -> error[PSA-P900]: the target of := must be a plain name
+       (r1/parse_walrus_target)
+  Dead registry entries x9 (static + probe double-confirmed, no emit site left):
+    L004, L006, L011, L019, L020 (L019/L020's feature landed, the error itself is gone),
+    E5038, E5041, E5014 (float feature landed), E5051.
+    E5002/E1028/E5087 are retired-on-record (note says retired), NOT counted here.
+  Count correction: an earlier interim note said E9000 x7 / 19 shapes total; re-checking
+    probe text confirms E9000 x8 / 20 shapes total (emit_genexp2 is a distinct shape;
+    r2 emit_genexp_walrus -> registered E5049, r5 emit_genexp3 -> E5049,
+    r3 emit_genexp_walrus_elem -> E5089 — none of the three count as fallback).
+  Verbatim example (r1/lex_radix.text.err, full):
+    error[PSA-L900]: bad radix literal
+      --> lex_radix.psa:1:5
+       | x = 0b102
+       |     ^
+    hint: this error is not in the diagnostic registry yet; please report it with the source file
+  Verbatim example (r1/lex_radix.json.err, full):
+    {"code":"PSA-L900","rule":"unclassified-lex-error","kind":"lex","file":"lex_radix.psa","sites":[{"line":1,"col":5,"role":"offending-token","snippet":"x = 0b102"}],"message":"bad radix literal","hint":"this error is not in the diagnostic registry yet; please report it with the source file"}
+
+G31-02 (MEDIUM): `psa explain` carries no hint for 6 codes.
+  E1001, E1002, E6009, E9000, L900, P900: text has no `hint:` line, JSON has no
+  `hint` field — while the runtime diagnostic itself carries a hint (E1001/E1002
+  specific hints, fallback codes the G-03 generic hint).
+  Evidence (probes/r4): ex_PSA-E1001.text.err (full):
+    PSA-E1001 (use-after-move)
+      use of a name after it was moved; the diagnostic carries two sites (the use and the move)
+  ex_PSA-E1001_j.err (full):
+    {"code":"PSA-E1001","rule":"use-after-move","kind":"emit","sites":[],"message":"use of a name after it was moved; the diagnostic carries two sites (the use and the move)"}
+  ex_PSA-E9000.text.err (full):
+    PSA-E9000 (unclassified-emit-error)
+      an emit error whose message is not in the registry yet
+  Control: ex_PSA-H001.text.err carries `  hint: run `psa help` for usage`;
+    E5002, E1028, P064 explain hints are complete.
+  Likely root: the explain family (main.rs:2320-2685) does not attach a hint for
+    these 6 of the 14 SPECIAL_CODES (main.rs:2293).
+
+G31-03 (LOW, design decision — muse to re-confirm): --no-cache rejection text form
+  is a bare `Error:` line with no code.
+  `psa --no-cache emit` and `psa --no-cache version` text form: bare `Error:...` line
+  + full usage text, no diagnostic code, no `--> location`, no hint; rc=1.
+  JSON form is a complete H001 object.
+  Evidence (probes/r4/u_nocache_emit.err, first line):
+    Error: --no-cache only applies to commands that compile; psa emit only writes .sla and uses no cache
+  followed by full usage text; u_nocache_emit_j.err (full):
+    {"code":"PSA-H001","rule":"usage-error","kind":"host","sites":[],"message":"Error: --no-cache only applies to commands that compile; psa emit only writes .sla and uses no cache","hint":"run `psa help` for usage"}
+  G-19 fixed the text template as-is; whether to keep it is for muse to decide.
+
+G31-04 (LOW): build-exe `psa: note:...` info line still enters stderr as bare text
+  under --error-format=json.
+  In JSON mode stderr line 1 is bare text
+  `psa: note: no .sa_cache/build-exe entry for this build; using the host's direct output (ok)`,
+  followed by the JSON diagnostic object; a strict per-line JSON consumer of stderr
+  will trip over it.
+  Evidence (probes/r5/h14_curdir_j.err, full):
+    psa: note: no .sa_cache/build-exe entry for this build; using the host's direct output (ok)
+    {"code":"PSA-H014","rule":"current-dir-unknown","kind":"host","file":"ok.psa","sites":[],"message":"cannot determine the current working directory: No such file or directory (os error 2)","hint":"change to a directory that exists and rebuild; the working directory was removed during the build"}
+  rc=1.
+  Also observed (NOT in target scope, errors only): `version`/`help` output plain text
+  in JSON mode (r4 v_help_j/v_version_j).
+
+G31-05 (LOW, static): internal errors use Diagnostic::emit(0, ...) — site line 0.
+  eerr_at fallback (emit.rs) and srcmap.rs:837/849 two Diagnostic::emit(0,
+  "internal error:...") produce a line-0 site (text `--> line 0`, JSON `"line":0`),
+  not a real location. Reachability NOT proven: internal-error paths, never triggered
+  by normal input this round; no probe reproduced it.
+  Plus §7.1 suite-coverage gap — see §7 (suite coverage gap, not a per-diagnostic
+  four-element gap).
+
+=============================================================================================
+§5  Excluded (NOT gaps)
+---------------------------------------------------------------------------------------------
+  P064: message passed via variable (bump_depth parser.rs:193-205); probes confirm code correct.
+  E2067-E2071: passed straight through cond_code (emit.rs:6934); probes confirm codes correct.
+  E5002/E1028/E5087: retired on record (note says retired).
+  E6012 clean placeholder mismatch: by design (clean hides detail).
+  Reserved panic codes without fix: by design (nothing to fix).
+  Host diagnostics with empty sites: muse 34726 ruling (only real locations).
+  H014 / pass-through EPIPE / broken-pipe rc=141: closed in G-24–G-30.
+  49 eerr_ctx variable-&m sites: traced to Ctx::declare / emit_dyn_store only.
+  Explain text form uses `fix:` label instead of `hint:`: label difference, not a gap.
+  E5046 alive (function returning float interpolated, print(f"{f()}")); clean text
+    differs from pattern by design.
+
+=============================================================================================
+§6  PANIC code table per-code check (122 codes)
+---------------------------------------------------------------------------------------------
+  122 codes, no duplicates, range 77010-77323.
+  Active 114: category + summary + fix ALL present (check_panic_codes.py PASS).
+  Reserved 8 (77137, 77138, 77139, 77145, 77147, 77159, 77179, 77319): fix None by design.
+  Missing-field code list: NONE.
+  Registry vs panic_codes.rs cross-check: no coverage gap (G-29 verified:
+    122 = 114 active + 8 reserved, both directional diffs empty).
+
+=============================================================================================
+§7  ERROR-FORMAT-DESIGN §7.1对照: suite coverage count
+---------------------------------------------------------------------------------------------
+  §7.1 requires one negative .psa (text+JSON dual form) + one legal twin per
+  registered compile-time code (except retired E5002/E5087).
+  Measured: tests-diag/cases.txt + run_tests.sh name only 13 codes directly;
+    of 399 distinct registry codes, 386 are unnamed (g31_cover.py:
+    E40x95, E50x89, E20x69, E10x25, E30x14, E60x12, P01x10, P02x10, P03x10,
+    P04x10, L00x9, L01x9, P05x9, P00x8, P06x4, L02x3).
+  Cross-check: the 38 neg files actually exercise 36 distinct codes
+    (28 registry + 8 host, per audit log) — different measure, same conclusion:
+    ~370 registry codes have no in-suite negative contrast test.
+  The four elements themselves are structurally guaranteed (all have hints, always
+  a site, always a JSON form); what is missing is per-code runtime evidence.
+  Suite-coverage gap, not a per-diagnostic four-element gap; whether to backfill
+  the suite is for muse to decide.
+
+=============================================================================================
+§8  Acceptance readings (baseline regression; survey-only segment)
+---------------------------------------------------------------------------------------------
+  cargo test -p psa-cli: 31 passed, 0 failed (log /tmp/g31_cargo.log, CARGO_RC=0)
+  tests-diag: ALL PASS (297 checks) (log /tmp/g31_tests.log, TESTS_RC=0)
+  audit_registry.py: 38 negatives, 0 on fallback codes (log /tmp/g31_audit.log, AUDIT_RC=0)
+  struct harness: 153 lines, diff vs BASELINE and vs FRESH mirror both clean
+  datetime harness: 390 lines, diff vs BASELINE and vs FRESH mirror both clean
+  httpclient harness: 9 lines, diff vs BASELINE and vs FRESH mirror both clean
+  b64 harness: 18/18 cases byte-identical
+  (all four in /media/vdb/psa-uo-work/repro/g14/harness_g31.log)
+
+=============================================================================================
+§9  Open items / notes for muse
+---------------------------------------------------------------------------------------------
+  - G31-01..G31-05 listed only; muse rules before any fix segment.
+  - G31-03: G-19 kept the bare-Error text template; keep or change is muse's call.
+  - G31-05 reachability unproven (internal-error paths only).
+  - §7.1 suite backfill (~370 codes) is a large separate decision, not a single fix.
+  - No code changed in this segment: survey only. No push attempted; commit to be
+    prepared by the parent session after review (evidence + ledger files only).
