@@ -1,0 +1,2 @@
+import string
+x = string.capwords(1, 2, 3)

@@ -1,0 +1,2 @@
+import urllib
+x = urllib.urlsplit(1, 2)

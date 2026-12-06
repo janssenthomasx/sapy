@@ -1,0 +1,2 @@
+import urllib
+x = urllib.quote_plus(1, 2)

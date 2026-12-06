@@ -1,0 +1,3 @@
+import urllib
+r = urllib.urlopen("http://example.com")
+x = r.getheader("a")

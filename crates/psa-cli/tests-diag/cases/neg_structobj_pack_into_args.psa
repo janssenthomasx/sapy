@@ -1,0 +1,3 @@
+import struct
+st = struct.Struct("i")
+st.pack_into(1)

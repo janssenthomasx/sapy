@@ -1,0 +1,2 @@
+import urllib
+x = urllib.parse_qs(1, 2)

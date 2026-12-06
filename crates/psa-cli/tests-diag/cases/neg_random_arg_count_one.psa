@@ -1,0 +1,2 @@
+import random
+x = random.choice(1, 2)

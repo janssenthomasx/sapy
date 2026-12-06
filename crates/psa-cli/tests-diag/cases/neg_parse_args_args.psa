@@ -1,0 +1,3 @@
+import argparse
+p = argparse.ArgumentParser("prog")
+ns = p.parse_args(1, 2)

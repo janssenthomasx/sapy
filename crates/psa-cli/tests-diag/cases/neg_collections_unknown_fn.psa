@@ -1,0 +1,2 @@
+import collections
+x = collections.nope(1)

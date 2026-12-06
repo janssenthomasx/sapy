@@ -1,0 +1,2 @@
+import bisect
+x = bisect.bisect_left(1, 2)

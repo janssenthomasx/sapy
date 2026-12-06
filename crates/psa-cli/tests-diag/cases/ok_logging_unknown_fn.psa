@@ -1,0 +1,2 @@
+import logging
+x = logging.getLogger("x")

@@ -1,0 +1,2 @@
+import argparse
+p = argparse.ArgumentParser(1, 2, 3)

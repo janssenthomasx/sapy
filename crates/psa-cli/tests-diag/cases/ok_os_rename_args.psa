@@ -1,0 +1,2 @@
+import os
+os.rename(1, 2)

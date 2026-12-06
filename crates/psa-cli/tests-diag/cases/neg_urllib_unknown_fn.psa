@@ -1,0 +1,2 @@
+import urllib
+x = urllib.nope(1)

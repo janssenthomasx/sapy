@@ -1,0 +1,2 @@
+import struct
+x = struct.calcsize(1, 2)

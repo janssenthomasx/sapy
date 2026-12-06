@@ -1,0 +1,2 @@
+import logging
+(logging.debug)(msg="hi")

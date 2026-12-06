@@ -1,0 +1,2 @@
+import urllib
+x = urllib.urljoin(1, 2)

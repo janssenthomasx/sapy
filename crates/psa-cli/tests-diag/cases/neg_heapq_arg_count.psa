@@ -1,0 +1,2 @@
+import heapq
+x = heapq.heappush(1)

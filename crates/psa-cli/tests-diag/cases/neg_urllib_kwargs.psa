@@ -1,0 +1,2 @@
+import urllib
+(urllib.quote)(x="a")

@@ -1,0 +1,2 @@
+import urllib
+x = urllib.urlencode(1, 2, 3)

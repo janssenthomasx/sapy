@@ -1,0 +1,2 @@
+import logging
+logging.log(1, "hi")

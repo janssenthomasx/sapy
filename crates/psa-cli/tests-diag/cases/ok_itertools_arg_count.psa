@@ -1,0 +1,2 @@
+import itertools
+x = itertools.chain(1, 2)

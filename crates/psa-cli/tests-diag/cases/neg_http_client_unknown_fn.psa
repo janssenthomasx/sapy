@@ -1,0 +1,2 @@
+import http.client
+x = http.client.nope(1)

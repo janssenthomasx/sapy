@@ -1,0 +1,3 @@
+import argparse
+p = argparse.ArgumentParser("prog")
+p.add_argument("--f")

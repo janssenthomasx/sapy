@@ -1,0 +1,2 @@
+import socket
+x = socket.gethostname(1)

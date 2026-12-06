@@ -455,3 +455,136 @@ The registry entry stays in place (pattern + hint) so the message
 never falls to `PSA-E9000`, but the code gets no `.psa` negative
 case -- there is no source that triggers it. The mapping is pinned
 by check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E4005 is registered but unreachable: math arg-count is shadowed by PSA-E4075
+
+The math arg-count arm (emit.rs:11493 MethodCall / :12900 Call) emits
+"math.{} takes exactly {} positional argument(s) in v1", but no user
+source can observe code PSA-E4005: classify() (diag.rs:278-303) walks
+REGISTRY in order and returns the first pattern that matches, and the
+generic PSA-E4075 entry "{}.{} takes {} positional argument(s) in v1"
+(diag_registry.rs:55) precedes the PSA-E4005 entry (:369) and matches
+the same message. Probe (2026-12-06, G-38 worktree, G-37 binary sha
+c3ff8171): `x = math.sqrt(1, 2)` is rejected with
+`error[PSA-E4075]: math.sqrt takes exactly 1 positional argument(s)`,
+never E4005. The registry entry stays in place (pattern + hint) so the
+message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site). The ordering itself is the defect to fix, not the message: a
+registry reorder (or a specificity rule in classify) would unshadow
+eight E4 codes at once (E4005, E4009, E4013, E4017, E4021, E4028,
+E4038, E4062); that is a source change for muse to decide, not done
+in this suite-only segment. Proof the mechanism is ordering, not the
+message: PSA-E4064 (struct.calcsize, registry line 48) precedes
+E4075 and classifies as E4064 for the same message shape.
+
+## PSA-E4009 is registered but unreachable: csv arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the csv arg-count arm (emit.rs:11577 /
+:12976) emits "csv.{} takes exactly {} positional argument(s) in v1",
+but the generic PSA-E4075 entry (diag_registry.rs:55) precedes the
+PSA-E4009 entry (:373) and matches the same message first. Probe
+(2026-12-06, G-38 worktree, G-37 binary sha c3ff8171):
+`x = csv.reads(1, 2)` is rejected with
+`error[PSA-E4075]: csv.reads takes exactly 1 positional argument(s)`,
+never E4009. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4013 is registered but unreachable: logging arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the logging exactly-N arm
+(emit.rs:11692 / :13094) emits
+"logging.{} takes exactly {} positional argument(s) in v1", but the
+generic PSA-E4075 entry (diag_registry.rs:55) precedes the PSA-E4013
+entry (:358) and matches the same message first. Probe (2026-12-06,
+G-38 worktree, G-37 binary sha c3ff8171): `x = logging.getLogger()`
+is rejected with
+`error[PSA-E4075]: logging.getLogger takes exactly 1 positional argument(s)`,
+never E4013. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4017 is registered but unreachable: collections arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the collections arg-count arm
+(emit.rs:11818 / :13236) emits
+"collections.{} takes exactly {} positional argument(s) in v1", but
+the generic PSA-E4075 entry (diag_registry.rs:55) precedes the
+PSA-E4017 entry (:342) and matches the same message first. Probe
+(2026-12-06, G-38 worktree, G-37 binary sha c3ff8171):
+`x = collections.Counter(1, 2)` is rejected with
+`error[PSA-E4075]: collections.Counter takes exactly 1 positional argument(s)`,
+never E4017. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4021 is registered but unreachable: functools arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the functools arg-count arm
+(emit.rs:11939 / :13353) emits
+"functools.{} takes exactly {} positional argument(s) in v1", but the
+generic PSA-E4075 entry (diag_registry.rs:55) precedes the PSA-E4021
+entry (:348) and matches the same message first. Probe (2026-12-06,
+G-38 worktree, G-37 binary sha c3ff8171):
+`x = functools.wraps(1, 2)` is rejected with
+`error[PSA-E4075]: functools.wraps takes exactly 1 positional argument(s)`,
+never E4021. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4028 is registered but unreachable: base64 arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the base64 arg-count arm
+(emit.rs:12097 / :13519) emits
+"base64.{} takes exactly {} positional argument(s) in v1", but the
+generic PSA-E4075 entry (diag_registry.rs:55) precedes the PSA-E4028
+entry (:361) and matches the same message first. Probe (2026-12-06,
+G-38 worktree, G-37 binary sha c3ff8171):
+`x = base64.b64encode(1, 2)` is rejected with
+`error[PSA-E4075]: base64.b64encode takes exactly 1 positional argument(s)`,
+never E4028. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4038 is registered but unreachable: re arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the re arg-count arm (emit.rs:12309 /
+:13723) emits "re.{} takes {} positional argument(s) in v1{}", but
+the generic PSA-E4075 entry (diag_registry.rs:55) precedes the
+PSA-E4038 entry (:405) and matches the same message first. Probe
+(2026-12-06, G-38 worktree, G-37 binary sha c3ff8171):
+`x = re.escape(1, 2)` is rejected with
+`error[PSA-E4075]: re.escape takes 1 positional argument(s)`,
+never E4038. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E4062 is registered but unreachable: pickle arg-count is shadowed by PSA-E4075
+
+Same mechanism as PSA-E4005: the pickle arg-count arm
+(emit.rs:11433 / :12840) emits
+"pickle.{} takes exactly {} positional argument(s) in v1", but the
+generic PSA-E4075 entry (diag_registry.rs:55) precedes the PSA-E4062
+entry (:389) and matches the same message first. Probe (2026-12-06,
+G-38 worktree, G-37 binary sha c3ff8171):
+`x = pickle.dumps(1, 2)` is rejected with
+`error[PSA-E4075]: pickle.dumps takes exactly 1 positional argument(s)`,
+never E4062. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
