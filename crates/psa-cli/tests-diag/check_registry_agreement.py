@@ -213,10 +213,16 @@ def main() -> int:
     }
     skeletons = collections.defaultdict(list)  # kind -> [(skel, where)]
     unresolvable = collections.Counter()
+    format_sites = 0  # G-35: format! call sites seen in the call loop
+    format_hits = 0   # ... of which msg_literal() took the format branch
     for fname in ("emit.rs", "parser.rs", "lexer.rs"):
         text = (src / fname).read_text()
         for name, kind, call, pos in find_calls(text, fname, calls):
             typ, lit = msg_literal(call)
+            if re.search(r'format!\s*\(', call):
+                format_sites += 1
+                if typ == "format":
+                    format_hits += 1
             if lit is None:
                 lineno = text.count("\n", 0, pos) + 1
                 unresolvable[(fname, name, lineno)] += 1
@@ -231,7 +237,10 @@ def main() -> int:
     # fields, not eerr/perr/err call sites, so scan those lines
     # directly; only two such lines exist in diag.rs.
     diag_text = (src / "diag.rs").read_text()
+    diag_sites = len(re.findall(r'message:\s*format!\s*\(', diag_text))
+    diag_hits = 0
     for m in re.finditer(r'message:\s*format!\(\s*"((?:[^"\\]|\\.)*)"', diag_text):
+        diag_hits += 1
         lit = m.group(1)
         skel = re.sub(r"\{[^}]*\}", "X", lit)
         skeletons["Emit"].append((skel, "diag.rs:message"))
@@ -240,8 +249,24 @@ def main() -> int:
               f"(unique {len(set(s for s, _ in v))})")
     print(f"unresolvable (variable-message) call sites: "
           f"{sum(unresolvable.values())}")
+    print(f"format branch: call-loop sites={format_sites} "
+          f"hits={format_hits}; diag.rs sites={diag_sites} "
+          f"hits={diag_hits}")
 
     ok = True
+    # G-35 second commit (muse 36294): self-check. A dead format branch
+    # reporting clean is silent failure -- in the first G-35 commit all
+    # 234 format! sites fell through to the fallback lit branch while
+    # both directions still read clean. If a format! call site exists,
+    # the format branch must fire at least once, else fail loudly.
+    if format_sites > 0 and format_hits == 0:
+        ok = False
+        print(f"SELF-CHECK FAILED: {format_sites} format! call sites "
+              f"scanned but format branch hit 0 (msg_literal regex dead?)")
+    if diag_sites > 0 and diag_hits == 0:
+        ok = False
+        print(f"SELF-CHECK FAILED: {diag_sites} diag.rs message: format! "
+              f"sites but 0 matched (diag scan regex dead?)")
     # Direction 1: every live registry entry needs a call site.
     dead = []
     for kind, code, pat, note in entries:
