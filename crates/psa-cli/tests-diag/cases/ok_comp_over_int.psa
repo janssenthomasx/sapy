@@ -1,0 +1,2 @@
+ys = [1, 2]
+xs = [x for x in ys]

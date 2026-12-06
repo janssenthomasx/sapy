@@ -604,3 +604,79 @@ pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
 
 CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_pickle_dumps_args.psa + twin cases/ok_pickle_dumps_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4062. Ledger: E4 unreachable 8 -> 0.
+
+## PSA-E5016, PSA-E5018, PSA-E5019, PSA-E5029, PSA-E5030, PSA-E5045, PSA-E5091 are registered but unreachable: no user source produces a Ty::Str value
+
+All seven arms share one root cause. The only expression that yields
+`Ty::Str` from `emit_expr` is a bare string literal
+(emit.rs:10901, `Expr::Str(s) => Ok((..., Ty::Str))`), and every
+consumer special-cases literals onto the dynamic-string path before
+its `Ty::Str` arm can fire:
+
+- PSA-E5016 (`bool()` of a string): `bool()` special-cases a literal
+  argument at emit.rs:5653 (empty/non-empty constant).
+- PSA-E5018 (string argument to a function): the call-argument loop
+  special-cases `Expr::Str` at emit.rs:14471 (`emit_str_temp` -> Dyn),
+  so `ensure_fn` never sees a `Str` argument type.
+- PSA-E5019 (`box_code` on a string): every `box_code` caller either
+  special-cases literals (`emit_dyn_value` at emit.rs:6246,
+  `list_elem_codes` at emit.rs:6771, the `append` argument at
+  emit.rs:12641) or receives types that can never be `Str` (the return
+  paths at emit.rs:7289/7897 get `return_value_code` types, which
+  never return `Str` since literals take the `Dyn` path at
+  emit.rs:7224).
+- PSA-E5029 (returning a string expression): `return_value_code`
+  special-cases `Expr::Str` at emit.rs:7224.
+- PSA-E5030 (binding a string expression): the assignment path
+  special-cases `Expr::Str` at emit.rs:7935.
+- PSA-E5045 (interpolating a string value in a print f-string):
+  `emit_print_fstr` special-cases `Expr::Str` at emit.rs:9845.
+- PSA-E5091 (dynamically-built string in a formatted f-string field):
+  `emit_formatted_field` special-cases `Expr::Str` at emit.rs:9689.
+  The registry entry already carries this note ("unreachable in
+  practice ... see KNOWN-GAPS.md").
+
+Variables are never `Str`-typed (binding a literal yields `Dyn` via
+`emit_str_temp`); `str()`/`repr()` calls emit `Dyn` (emit.rs:5566);
+function return types never include `Str`. (`fstr_field_ty` infers
+`Str` for `str()`/`repr()` calls at emit.rs:9794, but the refusal arms
+above all read `emit_expr`'s type, not the inference.) Probes
+(2026-12-06, G-40 worktree, new binary sha c010497e): `bool(str(1))`,
+`f(str(1))`, `(str(1), 1)`, `return str(1)`, `x = str(1)`,
+`print(f"{str(1)}")`, `print(f"{str(1)!r}")` all compile (rc=0); the
+literal forms are accepted on the dynamic path. The registry entries
+stay in place (pattern + hint) so the messages never fall to
+`PSA-E9000`, but the codes get no `.psa` negative case -- there is no
+source that triggers them. PSA-E5091's mapping is additionally pinned
+by the unit test in diag.rs (G-12), so the strict ledger counts it as
+named.
+
+## PSA-E5022 is registered but unreachable: a generator expression never carries a value
+
+The only `GenExp` construction in the crate is parser.rs:2205, which
+always sets `value: None`; the two synthetic `Expr::Comp`
+constructions (emit.rs:5697, 6486) are `List` kind with `value: None`,
+and the converter at emit.rs:4231-4256 preserves kind and value. A
+dict comprehension (`{k: v for ...}`) is `CompKind::Dict`
+(parser.rs:2278), not `GenExp`. So the `value.is_some()` arm in
+`emit_genexp` can never fire. Probe (2026-12-06, G-40 worktree, new
+binary sha c010497e): `d = {x: x for x in range(3)}` compiles (rc=0).
+The registry entry stays in place (pattern + hint) so the message
+never falls to `PSA-E9000`, but the code gets no `.psa` negative
+case -- there is no source that triggers it. The mapping is pinned
+by check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E5068 is registered but unreachable: the D5 f-string arm shadows the refusal arm
+
+`emit_expr_inner` has two `FStr` arms: the D5 general-value arm at
+emit.rs:11152 (`emit_fstr_value` -> `Dyn`) matches every f-string
+first, so the refusal arm at emit.rs:14859 can never fire. The
+compiler says so itself: the build warns `unreachable pattern` at
+emit.rs:14859 (shadowed by emit.rs:11152). Probes (2026-12-06, G-40
+worktree, new binary sha c010497e): an f-string as a call argument,
+as a return value, as a list element, as an if-expression branch, and
+as a non-sole print argument all compile (rc=0). The registry entry
+stays in place (pattern + hint) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).

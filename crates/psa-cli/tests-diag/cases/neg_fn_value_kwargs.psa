@@ -1,0 +1,4 @@
+def g(x):
+    return x
+h = g
+y = h(x=1)

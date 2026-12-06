@@ -1,0 +1,4 @@
+def g(x):
+    return x
+xs = [1, 2]
+y = g(xs[0])

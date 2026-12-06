@@ -432,3 +432,21 @@ text).
   A unit test pins the rule: instantiating any registry entry's pattern
   classifies back to that entry. No message text or hint changed.
   Ledger after this segment: 172 codes remaining.
+- G-40 (muse 36636): the E5 family is the sixth family of the
+  rolling 370-code negative-coverage backfill (muse 35843). Sixty-one
+  E5 codes get their first suite negative each (E5001, E5004-E5013,
+  E5015, E5017, E5020, E5021, E5023-E5028, E5031-E5037, E5039, E5040,
+  E5042-E5044, E5046-E5050, E5052-E5067, E5070-E5076), each with a
+  legal twin; the twenty-four E5 codes already covered (E5003, E5069,
+  E5077-E5090 except retired E5087, E5092-E5100) are re-verified, not
+  re-added. Nine E5 codes are proven unreachable from user input and
+  recorded in KNOWN-GAPS.md with no fake test: seven share one root
+  cause (only a bare string literal yields Ty::Str from emit_expr,
+  and every consumer special-cases literals onto the dynamic path),
+  E5022 (the parser never builds a GenExp with a value), and E5068
+  (the D5 general-value f-string arm shadows the refusal arm; the
+  compiler warns unreachable pattern). E5002/E5087 stay retired in
+  place (already recorded in KNOWN-GAPS.md). No source change: the old
+  binary already emits the right code for all 61 shapes, so the flip
+  set is empty and this segment is pure suite coverage. Ledger after
+  this segment: 111 codes remaining (strict); 97 wide.

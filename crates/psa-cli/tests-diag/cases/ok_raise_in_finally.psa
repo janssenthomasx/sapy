@@ -1,0 +1,5 @@
+try:
+    x = 1
+    raise ValueError("e")
+except:
+    print(1)

@@ -1,0 +1,5 @@
+def g():
+    return [1, 2]
+def f(xs):
+    return xs[0]
+y = f(g())

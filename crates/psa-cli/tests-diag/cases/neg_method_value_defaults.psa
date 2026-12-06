@@ -1,0 +1,5 @@
+class C:
+    def m(self, x=1):
+        return x
+c = C()
+f = c.m

@@ -1,0 +1,4 @@
+def f(x):
+    return 1
+d = {"a": 1}
+y = f(d)

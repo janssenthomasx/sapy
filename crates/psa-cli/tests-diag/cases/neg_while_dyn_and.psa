@@ -1,0 +1,6 @@
+class C:
+    def m(self):
+        return True
+c = C()
+while c and True:
+    break

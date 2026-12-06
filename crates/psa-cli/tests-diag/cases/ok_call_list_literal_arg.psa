@@ -1,0 +1,4 @@
+def f(xs):
+    return xs[0]
+ys = [1, 2]
+y = f(ys)
