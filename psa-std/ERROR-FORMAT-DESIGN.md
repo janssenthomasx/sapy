@@ -450,3 +450,52 @@ text).
   binary already emits the right code for all 61 shapes, so the flip
   set is empty and this segment is pure suite coverage. Ledger after
   this segment: 111 codes remaining (strict); 97 wide.
+- G-41 (muse 36718): the E6 family is the seventh family of the
+  rolling 370-code negative-coverage backfill (muse 35843). Two E6
+  codes get their first suite negative each (E6006, E6010), each with
+  a legal twin: E6006 is reached by an index augmented assignment
+  with `**` on a static int list (`a[0] **= 2`), where the
+  index-assignment path passes the element type straight into
+  `emit_binop`; E6010 is reached by a bigint literal passed to a
+  call parameter whose type was pinned to Int by an earlier call
+  with a small int. Ten E6 codes are proven unreachable from user
+  input and recorded in KNOWN-GAPS.md with no fake test: E6001/E6002
+  (match binds are built from the same pattern walk the checker
+  uses; earlier guards PSA-E1010/E1011 close the or-pattern shapes),
+  E6003 (every `emit_container_temp` call site passes a container by
+  construction), E6004 (the closure-conversion rewriter converts
+  every lambda in every expression position; defaults are refused
+  with PSA-E5098), E6005 (no caller feeds and/or into
+  `emit_dyn_binop`), E6007/E6008/E6011 (scanner and rewriter walk
+  the same tree in the same order; the sibling-capture shape is
+  rejected earlier with PSA-E1021), E6012 (the rewriter consumes
+  every nested def), and E6013 (the walrus synthetic assignment
+  always binds its target). No source change: the old binary already
+  emits the right code for both shapes, so the flip set is empty
+  and this segment is pure suite coverage. E6012s standing clean
+- G-41 (muse 36718): the E6 family is the seventh family of the
+  rolling 370-code negative-coverage backfill (muse 35843). Two E6
+  codes get their first suite negative each (E6006, E6010), each with
+  a legal twin: E6006 is reached by an index augmented assignment
+  with `**` on a static int list (`a[0] **= 2`), where the
+  index-assignment path passes the element type straight into
+  `emit_binop`; E6010 is reached by a bigint literal passed to a
+  call parameter whose type was pinned to Int by an earlier call
+  with a small int. Ten E6 codes are proven unreachable from user
+  input and recorded in KNOWN-GAPS.md with no fake test: E6001/E6002
+  (match binds are built from the same pattern walk the checker
+  uses; earlier guards PSA-E1010/E1011 close the or-pattern shapes),
+  E6003 (every `emit_container_temp` call site passes a container by
+  construction), E6004 (the closure-conversion rewriter converts
+  every lambda in every expression position; defaults are refused
+  with PSA-E5098), E6005 (no caller feeds and/or into
+  `emit_dyn_binop`), E6007/E6008/E6011 (scanner and rewriter walk
+  the same tree in the same order; the sibling-capture shape is
+  rejected earlier with PSA-E1021), E6012 (the rewriter consumes
+  every nested def), and E6013 (the walrus synthetic assignment
+  always binds its target). No source change: the old binary already
+  emits the right code for both shapes, so the flip set is empty
+  and this segment is pure suite coverage. The E6012 standing clean
+  ph-count mismatch (G-32 item (b)) is still only registered, not
+  repaired here. Ledger after this segment: 109 codes remaining
+  (strict); 95 wide.

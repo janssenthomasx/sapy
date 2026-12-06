@@ -304,3 +304,5 @@ neg float_modulo                 PSA-E5073      emit           1:1:error
 neg yield_return_value           PSA-E5074      emit           3:5:error
 neg raise_in_except_unreachable  PSA-E5075      emit           3:1:error
 neg raise_in_finally             PSA-E5076      emit           1:1:error
+neg pow_index_augassign           PSA-E6006      internal       2:error
+neg bigint_static_callarg         PSA-E6010      emit           4:1:error
