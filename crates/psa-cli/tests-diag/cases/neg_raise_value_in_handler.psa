@@ -1,0 +1,6 @@
+class E:
+    pass
+try:
+    x = 1
+except E:
+    raise E()

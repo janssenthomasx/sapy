@@ -1,0 +1,4 @@
+d = {}
+match d:
+    case x if 1:
+        print(x)

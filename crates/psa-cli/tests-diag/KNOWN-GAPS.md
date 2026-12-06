@@ -321,3 +321,137 @@ the message never falls to `PSA-E9000`, but the code gets no `.psa`
 negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry ->
 emit site).
+
+## PSA-E2018 is registered but unreachable: a generator expression always has a for clause
+
+The E2018 arm (emit.rs:6389, emit_genexp) fires only when the `fors`
+list is empty, but `fors` is built from the GenExp's own clauses and
+the only GenExp construction is parser.rs:2205, inside
+parse_comp_clauses (parser.rs:2103), which refuses a comprehension
+whose first clause is not `for` (P code). The two synthetic
+`Expr::Comp` constructions in emit.rs (:5701, :6486) are both
+CompKind::List with a single For clause, and the clause rewrite at
+emit.rs:4249-4252 preserves clause kinds. No source can therefore
+reach emit_genexp with zero for-clauses. Probes (2026-12-06, G-36
+worktree, G-35 binary sha c3ff8171): `(x for x in [1, 2])` emits
+rc=0; `(x if True)` is a parse error (P001), not E2018. The registry
+entry stays in place (pattern + hint) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E2020 is registered but unreachable: no dynamic value can be unboxed to a string
+
+The E2020 arm is the `Ty::Str` branch of unbox_code (emit.rs:6823).
+Every unbox_code call site fixes its `want` type: comp bound / index
+/ for-range / assert unbox to Int or Bool; index-assign and append
+unbox to the static list's element type (Int, Float or Bool only --
+there is no static list of strings); the only site with a variable
+`want` is the call-argument site (emit.rs:14511), where `want` is a
+parameter type. A Str parameter can never be established: string
+literal arguments are converted to dynamic strings at the call site,
+and ensure_fn refuses a genuinely Str-typed argument with the (xxv)
+defect message, so no signature ever carries a Str parameter for a
+dynamic argument to unbox into. Probes (2026-12-06, G-36 worktree,
+G-35 binary sha c3ff8171): `f(str(1))` and `f(s)` with `s = str(1)`
+both emit rc=0 (the argument is dynamic, not Str); `int(c.x)` /
+`c.x if True else "b"` with a string class attribute `x` also emit
+rc=0 (attribute reads are dynamic strings). The registry entry stays
+in place (pattern + hint) so the message never falls to `PSA-E9000`,
+but the code gets no `.psa` negative case -- there is no source that
+triggers it. The mapping is pinned by check_registry_agreement.py
+direction 1 (registry -> emit site).
+
+## PSA-E2021 is registered but unreachable: a dynamic value cannot reach a list parameter
+
+The E2021 arm is the `t.is_list()` branch of unbox_code
+(emit.rs:6826). The only site that can pass a list `want` is the
+call-argument site (emit.rs:14511), but ensure_fn runs first and its
+compatibility check (sig_param_compatible, emit.rs:15438) rejects a
+dynamic argument against a list parameter -- a list is not scalar, so
+`arg == Dyn && param.is_scalar()` is false -- and reports E2015
+before the unbox loop ever runs. Index-assign and append unbox only
+to Int/Float/Bool element types. Probe (2026-12-06, G-36 worktree,
+G-35 binary sha c3ff8171): `def f(xs): return xs` called with a
+list variable then with `d["k"]` (dynamic) reports E2015
+("called with argument types [Dyn] but earlier inferred as
+[ListInt]"), never E2021. The registry entry stays in place (pattern
++ hint) so the message never falls to `PSA-E9000`, but the code gets
+no `.psa` negative case -- there is no source that triggers it. The
+mapping is pinned by check_registry_agreement.py direction 1
+(registry -> emit site).
+
+## PSA-E2022 is registered but unreachable: the unbox fallback arm has no reachable `want`
+
+The E2022 arm is the catch-all (`_`) branch of unbox_code
+(emit.rs:6829); Int/Float/Bool unbox at runtime, Str is E2020, lists
+are E2021, so the only `want` left is Void (Dyn never reaches
+unbox_code as a `want`). A Void parameter can be established -- a
+function first called with a void call's result -- but passing a
+dynamic argument to it afterwards is rejected by ensure_fn's
+compatibility check (sig_param_compatible, emit.rs:15438: Void is
+not scalar) with E2015 before the unbox loop runs. Probe
+(2026-12-06, G-36 worktree, G-35 binary sha c3ff8171): `def g():
+pass` / `def f(x): return x` / `f(g())` then `f(d["k"])` reports
+E2015 ("called with argument types [Dyn] but earlier inferred as
+[Void]"), never E2022. The registry entry stays in place (pattern +
+hint) so the message never falls to `PSA-E9000`, but the code gets no
+`.psa` negative case -- there is no source that triggers it. The
+mapping is pinned by check_registry_agreement.py direction 1
+(registry -> emit site).
+
+## PSA-E2047 is registered but unreachable: a static float list cannot exist
+
+The E2047 arm (emit.rs:9407, emit_print) fires only when a plain
+static list variable's element type is neither Int nor Bool, i.e.
+only for ListFloat -- but float elements always make a list dynamic
+(emit_list_literal, emit.rs:6955: `dyn_list` is true when any element
+type is Float), so ListFloat is unconstructible: list literals,
+comprehensions and function returns of float lists are all dynamic,
+and the dynamic print path accepts them. Probes (2026-12-06, G-36
+worktree, G-35 binary sha c3ff8171): `xs = [1.5, 2.5]; print(xs)`,
+`xs = [x * 1.5 for x in range(3)]; print(xs)`, `def f(): return
+[1.5]` then `print(f())`, and `xs = [1.5, 2.5]; ys = xs; print(ys)`
+all emit rc=0. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry -> emit
+site).
+
+## PSA-E2056 is registered but unreachable: a non-literal string branch cannot exist
+
+The E2056 arm (emit.rs:14741/14759, if-expression) fires only when a
+branch has type Str but is not a plain string literal. In emit_expr
+the only expression with type Str is `Expr::Str` itself (emit.rs:
+10901): `str()` / `repr()` calls return Dyn, f-strings return Dyn,
+string class attributes read as dynamic strings, and string
+variables do not exist at all ("there is no static Str variable on
+the text route", emit_str_temp, emit.rs:6160; binding any other
+string expression is refused outright, emit.rs:7942). The literal
+case is converted to a dynamic string by the very same code, so the
+error arm has no input. Probes (2026-12-06, G-36 worktree, G-35
+binary sha c3ff8171): `str(1) if True else "b"`, `f"{1}" if True
+else "b"`, and `c.x if True else "b"` with a string class attribute
+`x` all emit rc=0. The registry entry stays in place (pattern +
+hint) so the message never falls to `PSA-E9000`, but the code gets no
+`.psa` negative case -- there is no source that triggers it. The
+mapping is pinned by check_registry_agreement.py direction 1
+(registry -> emit site).
+
+## PSA-E2057 is registered but unreachable: the if-expression fallback arm has no reachable pair
+
+The E2057 arm is the final `_` branch of the if-expression branch
+unification (emit.rs:14803). Every pair of branch types is claimed
+by an earlier arm: equal types pass; (Float, Int) / (Int, Float)
+unify to Float; either side Dyn boxes the other; two scalars
+(int/float/bool -- Str and Void are converted to Dyn before the
+match) unify to Dyn; any list branch is refused earlier by E2055
+(emit.rs:14725, "if-expression branches cannot be lists"). The
+remaining pairs (ListInt vs ListFloat, ListInt vs ListBool, and so
+on) all hit E2055 first. Probes (2026-12-06, G-36 worktree, G-35
+binary sha c3ff8171): `a = [1]; b = [1.5]; x = a if True else b`
+and `a = [1]; x = a if True else 2` both report E2055, never E2057.
+The registry entry stays in place (pattern + hint) so the message
+never falls to `PSA-E9000`, but the code gets no `.psa` negative
+case -- there is no source that triggers it. The mapping is pinned
+by check_registry_agreement.py direction 1 (registry -> emit site).

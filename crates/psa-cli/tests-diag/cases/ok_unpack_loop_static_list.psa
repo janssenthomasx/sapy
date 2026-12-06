@@ -1,0 +1,3 @@
+d = {}
+for a, b in d:
+    print(a)

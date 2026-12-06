@@ -1,0 +1,4 @@
+class C:
+    def g(self):
+        yield 1
+c = C()

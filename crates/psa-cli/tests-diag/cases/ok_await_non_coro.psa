@@ -1,0 +1,5 @@
+async def g():
+    return 1
+async def f():
+    x = await g()
+    return x

@@ -1,0 +1,9 @@
+def f(d):
+    try:
+        if d:
+            return d
+        return 1
+    except ValueError:
+        pass
+    return 0
+print(f(True))

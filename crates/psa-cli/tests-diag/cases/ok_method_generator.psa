@@ -1,0 +1,4 @@
+class C:
+    def g(self):
+        return 1
+c = C()

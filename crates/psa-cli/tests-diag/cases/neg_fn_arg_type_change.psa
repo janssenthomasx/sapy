@@ -1,0 +1,4 @@
+def f(a):
+    return a
+x = f(1)
+y = f(2.5)

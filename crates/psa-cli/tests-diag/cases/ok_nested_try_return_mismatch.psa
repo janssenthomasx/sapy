@@ -1,0 +1,14 @@
+def f(d):
+    try:
+        if d:
+            return 1
+        try:
+            if d:
+                return 2
+            return 3
+        except ValueError:
+            pass
+    except ValueError:
+        pass
+    return 0
+print(f(True))
