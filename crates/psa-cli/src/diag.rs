@@ -1053,6 +1053,37 @@ mod tests {
         assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
     }
 
+    // G-44: the nested-def internal error message (emit.rs) is
+    // registered as PSA-E6012, so it never falls to PSA-E6009. The
+    // arm is unreachable from user source (see KNOWN-GAPS.md),
+    // so this unit test -- not a .psa negative -- pins the mapping.
+    // The message carries no def name: clean hides details by
+    // design (G-31 X4), so pattern and clean agree at 0 placeholders
+    // after the G-44 metadata fix.
+    #[test]
+    fn nested_def_classifies_e6012() {
+        let d = classify(
+            Kind::Emit,
+            2,
+            "error",
+            "internal error: nested def reached emission without closure conversion",
+        );
+        assert_eq!(d.code, "PSA-E6012");
+        assert_eq!(d.rule, "internal-nested-def-emission");
+        let hint = d.hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains("report"),
+            "E6012 hint missing: {:?}",
+            d.hint
+        );
+        assert_eq!(
+            d.message,
+            "internal error in psa (not a problem in your code)"
+        );
+        assert!(d.render_text().contains("hint:"), "text lacks hint:");
+        assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
+    }
+
     // G-26: the expression-nesting depth limit classifies as
     // PSA-P064, so it never falls to PSA-P900. The message
     // carries the limit and the actual depth.

@@ -7828,12 +7828,9 @@ impl Emitter {
             // are consumed by the closure-conversion pass and
             // must never reach emission; reaching one is an
             // internal error, reported loudly.
-            Stmt::Def(f) => Err(eerr_ctx(ctx, 
+            Stmt::Def(f) => Err(eerr_ctx(ctx,
                 f.line,
-                &format!(
-                    "internal error: nested def `{}` reached emission without closure conversion",
-                    f.name
-                ),
+                "internal error: nested def reached emission without closure conversion",
             )),
             Stmt::Global { line, .. } | Stmt::Nonlocal { line, .. } => Err(eerr_ctx(ctx, 
                 *line,

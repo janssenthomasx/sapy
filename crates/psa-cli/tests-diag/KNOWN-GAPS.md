@@ -46,6 +46,8 @@ from the emit-level contrast suite because the shape is
 accepted, not refused; the positive twin is
 cases/ok_lambda_capture.psa (a non-capturing lambda).
 
+Re-verified 2026-12-06 (G-44, muse 37031; new binary sha 45ccbca7 and fail-before binary sha 991b5121): `psa check` rc=0, `psa emit` rc=0 (identical .sla, `__psa_cell_get` present), `psa build-exe` rc=0, run rc=0 prints 6, on both binaries. The file is void as a negative: it tests an accepted shape, not a refusal. It stays in the repo as the repro; whether to delete it is muse's call. Note: the capturing shape has no positive suite case either -- its twin ok_lambda_capture.psa (a non-capturing lambda) is not wired into cases.txt.
+
 ## The same class covers 5 of the 13 repo `reject_*` examples
 
 `audit_registry.py` over `examples/reject_*.psa` +
@@ -704,6 +706,8 @@ The scanner (`scan_stmt`/`scan_expr`, emit.rs:2456-2700) and the rewriter (`rewr
 ## PSA-E6012 is registered but unreachable: the closure-conversion rewriter consumes every nested def
 
 `rewrite_stmt` (emit.rs:3701) has an arm for all 27 `Stmt` variants, including `Def` itself (emit.rs:4043, `take_site` + `site_value` + `bind_stmt`), and it recurses into every nested block: `if` arms and `else`, `while`/`for` bodies and `else`, `try` bodies/handlers/`else`/`finally`, `with` bodies, and `match` case bodies. A nested def therefore always becomes a child-site value during rewriting and can never reach `emit_stmt_inner`'s `Stmt::Def` arm (emit.rs:7831). Probes (2026-12-06, G-41 worktree, fail-before binary sha c010497e): defs inside `if`/`for`/`while`/`try`/`with`/`match`/`else`/`except`/`finally` blocks, at module level and inside functions, all compile (rc=0) -- never E6012. The registry entry stays in place (pattern + hint) so the message never falls to `PSA-E9000`, but the code gets no `.psa` negative case -- there is no source that triggers it. The mapping is pinned by check_registry_agreement.py direction 1 (registry -> emit site).
+
+G-44 (2026-12-06, muse 37031) fixed the pre-existing clean ph-count mismatch noted in G-32 open item (b): the pattern carried 1 placeholder (the nested def name) while clean carried 0. The fix drops the name from the emit message (emit.rs) and the pattern, so pattern and clean agree at 0 placeholders and the `fill()` guarantee holds again; clean itself is unchanged (generic by design, G-31 X4: clean hides details). The rendered message is unchanged. The mapping is now also pinned by the unit test `diag::tests::nested_def_classifies_e6012` (L032/E5091 precedent: unreachable code, unit test not a .psa negative).
 
 ## PSA-E6013 is registered but unreachable: the walrus synthetic assignment always binds its target
 

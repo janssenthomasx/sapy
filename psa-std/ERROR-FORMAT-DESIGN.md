@@ -544,3 +544,19 @@ text).
   negatives: the flip set is empty and this segment is audit-only.
   Ledger after this segment: 0 codes undispositioned (strict 52 and wide
   38 both fully accounted for); the ledger closes on this disposition.
+- G-44 (muse 37031): target-level acceptance segment. E6012 registry
+  metadata fixed (G-32 open item (b)): the pattern carried 1 placeholder
+  (the nested def name) while clean carried 0; the name is dropped from
+  the emit message and the pattern, so pattern and clean agree at 0 and
+  the `fill()` guarantee holds again (clean itself unchanged, generic by
+  design). The mapping is pinned by a new unit test
+  `diag::tests::nested_def_classifies_e6012` (L032/E5091 precedent).
+  neg_lambda_capture.psa re-probed and void as a negative: the capturing
+  lambda is legal end to end on both binaries (check rc=0, emit rc=0,
+  build-exe rc=0, run prints 6); the file stays as the repro, deletion
+  is muse's call. Target audit: 386 of 387 suite negatives carry dual
+  text+JSON assertions (the only exception is the void lambda_capture
+  file); the psa target GOAL.md file itself was not found on disk, so
+  the audit is filed against the G-31 target statement (four elements +
+  JSON form) and this document's §7. Ledger after this segment:
+  0 codes undispositioned (unchanged from G-43).
