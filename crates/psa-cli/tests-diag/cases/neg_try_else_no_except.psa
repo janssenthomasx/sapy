@@ -1,0 +1,6 @@
+try:
+    x = 1
+else:
+    y = 2
+finally:
+    z = 3

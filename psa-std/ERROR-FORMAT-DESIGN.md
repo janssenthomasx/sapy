@@ -499,3 +499,28 @@ text).
   ph-count mismatch (G-32 item (b)) is still only registered, not
   repaired here. Ledger after this segment: 109 codes remaining
   (strict); 95 wide.
+- G-42 (muse 36768): the P family is the eighth family of the
+  rolling 370-code negative-coverage backfill (muse 35843).
+  Fifty-seven P codes get their first suite negative each (P002-P015,
+  P017-P020, P022-P030, P032-P053, P055-P060, P062-P063), each with a
+  legal twin: class/def/parameter-shape refusals (P002-P015), loop and
+  import refusals (P017-P028), match-pattern refusals (P029-P038),
+  try/except/with/raise/assert/del refusals (P039-P050), lambda and call
+  refusals (P051-P058), comprehension refusals (P059-P060, P062), and
+  the f-string trailing-token refusal (P063, whose JSON site carries a
+  null column, so the suite pins line and role only). Four P codes are
+  proven unreachable from user input and recorded in KNOWN-GAPS.md with
+  no fake test: P016 (the lexer never emits an Indent followed by zero
+  statements; blank/comment-only blocks fail earlier with PSA-P001),
+  P021 (the for-loop dispatch returns a general iteration before the
+  range check, so the error arm is dead code), P031 (a match body
+  always yields either a case or PSA-P030), and P061 (every
+  comprehension call site guards on `for`, so the first clause is
+  always a `for` clause). The four P codes already covered (P001, P054,
+  P064, P065) are re-verified, not re-added. No source change: the old
+  binary already emits the right code for all 57 shapes, so the flip
+  set is empty and this segment is pure suite coverage. The from-import
+  twins for P025/P026/P027 are plain `import os`: from-imports of
+  psa_std modules are refused at emit with PSA-H010, so a from-import
+  twin cannot emit clean. Ledger after this segment: 52 codes remaining
+  (strict); 38 wide.

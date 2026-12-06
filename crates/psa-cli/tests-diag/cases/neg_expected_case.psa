@@ -1,0 +1,4 @@
+def f(v):
+    match v:
+        x = 1
+    return 0

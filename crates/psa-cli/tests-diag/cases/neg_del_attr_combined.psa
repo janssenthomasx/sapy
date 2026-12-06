@@ -1,0 +1,5 @@
+class C:
+    pass
+c = C()
+x = 1
+del c.attr, x

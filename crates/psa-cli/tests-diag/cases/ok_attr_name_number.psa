@@ -1,0 +1,4 @@
+class C:
+    x = 1
+c = C()
+b = c.x

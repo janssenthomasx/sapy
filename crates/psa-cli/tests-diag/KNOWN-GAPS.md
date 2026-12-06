@@ -708,3 +708,85 @@ The scanner (`scan_stmt`/`scan_expr`, emit.rs:2456-2700) and the rewriter (`rewr
 ## PSA-E6013 is registered but unreachable: the walrus synthetic assignment always binds its target
 
 The walrus arm (emit.rs:10909) emits its value through the plain-assignment machinery (`Stmt::Assign`, which declares the name) and only then looks the name up (`ctx.lookup`); the lookup can fail only if the assignment bound nothing, which the assignment machinery never does for a name it accepts. A target that would not bind as a plain local never stays a walrus: cell/global/nonlocal targets are rewritten to `CellSet` by `rewrite_expr` (emit.rs:4295), and a target naming a comprehension iteration variable is refused by `emit_comp` with PSA-E5089. Probes (2026-12-06, G-41 worktree, fail-before binary sha c010497e): walrus at module level, in a function, in a nested function, in an `if` condition, as a call argument, a subscript, a slice bound, a return value, an assert condition, an f-string field, a lambda body, a match guard, and to a global or a captured cell variable all compile (rc=0); a walrus rebinding a comprehension iteration variable fails with PSA-E5089; a walrus in a `while` condition that is not the whole condition fails with PSA-E5093; a walrus in a `while` condition yielding a non-bool fails with PSA-E2070 -- never E6013. The registry entry stays in place (pattern + hint) so the message never falls to `PSA-E9000`, but the code gets no `.psa` negative case -- there is no source that triggers it. The mapping is pinned by check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-P016 is registered but unreachable: the lexer never emits an Indent followed by zero statements
+
+`parse_block_inner` (parser.rs:545) reports P016 at parser.rs:559 when a
+block yields zero statements -- but only after `expect(&Tok::Indent)`
+(parser.rs:548) succeeds. The lexer (lexer.rs:235) skips blank and
+comment-only lines entirely (no indent tokens), and emits `Indent` only
+immediately before a content line's first token (lexer.rs:254-259). An
+`Indent` is therefore always immediately followed by a content token,
+which the block loop either parses as a statement or rejects with a
+different code; the loop can never observe zero statements. The shapes
+that look empty -- a header followed by EOF, by blank indented lines, or
+by a comment-only indented block -- never produce an `Indent` at all, so
+`expect(&Tok::Indent)` fails first with PSA-P001. Probes (2026-12-06,
+G-42 worktree, fail-before binary sha 991b5121): `def f():` then EOF,
+blank indented line(s) then a top-level statement, blank indented lines
+then EOF, and a comment-only indented block all fail with PSA-P001; a
+backslash-only indented line fails earlier in the lexer with PSA-L013
+(backslash continuation is not a token) -- never P016. The registry entry
+stays in place (pattern + hint) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-P021 is registered but unreachable: the for-loop dispatch returns before the range check
+
+`parse_for` (parser.rs:650) dispatches on the token after `in`: anything
+that is not the `range(...)` form parses as a general iteration and
+returns `Stmt::ForEach` immediately (parser.rs:667-679, comment: "anything
+that is not the range(...) form parses as a general iteration"). The
+range path below is therefore reached only when the peeked token is
+`Ident("range")`, so the `match self.bump()` that reports P021
+(parser.rs:691, "for loops iterate range(...) or a list variable") always
+sees `Ident("range")` and its error arm can never fire -- dead code after
+the early return. Probes (2026-12-06, G-42 worktree, fail-before binary
+sha 991b5121): `for x in 5:`, `for x in "abc":`, and `for a, b in xs:`
+(a list of pairs) all compile (rc=0) as general iteration; `for x in
+mk():` (a call) fails later in emit with PSA-E5020 -- never P021. The
+registry entry stays in place (pattern + hint) so the message never falls
+to `PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-P031 is registered but unreachable: a match body always yields either a case or PSA-P030
+
+`parse_match` (parser.rs:816) reports P031 at parser.rs:858 when the
+case list is empty -- but only after `expect(&Tok::Indent)`
+(parser.rs:828) succeeds and the case loop runs. The loop skips newlines
+and rejects any non-`case` token with PSA-P030 (parser.rs:841), so it can
+exit with zero cases only if `Dedent`/`Eof` follows `Indent` (modulo
+newlines). The lexer never produces that: it skips blank and comment-only
+lines entirely (lexer.rs:235) and emits `Indent` only immediately before
+a content line's first token (lexer.rs:254-259), so the first content
+token after `Indent` is either `case` (a case is parsed) or something
+else (PSA-P030). A match body of only blank or comment lines never yields
+an `Indent` at all -- `expect(&Tok::Indent)` fails first with PSA-P001.
+Probes (2026-12-06, G-42 worktree, fail-before binary sha 991b5121): a
+match body holding `pass` fails with PSA-P030; a match body of only blank
+lines (then a dedented statement, or then EOF) and a comment-only match
+body all fail with PSA-P001 -- never P031. The registry entry stays in
+place (pattern + hint) so the message never falls to `PSA-E9000`, but the
+code gets no `.psa` negative case -- there is no source that triggers it.
+The mapping is pinned by check_registry_agreement.py direction 1
+(registry -> emit site).
+
+## PSA-P061 is registered but unreachable: every comprehension call site guards on `for`
+
+`parse_comp_clauses` (parser.rs:2103) reports P061 at parser.rs:2133 when
+the first clause is not a `for` clause -- but all four call sites invoke
+it only when the next token is `for` (parser.rs:2201 genexp, :2237 list,
+:2274 dict, :2300 set), so the loop's first iteration always consumes a
+`for` and pushes a `For` clause; `clauses.first()` is always `For`. The
+`if`-first shape can never reach the check either: the element is parsed
+with `parse_expr`, which swallows a following `if` as a conditional
+expression, so `[x if True]` fails with PSA-P001 (expected `else`) before
+any clause is parsed. Probes (2026-12-06, G-42 worktree, fail-before
+binary sha 991b5121): `[x if True]`, `(x if True)`, `{x: 1 if True}`, and
+`{x if True}` all fail with PSA-P001 -- never P061. The registry entry
+stays in place (pattern + hint) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
