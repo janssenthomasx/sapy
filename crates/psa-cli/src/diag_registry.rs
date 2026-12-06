@@ -8,9 +8,11 @@
 // Message-template registry for diag::classify. Patterns
 // are the verbatim format templates of the err/perr/eerr
 // call sites; codes were assigned per family in source
-// order (see ERROR-FORMAT-DESIGN.md section 2). Entries
-// are sorted by literal length, longest first, so more
-// specific patterns win over their own prefixes.
+// order (see ERROR-FORMAT-DESIGN.md section 2). classify_at
+// picks the matching entry with the longest literal text, so
+// more specific patterns win over their own prefixes
+// regardless of file order (G-39); registry order only breaks
+// ties between equally specific patterns.
 
 use crate::diag::{Kind, RegistryEntry};
 

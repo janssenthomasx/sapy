@@ -235,3 +235,11 @@ neg http_client_ctor_args PSA-E4092      emit           2:5:error
 neg http_client_unknown_fn PSA-E4093      emit           2:5:error
 neg module_kwargs       PSA-E4094      emit           2:1:error
 neg object_method_kwargs PSA-E4095      emit           3:1:error
+neg math_sqrt_args      PSA-E4005      emit           2:1:error
+neg csv_reads_args      PSA-E4009      emit           2:1:error
+neg logging_getlogger_args PSA-E4013      emit           2:1:error
+neg collections_counter_args PSA-E4017      emit           2:1:error
+neg functools_wraps_args PSA-E4021      emit           2:1:error
+neg base64_b64encode_args PSA-E4028      emit           2:1:error
+neg re_escape_args      PSA-E4038      emit           2:1:error
+neg pickle_dumps_args   PSA-E4062      emit           2:1:error

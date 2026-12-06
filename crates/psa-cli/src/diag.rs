@@ -179,6 +179,13 @@ fn segments(pattern: &str) -> Vec<&str> {
     out
 }
 
+/// Literal length of a template: the total length of its literal
+/// segments (placeholders excluded). Used by `classify_at` to pick the
+/// most specific matching entry (G-39).
+fn literal_len(pattern: &str) -> usize {
+    segments(pattern).iter().map(|s| s.len()).sum()
+}
+
 /// Match `msg` against a registry `pattern`. On success returns the
 /// captured placeholder fillings in order. A pattern without
 /// placeholders requires exact equality; otherwise the first/last
@@ -266,8 +273,8 @@ pub const USE_AFTER_MOVE_HINT: &str =
     "re-bind `{name}` before line {use_line}, or bind a copy at line {move_line}";
 pub const USE_AFTER_DEL_HINT: &str = "re-bind `{name}` before line {use_line}";
 
-/// Classify a pipeline message: find its registry entry and build
-/// the diagnostic. Falls back to a per-stage unclassified code
+/// Classify a pipeline message: find its most specific registry entry
+/// and build the diagnostic. Falls back to a per-stage unclassified code
 /// (the message is preserved verbatim) when nothing matches.
 fn classify(kind: Kind, line: u32, role: &str, msg: &str) -> Diagnostic {
     classify_at(kind, line, None, role, msg)
@@ -280,34 +287,51 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
         Some(c) => Site::at(line, c, role),
         None => Site::new(line, role),
     };
+    // Specificity-first (G-39, DEF-PSA-CLASSIFY-SHADOW): among all entries
+    // whose pattern matches, pick the one with the longest literal text;
+    // registry order breaks ties. First-match used to let a generic entry
+    // (PSA-E4075, "{}.{} takes {} positional argument(s) in v1") shadow
+    // module-specific ones (PSA-E4005 and friends) whose messages it also
+    // matches. Message text and hints are untouched: only the winning
+    // entry -- and therefore the code -- can change, and only where two
+    // entries match the same message (see the unit test below).
+    let mut best: Option<(&RegistryEntry, Vec<String>)> = None;
+    let mut best_len = 0usize;
     for e in crate::diag_registry::REGISTRY.iter() {
         if e.kind != kind {
             continue;
         }
         if let Some(caps) = match_template(e.pattern, msg) {
-            let message = match e.clean {
-                Some(clean) => fill(clean, &caps),
-                None => msg.to_string(),
-            };
-            return Diagnostic {
-                code: e.code.to_string(),
-                rule: e.rule.to_string(),
-                kind: if e.internal { Kind::Internal } else { kind },
-                file: None,
-                sites: vec![site.clone()],
-                message,
-                note: e.note.map(|s| s.to_string()),
-                hint: e.hint.map(|s| s.to_string()),
-                category: None,
-
-                cp_surface: None,
-
-                shown_as: None,
-
-                host: None,
-                mapping: None,
-            };
+            let lit = literal_len(e.pattern);
+            if best.is_none() || lit > best_len {
+                best_len = lit;
+                best = Some((e, caps));
+            }
         }
+    }
+    if let Some((e, caps)) = best {
+        let message = match e.clean {
+            Some(clean) => fill(clean, &caps),
+            None => msg.to_string(),
+        };
+        return Diagnostic {
+            code: e.code.to_string(),
+            rule: e.rule.to_string(),
+            kind: if e.internal { Kind::Internal } else { kind },
+            file: None,
+            sites: vec![site.clone()],
+            message,
+            note: e.note.map(|s| s.to_string()),
+            hint: e.hint.map(|s| s.to_string()),
+            category: None,
+
+            cp_surface: None,
+
+            shown_as: None,
+
+            host: None,
+            mapping: None,
+        };
     }
     // Unclassified fallbacks. A message that calls itself internal
     // is a psa bug even when its exact text is unregistered.
@@ -1054,5 +1078,103 @@ mod tests {
         );
         assert!(d.render_text().contains("hint:"), "text lacks hint:");
         assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
+    }
+
+    // Fill every `{...}` placeholder of a pattern with `filler`.
+    fn instantiate(pattern: &str, filler: &str) -> String {
+        let mut out = String::new();
+        let mut rest = pattern;
+        loop {
+            match rest.find('{') {
+                None => {
+                    out.push_str(rest);
+                    break;
+                }
+                Some(i) => match rest[i..].find('}') {
+                    Some(j) => {
+                        out.push_str(&rest[..i]);
+                        out.push_str(filler);
+                        rest = &rest[i + j + 1..];
+                    }
+                    None => {
+                        out.push_str(rest);
+                        break;
+                    }
+                },
+            }
+        }
+        out
+    }
+
+    // G-39 (DEF-PSA-CLASSIFY-SHADOW): no registry entry is shadowed.
+    // classify_at picks the longest-literal match, so instantiating any
+    // entry's own pattern must classify back to that entry -- including
+    // the 8 E4 arg-count codes that PSA-E4075 used to swallow, and
+    // PSA-E4038 whose trailing placeholder is empty for re.escape.
+    // Two fillers: "x" (names/numbers) and "" (empty trailing values).
+    #[test]
+    fn no_registry_entry_is_shadowed() {
+        for e in crate::diag_registry::REGISTRY.iter() {
+            for filler in ["x", ""] {
+                let msg = instantiate(e.pattern, filler);
+                let d = classify(e.kind, 1, "error", &msg);
+                assert_eq!(
+                    d.code, e.code,
+                    "pattern {} (filler {:?}) classifies as {} (rule {}), expected {}",
+                    e.pattern, filler, d.code, d.rule, e.code
+                );
+            }
+        }
+    }
+
+    // G-39: the 8 shadowed E4 arg-count messages classify to their own
+    // codes now; the generic entry still wins where nothing more
+    // specific exists.
+    #[test]
+    fn shadowed_e4_arg_counts_classify_to_their_own_codes() {
+        for (msg, code) in [
+            (
+                "math.sqrt takes exactly 1 positional argument(s) in v1",
+                "PSA-E4005",
+            ),
+            (
+                "csv.reads takes exactly 1 positional argument(s) in v1",
+                "PSA-E4009",
+            ),
+            (
+                "logging.getLogger takes exactly 1 positional argument(s) in v1",
+                "PSA-E4013",
+            ),
+            (
+                "collections.Counter takes exactly 1 positional argument(s) in v1",
+                "PSA-E4017",
+            ),
+            (
+                "functools.wraps takes exactly 1 positional argument(s) in v1",
+                "PSA-E4021",
+            ),
+            (
+                "base64.b64encode takes exactly 1 positional argument(s) in v1",
+                "PSA-E4028",
+            ),
+            (
+                "re.escape takes 1 positional argument(s) in v1",
+                "PSA-E4038",
+            ),
+            (
+                "pickle.dumps takes exactly 1 positional argument(s) in v1",
+                "PSA-E4062",
+            ),
+        ] {
+            let d = classify(Kind::Emit, 2, "error", msg);
+            assert_eq!(d.code, code, "message {:?} classified as {}", msg, d.code);
+        }
+        let d = classify(
+            Kind::Emit,
+            2,
+            "error",
+            "widget.frobnicate takes 2 positional argument(s) in v1",
+        );
+        assert_eq!(d.code, "PSA-E4075");
     }
 }

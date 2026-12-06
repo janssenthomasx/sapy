@@ -1,0 +1,2 @@
+import pickle
+x = pickle.dumps(1, 2)

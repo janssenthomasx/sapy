@@ -1,0 +1,4 @@
+import functools
+def g():
+    return 1
+x = functools.wraps(g)

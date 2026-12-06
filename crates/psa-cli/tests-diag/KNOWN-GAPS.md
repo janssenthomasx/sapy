@@ -479,6 +479,8 @@ in this suite-only segment. Proof the mechanism is ordering, not the
 message: PSA-E4064 (struct.calcsize, registry line 48) precedes
 E4075 and classifies as E4064 for the same message shape.
 
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_math_sqrt_args.psa + twin cases/ok_math_sqrt_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4005. Ledger: E4 unreachable 8 -> 0.
+
 ## PSA-E4009 is registered but unreachable: csv arg-count is shadowed by PSA-E4075
 
 Same mechanism as PSA-E4005: the csv arg-count arm (emit.rs:11577 /
@@ -493,6 +495,8 @@ the message never falls to `PSA-E9000`, but the code gets no `.psa`
 negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
+
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_csv_reads_args.psa + twin cases/ok_csv_reads_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4009. Ledger: E4 unreachable 8 -> 0.
 
 ## PSA-E4013 is registered but unreachable: logging arg-count is shadowed by PSA-E4075
 
@@ -510,6 +514,8 @@ negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
 
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_logging_getlogger_args.psa + twin cases/ok_logging_getlogger_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4013. Ledger: E4 unreachable 8 -> 0.
+
 ## PSA-E4017 is registered but unreachable: collections arg-count is shadowed by PSA-E4075
 
 Same mechanism as PSA-E4005: the collections arg-count arm
@@ -525,6 +531,8 @@ the message never falls to `PSA-E9000`, but the code gets no `.psa`
 negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
+
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_collections_counter_args.psa + twin cases/ok_collections_counter_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4017. Ledger: E4 unreachable 8 -> 0.
 
 ## PSA-E4021 is registered but unreachable: functools arg-count is shadowed by PSA-E4075
 
@@ -542,6 +550,8 @@ negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
 
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_functools_wraps_args.psa + twin cases/ok_functools_wraps_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4021. Ledger: E4 unreachable 8 -> 0.
+
 ## PSA-E4028 is registered but unreachable: base64 arg-count is shadowed by PSA-E4075
 
 Same mechanism as PSA-E4005: the base64 arg-count arm
@@ -558,6 +568,8 @@ negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
 
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_base64_b64encode_args.psa + twin cases/ok_base64_b64encode_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4028. Ledger: E4 unreachable 8 -> 0.
+
 ## PSA-E4038 is registered but unreachable: re arg-count is shadowed by PSA-E4075
 
 Same mechanism as PSA-E4005: the re arg-count arm (emit.rs:12309 /
@@ -572,6 +584,8 @@ the message never falls to `PSA-E9000`, but the code gets no `.psa`
 negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
+
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_re_escape_args.psa + twin cases/ok_re_escape_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4038. Ledger: E4 unreachable 8 -> 0.
 
 ## PSA-E4062 is registered but unreachable: pickle arg-count is shadowed by PSA-E4075
 
@@ -588,3 +602,5 @@ the message never falls to `PSA-E9000`, but the code gets no `.psa`
 negative case -- there is no source that triggers it. The mapping is
 pinned by check_registry_agreement.py direction 1 (registry -> emit
 site).
+
+CLOSED in G-39 (muse 36533, (cxvi) DEF-PSA-CLASSIFY-SHADOW): classify_at now picks the longest-literal matching entry, so this code is reachable again. Suite negative cases/neg_pickle_dumps_args.psa + twin cases/ok_pickle_dumps_args.psa cover it (text + JSON, twin compiles); fail-before (G-37 binary) reports PSA-E4075, pass-after reports PSA-E4062. Ledger: E4 unreachable 8 -> 0.

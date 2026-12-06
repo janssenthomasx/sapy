@@ -422,3 +422,13 @@ text).
   user input (the float scanner only builds text that always parses
   as f64) and recorded in KNOWN-GAPS.md alongside PSA-L032, with no
   fake test. Ledger after this segment: 371 codes remaining.
+- G-39 (muse 36533): (cxvi) DEF-PSA-CLASSIFY-SHADOW is closed.
+  classify_at picks the matching registry entry with the longest literal
+  text (registry order only breaks ties), so a generic entry can no
+  longer shadow module-specific ones: the eight E4 arg-count codes
+  (E4005, E4009, E4013, E4017, E4021, E4028, E4038, E4062) used to be
+  reported as PSA-E4075 (right text, wrong code) and are now reported
+  under their own codes, each with a suite negative and a legal twin.
+  A unit test pins the rule: instantiating any registry entry's pattern
+  classifies back to that entry. No message text or hint changed.
+  Ledger after this segment: 172 codes remaining.
