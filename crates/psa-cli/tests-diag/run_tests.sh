@@ -1179,6 +1179,115 @@ else
   note_pass "explain PSA-H014 rule list"
 fi
 
+# G-30 (route A): an assert with a message must pass `psa check`.
+# Before the fix the emitted label code called sa_io_stderr /
+# sa_io_write_all / STR_PTR / STR_LEN inline from main scope, where
+# those names do not resolve, so every assert with a message failed
+# check with H003 even when it passed. The label now goes through
+# __psa_print_err, a helper defined in psa_runtime.sla itself.
+# Needs a usable sla (PSA_SLA or `sla` on PATH): skipped with a
+# note when absent, like the corpus section.
+check_assert_msg() {
+  local sla_bin="${PSA_SLA:-}"
+  if [ -z "$sla_bin" ]; then sla_bin="$(command -v sla || true)"; fi
+  if [ -z "$sla_bin" ] || [ ! -x "$sla_bin" ]; then
+    echo "skip: assert-with-message check (no sla binary: set PSA_SLA)"
+    return 0
+  fi
+  local td; td="$(mktemp -d /tmp/diag_g30_assert.XXXXXX)"
+  cp "$SELF_DIR/cases/ok_assert_msg.psa" "$td/case.psa"
+  (cd "$td" && PSA_SLA="$sla_bin" "$PSA" check case.psa >/dev/null 2>/tmp/diag_g30a.err); local rc=$?
+  if [ "$rc" != 0 ]; then
+    note_fail "assert-with-message check: rc=$rc, want 0 ($(head -c 300 /tmp/diag_g30a.err))"
+  elif [ -s /tmp/diag_g30a.err ]; then
+    note_fail "assert-with-message check: stderr not empty ($(head -c 300 /tmp/diag_g30a.err))"
+  elif ! { (cd "$td" && PSA_SLA="$sla_bin" "$PSA" --error-format=json check case.psa >/dev/null 2>/tmp/diag_g30aj.err); [ "$?" = 0 ]; }; then
+    note_fail "assert-with-message check (JSON): rc is not 0 ($(head -c 300 /tmp/diag_g30aj.err))"
+  elif [ -s /tmp/diag_g30aj.err ]; then
+    note_fail "assert-with-message check (JSON): stderr not empty ($(head -c 300 /tmp/diag_g30aj.err))"
+  else
+    note_pass "assert-with-message check"
+  fi
+  rm -rf "$td"
+}
+check_assert_msg
+
+# G-30 (G26-A3): H014 current-dir-unknown must fire at runtime, not
+# just in `psa explain`. Trigger: LD_PRELOAD a small shared object
+# (getcwd_fail.c, compiled here with cc) that makes getcwd() fail
+# with ENOENT, but only when the process image is the psa binary
+# itself (it reads /proc/self/exe); the sla subprocess is therefore
+# unaffected and the build reaches the current_dir() call in
+# build-exe, which must fail cleanly with H014 current-dir-unknown
+# (rc=1, host kind, hint) instead of the old rc=101 unwrap panic.
+# The text form may carry a `psa: note:` line first (it depends on
+# prior .sa_cache state in the work dir), so the error line is
+# grepped, not pinned to line 1; the JSON form may carry the same
+# note, so the JSON assertion skips non-JSON lines. Needs cc, a
+# usable sla, and a usable sa (build-exe shells out to ):
+# skipped with a note when any is absent.
+check_current_dir_h014() {
+  if ! command -v cc >/dev/null 2>&1; then
+    echo "skip: H014 current-dir-unknown runtime check (no cc)"
+    return 0
+  fi
+  local sla_bin="${PSA_SLA:-}"
+  if [ -z "$sla_bin" ]; then sla_bin="$(command -v sla || true)"; fi
+  if [ -z "$sla_bin" ] || [ ! -x "$sla_bin" ]; then
+    echo "skip: H014 current-dir-unknown runtime check (no sla binary: set PSA_SLA)"
+    return 0
+  fi
+  # build-exe shells out to `sa` (the sla runs `sa build-exe`); the
+  # sci `sa` lives outside the normal PATH, so resolve it the same
+  # way (SA_BIN or PATH) and put its dir first for the invocation.
+  local sa_bin="${SA_BIN:-}"
+  if [ -z "$sa_bin" ]; then sa_bin="$(command -v sa || true)"; fi
+  if [ -z "$sa_bin" ] || [ ! -x "$sa_bin" ]; then
+    echo "skip: H014 current-dir-unknown runtime check (no sa binary: set SA_BIN or put sa on PATH)"
+    return 0
+  fi
+  local td; td="$(mktemp -d /tmp/diag_g30_h014.XXXXXX)"
+  if ! cc -shared -fPIC -o "$td/getcwd_fail.so" "$SELF_DIR/getcwd_fail.c" -ldl 2>/tmp/diag_g30h.err; then
+    note_fail "H014 current-dir-unknown: cc failed to build getcwd_fail.so ($(head -c 300 /tmp/diag_g30h.err))"
+    rm -rf "$td"
+    return 0
+  fi
+  mkdir -p "$td/t1" "$td/t2"
+  printf 'print(1)\n' > "$td/t1/case.psa"
+  printf 'print(1)\n' > "$td/t2/case.psa"
+  (cd "$td/t1" && PATH="$(dirname "$sa_bin"):$PATH" LD_PRELOAD="$td/getcwd_fail.so" PSA_SLA="$sla_bin" "$PSA" build-exe case.psa >/dev/null 2>/tmp/diag_g30h.err); local rc=$?
+  if [ "$rc" != 1 ]; then
+    note_fail "H014 current-dir-unknown: rc=$rc, want 1"
+  elif ! grep -qF "error[PSA-H014]:" /tmp/diag_g30h.err; then
+    note_fail "H014 current-dir-unknown: text form lacks error[PSA-H014]: ($(head -c 300 /tmp/diag_g30h.err))"
+  elif ! grep -qF "cannot determine the current working directory" /tmp/diag_g30h.err; then
+    note_fail "H014 current-dir-unknown: text form lacks the message ($(head -c 300 /tmp/diag_g30h.err))"
+  elif grep -q "panicked" /tmp/diag_g30h.err; then
+    note_fail "H014 current-dir-unknown: panic text leaked into the diagnostic"
+  elif ! grep -q "^hint:" /tmp/diag_g30h.err; then
+    note_fail "H014 current-dir-unknown: text form lacks a hint: line"
+  elif ! { (cd "$td/t2" && PATH="$(dirname "$sa_bin"):$PATH" LD_PRELOAD="$td/getcwd_fail.so" PSA_SLA="$sla_bin" "$PSA" --error-format=json build-exe case.psa >/dev/null 2>/tmp/diag_g30hj.err); [ "$?" = 1 ]; }; then
+    note_fail "H014 current-dir-unknown: JSON rc is not 1 ($(head -c 300 /tmp/diag_g30hj.err))"
+  elif ! python3 -c "
+import json,sys
+objs=[json.loads(l) for l in open('/tmp/diag_g30hj.err') if l.strip().startswith('{')]
+assert len(objs)==1, objs
+d=objs[0]
+assert d['code']=='PSA-H014', d
+assert d['rule']=='current-dir-unknown', d
+assert d['kind']=='host', d
+assert d['sites']==[], d
+assert 'cannot determine the current working directory' in d['message'], d
+assert d.get('hint'), d
+"; then
+    note_fail "H014 current-dir-unknown: JSON form mismatch ($(head -c 300 /tmp/diag_g30hj.err))"
+  else
+    note_pass "H014 current-dir-unknown runtime"
+  fi
+  rm -rf "$td"
+}
+check_current_dir_h014
+
 # G-26 / muse 35038 (1): the expression-nesting depth limit
 # (PSA-P064, 256 levels) turns the old stack-overflow aborts
 # (rc=134) into clean parse diagnostics (rc=1); the map JSON

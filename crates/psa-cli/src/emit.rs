@@ -8083,21 +8083,26 @@ impl Emitter {
                     // precedent. Assert without a message emits
                     // exactly what it always did.
                     Some(label) => {
-                        // eprintln does NOT exist at the SLA layer
-                        // (probe 2026-11-26 on the box: `Undefined
-                        // call: eprintln` at check time). Write the
-                        // label to stderr inline via sa_io_stderr +
-                        // sa_io_write_all (argparse 77161/77162
-                        // precedent); sa_std/io.sai arrives through
-                        // the generated import block's
-                        // sla_std/wrap/io.sla, so no extra import.
-                        // The trailing newline is baked into the
-                        // literal — eprintln would have added one.
-                        let text = format!("AssertionError: {}\n", label);
-                        let esc = escape_sla_str(&text);
+                        // G-30 (route A): the label goes out through
+                        // __psa_print_err, a helper defined in
+                        // psa_runtime.sla itself, so the call resolves
+                        // in main scope. The old inline sa_io_stderr
+                        // + sa_io_write_all + STR_PTR/STR_LEN calls
+                        // did NOT resolve there (those names live in
+                        // modules the runtime imports but does not
+                        // re-export), so every assert with a message
+                        // failed check with H003 even when it passed.
+                        // The helper appends the newline, so the
+                        // label is passed without one -- the stderr
+                        // bytes are identical to before. The label is
+                        // built as a dynamic string (emit_str_temp
+                        // sets used_dyn, which also pulls in the
+                        // DYN_RUNTIME that now holds the helper).
+                        let text = format!("AssertionError: {}", label);
+                        let tmp = self.emit_str_temp(ctx, &text, *line)?;
                         ctx.line(&format!(
-                            "if !({}) {{ let __psa_assert_h = sa_io_stderr(); let __psa_assert_rc: i32 = sa_io_write_all(__psa_assert_h, STR_PTR(\"{}\"), STR_LEN(\"{}\")); panic(77040); }};",
-                            code, esc, esc
+                            "if !({}) {{ __psa_print_err({}); panic(77040); }};",
+                            code, tmp
                         ));
                     }
                     None => ctx.line(&format!("if !({}) {{ panic(77040); }};", code)),
@@ -17090,6 +17095,40 @@ fn __psa_print_str(v: PsaVal) {
     }
 }
 
+// __psa_print_err (gap #28): print a dynamic value to
+// stderr, newline-terminated like __psa_print_dyn. Retires
+// the sa_io_stderr() chunk-writer copies in psa_std
+// (argparse's, tomllib's): the value is rendered with
+// __psa_str_of (a tag-6 value passes through untouched)
+// and written in 256-byte chunks, the __psa_print_str
+// shape with sa_io_write_all in place of sla_print_bytes.
+// G-30: lives in DYN_RUNTIME (not BIG_DYN_RUNTIME) so
+// it is present whenever a dynamic value exists -- the
+// assert label calls this helper, and only the
+// DYN_RUNTIME helpers are guaranteed then. Its sa_io_*
+// calls resolve because the dyn imports
+// (sla_std/wrap/io.sla, sa_std/ptr.sa) arrive with
+// used_dyn. The helper appends the newline, so callers
+// pass the label without one.
+fn __psa_print_err(v: PsaVal) {
+    let s = v;
+    if v.tag != 6 { s = __psa_str_of(v); };
+    let h = sa_io_stderr();
+    let n = __psa_str_bytes_len(s);
+    let buf = [0u8; 256];
+    let base: i64 = 0;
+    while base < n {
+        let chunk = n - base;
+        if chunk > 256 { chunk = 256; };
+        let k: i64 = 0;
+        while k < chunk { buf[k] = __psa_bytes_get_h(s.ipay as ptr, base + k); k = k + 1; }
+        let rc: i32 = sa_io_write_all(h, PTR_BYTE_ADD(&buf, 0), chunk as u64);
+        base = base + chunk;
+    }
+    buf[0] = 10u8;
+    let rc2: i32 = sa_io_write_all(h, PTR_BYTE_ADD(&buf, 0), 1);
+}
+
 fn __psa_hex_digit(d: i64) -> u8 {
     if d < 10 { return (48 + d) as u8; };
     return (87 + d) as u8;
@@ -19649,33 +19688,6 @@ fn __psa_dyn_matmul(a: PsaVal, b: PsaVal) -> PsaVal {
     panic(77088);
 }
 
-// __psa_print_err (gap #28): print a dynamic value to
-// stderr, newline-terminated like __psa_print_dyn. Retires
-// the sa_io_stderr() chunk-writer copies in psa_std
-// (argparse's, tomllib's): the value is rendered with
-// __psa_str_of (a tag-6 value passes through untouched)
-// and written in 256-byte chunks, the __psa_print_str
-// shape with sa_io_write_all in place of sla_print_bytes.
-// sa_std/io.sai arrives through the generated import
-// block's sla_std/wrap/io.sla, as for the assert label.
-fn __psa_print_err(v: PsaVal) {
-    let s = v;
-    if v.tag != 6 { s = __psa_str_of(v); };
-    let h = sa_io_stderr();
-    let n = __psa_str_bytes_len(s);
-    let buf = [0u8; 256];
-    let base: i64 = 0;
-    while base < n {
-        let chunk = n - base;
-        if chunk > 256 { chunk = 256; };
-        let k: i64 = 0;
-        while k < chunk { buf[k] = __psa_bytes_get_h(s.ipay as ptr, base + k); k = k + 1; }
-        let rc: i32 = sa_io_write_all(h, PTR_BYTE_ADD(&buf, 0), chunk as u64);
-        base = base + chunk;
-    }
-    buf[0] = 10u8;
-    let rc2: i32 = sa_io_write_all(h, PTR_BYTE_ADD(&buf, 0), 1);
-}
 
 // Fallible str->number parsers (gap #12). The panic variants
 // __psa_str_to_int / __psa_str_to_float keep their 77079
