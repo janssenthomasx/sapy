@@ -1,0 +1,5 @@
+import mod_move
+def f(xs):
+    return mod_move.borrow(xs)
+xs = [1, 2]
+print(f(xs))

@@ -1,0 +1,5 @@
+def consume(xs):
+    ys = xs
+    return 1
+def borrow(xs):
+    return xs[0]

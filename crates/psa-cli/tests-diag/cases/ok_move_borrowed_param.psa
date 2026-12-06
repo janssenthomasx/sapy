@@ -1,0 +1,9 @@
+def f(xs):
+    y = 1
+    match y:
+        case 1:
+            print(xs)
+            return 1
+    return 1
+xs = [1]
+print(f(xs))

@@ -23,6 +23,7 @@ Sources scanned (same call families as the G-31 census):
   - emit.rs    eerr / eerr_ctx / eerr_at   (Kind::Emit)
   - parser.rs  perr / perr_at             (Kind::Parse)
   - lexer.rs   err / err_at               (Kind::Lex)
+  - diag.rs    message: format!(...)      (Kind::Emit, E1001/E1002 only)
 
 Usage: python3 check_registry_agreement.py <repo-root>
 Exit 0 iff both directions hold.
@@ -225,6 +226,15 @@ def main() -> int:
             else:
                 skel = lit
             skeletons[kind].append((skel, f"{fname}:{name}"))
+    # G-34 (muse 36109): diag.rs hand-built multi-site diagnostics
+    # (E1001/E1002). Their messages are `message: format!("...")`
+    # fields, not eerr/perr/err call sites, so scan those lines
+    # directly; only two such lines exist in diag.rs.
+    diag_text = (src / "diag.rs").read_text()
+    for m in re.finditer(r'message:\s*format!\(\s*"((?:[^"\\]|\\.)*)"', diag_text):
+        lit = m.group(1)
+        skel = re.sub(r"\{[^}]*\}", "X", lit)
+        skeletons["Emit"].append((skel, "diag.rs:message"))
     for k, v in sorted(skeletons.items()):
         print(f"call-site skeletons kind={k}: {len(v)} "
               f"(unique {len(set(s for s, _ in v))})")

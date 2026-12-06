@@ -1,0 +1,7 @@
+class A:
+    def m(self):
+        return 1
+class B(A):
+    def m(self):
+        return 2
+print(1)

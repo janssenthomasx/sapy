@@ -1,0 +1,4 @@
+class B(A):
+    def m(self):
+        return 1
+print(1)

@@ -1,0 +1,5 @@
+d = {"a": [1]}
+x = d["a"]
+match x:
+    case 1 | 2:
+        print(1)

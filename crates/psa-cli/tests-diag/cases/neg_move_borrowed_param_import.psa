@@ -1,0 +1,6 @@
+import mod_move
+def f(xs):
+    mod_move.consume(xs)
+    return 1
+xs = [1, 2]
+print(f(xs))

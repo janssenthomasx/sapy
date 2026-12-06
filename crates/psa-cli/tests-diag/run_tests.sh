@@ -490,6 +490,57 @@ check_import_negative cases/neg_import_fromcoll.psa "import from-import-collisio
 check_import_negative cases/neg_import_classalias.psa "import from-import-class-alias" PSA-H008 "1:1:import" mod_cls.psa
 check_import_negative cases/neg_import_namecoll.psa "import from-import-name-collision" PSA-H009 "2:1:import" mod_lit.psa
 check_import_negative cases/neg_import_fromstd.psa "import from-import-std-module" PSA-H010 "1:1:import"
+# G-34: module-carried emit negatives. E1027 needs a module file
+# next to the main file (the borrow analysis only misses the
+# callee when it is called through the module, not by plain name),
+# so it cannot live in cases.txt -- check_one_negative copies a
+# single file. Same shape as the import section, kind emit.
+check_module_negative() {
+  local src="$1" label="$2" code="$3" spec="$4"; shift 4
+  local tmp; tmp="$(mktemp -d)"
+  cp "$src" "$tmp/case.psa"
+  for m in "$@"; do cp "cases/$m" "$tmp/"; done
+  if (cd "$tmp" && "$PSA" emit case.psa >/dev/null 2>t.err); then
+    note_fail "$label: negative accepted in text mode"
+  elif ! head -1 "$tmp/t.err" | grep -qF "error[$code]:"; then
+    note_fail "$label: text first line lacks error[$code]: $(head -1 "$tmp/t.err")"
+  elif ! grep -q "^hint:" "$tmp/t.err"; then
+    note_fail "$label: text form lacks a hint: line"
+  else
+    note_pass "$label text"
+  fi
+  if (cd "$tmp" && "$PSA" --error-format=json emit case.psa >/dev/null 2>j.err); then
+    note_fail "$label: negative accepted in JSON mode"
+  elif ! check_json_diag "$tmp/j.err" "$code" "emit" 1 "$spec" hint; then
+    note_fail "$label: JSON diagnostic mismatch ($(head -c 200 "$tmp/j.err"))"
+  else
+    note_pass "$label json"
+  fi
+  rm -rf "$tmp"
+}
+
+check_module_clean() {
+  local src="$1" label="$2"; shift 2
+  local tmp; tmp="$(mktemp -d)"
+  cp "$src" "$tmp/case.psa"
+  for m in "$@"; do cp "cases/$m" "$tmp/"; done
+  if ! (cd "$tmp" && "$PSA" emit case.psa >/dev/null 2>o.err); then
+    note_fail "$label: rejected in text mode: $(head -1 "$tmp/o.err")"
+  elif [ -s "$tmp/o.err" ]; then
+    note_fail "$label: wrote to stderr in text mode"
+  elif ! (cd "$tmp" && "$PSA" --error-format=json emit case.psa >/dev/null 2>o2.err); then
+    note_fail "$label: rejected in JSON mode"
+  elif [ -s "$tmp/o2.err" ]; then
+    note_fail "$label: wrote to stderr in JSON mode"
+  else
+    note_pass "$label"
+  fi
+  rm -rf "$tmp"
+}
+
+check_module_negative cases/neg_move_borrowed_param_import.psa "e1027 move borrowed param into imported fn" PSA-E1027 "3:5:error" mod_move.psa
+check_module_clean cases/ok_move_borrowed_param_import.psa "e1027 move borrowed param into imported fn legal-twin" mod_move.psa
+
 
 # E1028 is retired (G-19): re-binding is legal, so the three shapes
 # must emit cleanly in both formats.

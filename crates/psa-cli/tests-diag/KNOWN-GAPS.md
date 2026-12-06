@@ -240,3 +240,84 @@ The `Diagnostic::emit(0, ...)` fallbacks -- `eerr_at`'s `None` arm (emit.rs:732)
 - A line-0 sweep over every tests-diag case file (121 files, new binary, JSON emit) found no site with line 0 and no non-JSON stderr.
 
 So the `line: 0` fallback stays as a defensive arm, untriggered; the code is unchanged and no negative case is added for it.
+
+## PSA-E1008 is registered but unreachable: undefined function value
+
+`fn_val_code` (emit.rs:4539) reports E1008 only when the function key
+is absent from `em.defs`, but both of its call sites pass keys that
+are present by construction. The `Expr::Name` arm (emit.rs:10946) is
+guarded by `defs.contains_key(n)` (emit.rs:10945) and never reaches
+the lookup; the `Expr::FnVal` arm (emit.rs:10963) takes its key from a
+closure-conversion `ChildResult`, and `desugar_program` (emit.rs:778,
+before the `defs.insert` loop at emit.rs:869) appends every converted
+nested def / lambda (`new_funcs`, emit.rs:2098-2099) to `prog.funcs`,
+so every such key is in `defs` at emission. Probes (2026-12-06, G-34
+worktree, G-33 binary sha 1854e7af): nested def used after `del`
+(E1002), nested def used before its definition (E1021), method name
+colliding with a module function (rc=0), subclass constructor
+inheriting a parameterized `__init__` (E3002), explicit base call
+with wrong arity (E3010), duplicate nested defs (rc=0), nested def
+inside a method used as a value (rc=0) -- none reached E1008. The
+registry entry stays in place (pattern + hint) so the message never
+falls to `PSA-E9000`, but the code gets no `.psa` negative case --
+there is no source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E1009 is registered but unreachable: undefined method value
+
+`method_callable_id` (emit.rs:4703) reports E1009 only when the method
+key is absent from `em.defs`, but both of its call sites pass keys
+that are present by construction. The D4 pin loop (emit.rs:1071)
+walks `flat_methods`, and every such key is inserted into `defs` by
+`build_class_registry` (emit.rs:4440) in the same loop that builds the
+table (inherited keys were inserted when the base class was
+processed); the constructor path (emit.rs:5308) fetches the def with
+`defs.get(&key).expect("a method is always a def")` immediately
+before the call. Probes (2026-12-06, G-34 worktree, G-33 binary sha
+1854e7af): duplicate method in one class (rc=0, last wins), method
+override in a subclass (rc=0), explicit base call of a missing method
+(E1026 -- the real code for that shape) -- none reached E1009. The
+registry entry stays in place (pattern + hint) so the message never
+falls to `PSA-E9000`, but the code gets no `.psa` negative case --
+there is no source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E1023 is registered but unreachable: imported name not a literal value
+
+The E1023 arm (emit.rs:10954) fires only when `literal_dyn_code`
+returns `None` for a value taken from `const_names`, but
+`const_names` is written only by `bind_from_import` (main.rs:1147)
+from `mod_attrs` values, and `mod_attrs` is written only in
+`load_module` (main.rs:1082) for module top-level assignments whose
+value passes `is_literal` (main.rs:1161: Int / Float / Str / Bytes /
+Bool / NoneLit). `literal_dyn_code` (emit.rs:7703) returns `Some` for
+every one of those variants (plus BigInt), so its `None` arm is dead
+for every value that can reach it. Probes (2026-12-06, G-34 worktree,
+G-33 binary sha 1854e7af): `from os import getcwd` / `from math
+import sqrt` / `from json import dumps` are refused with H010 (std
+modules do not allow from-imports); a from-import of a user-module
+function (`from mod_u import helper`, then `x = helper`) takes the
+defs / function-value path (rc=0). None reached E1023. The registry
+entry stays in place (pattern + hint) so the message never falls to
+`PSA-E9000`, but the code gets no `.psa` negative case -- there is no
+source that triggers it. The mapping is pinned by
+check_registry_agreement.py direction 1 (registry -> emit site).
+
+## PSA-E1024 is registered but unreachable: module attribute not a literal value
+
+The E1024 arm (emit.rs:11071) fires only when `literal_dyn_code`
+returns `None` for a value taken from `mod_attrs`, but `mod_attrs`
+is written only in `load_module` (main.rs:1082) for module top-level
+assignments whose value passes `is_literal` (main.rs:1161: Int /
+Float / Str / Bytes / Bool / NoneLit). `literal_dyn_code`
+(emit.rs:7703) returns `Some` for every one of those variants (plus
+BigInt), so its `None` arm is dead for every value that can reach it.
+Probes (2026-12-06, G-34 worktree, G-33 binary sha 1854e7af):
+`os.getcwd` / `json.dumps` / `os.path` / `re.compile` read as values
+are refused with E4088 (the std module has no such readable
+attribute); user-module literal attributes read fine (rc=0). None
+reached E1024. The registry entry stays in place (pattern + hint) so
+the message never falls to `PSA-E9000`, but the code gets no `.psa`
+negative case -- there is no source that triggers it. The mapping is
+pinned by check_registry_agreement.py direction 1 (registry ->
+emit site).

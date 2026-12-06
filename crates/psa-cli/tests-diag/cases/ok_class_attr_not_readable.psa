@@ -1,0 +1,5 @@
+class C:
+    def m(self):
+        return 1
+c = C()
+print(c.m())

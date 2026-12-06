@@ -1,0 +1,4 @@
+class MyLen:
+    def m(self):
+        return 1
+print(1)

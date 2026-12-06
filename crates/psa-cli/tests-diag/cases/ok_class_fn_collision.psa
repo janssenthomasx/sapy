@@ -1,0 +1,6 @@
+def f():
+    return 1
+class G:
+    def m(self):
+        return 2
+print(1)

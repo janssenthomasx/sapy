@@ -1,0 +1,4 @@
+class E(Exception):
+    def m(self):
+        return 1
+raise E

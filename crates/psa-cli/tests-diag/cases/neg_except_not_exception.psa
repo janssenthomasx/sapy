@@ -1,0 +1,7 @@
+class C:
+    def m(self):
+        return 1
+try:
+    x = 1
+except C:
+    print(1)
