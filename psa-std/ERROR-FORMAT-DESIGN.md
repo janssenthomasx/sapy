@@ -524,3 +524,23 @@ text).
   psa_std modules are refused at emit with PSA-H010, so a from-import
   twin cannot emit clean. Ledger after this segment: 52 codes remaining
   (strict); 38 wide.
+- G-43 (muse 36929): closing audit of the psa diagnostic ledger. The L
+  family closes with 27 codes covered by suite negatives and 2 registered
+  unreachable (L005 bad float literal, L032 f-string debug-field tail),
+  both re-probed on the current binary with the G-33/G-32 results
+  reproduced. The remaining 52 strict-ledger codes each get a final
+  disposition in /media/vdb/repro/g43/g43_disposition.md: 36 proven
+  unreachable (KNOWN-GAPS.md section + static proof, with a G-43 re-probe
+  on the new and the fail-before binary wherever a live shape exists), 3
+  retired in place (E1028, E5002, E5087), and 13 covered by desugar suite
+  negatives only (E5077-E5090 except E5087). The audit also nails down the
+  ledger definitions by arithmetic: strict named = cases.txt +
+  run_tests.sh (explain_cases.txt naming does not count, and the diag.rs
+  unit test for E5091 does not count in strict); wide named = strict +
+  desugar/corpus/runtime + E5091. One honest variance is recorded: G-40
+  logged rc=0 for `print(f"{str(1)}")`, but the G-43 re-probe (module
+  level, both binaries, check and emit) gives rc=1 PSA-E5047; the E5045
+  unreachable conclusion is unchanged. No source change and no new
+  negatives: the flip set is empty and this segment is audit-only.
+  Ledger after this segment: 0 codes undispositioned (strict 52 and wide
+  38 both fully accounted for); the ledger closes on this disposition.
