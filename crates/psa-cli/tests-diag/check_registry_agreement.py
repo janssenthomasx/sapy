@@ -164,7 +164,7 @@ def find_calls(text, fname, calls):
 def msg_literal(call):
     """Prefer a format!("...") literal; else the first plain "..."
     literal in the call. Returns (kind, literal) or (None, None)."""
-    m = re.search(r'format!\s*"((?:[^"\\]|\\.)*)"', call)
+    m = re.search(r'format!\s*\(\s*"((?:[^"\\]|\\.)*)"', call)
     if m:
         return ("format", m.group(1))
     lits = re.findall(r'"((?:[^"\\]|\\.)*)"', call)
