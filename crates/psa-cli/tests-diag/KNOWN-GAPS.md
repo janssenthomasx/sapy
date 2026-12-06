@@ -216,6 +216,21 @@ never aborts.
 
 The lexer arm at lexer.rs:1261 reports `expected '!', ':' or '}' after '=' in f-string debug field`, but no user source can reach it: `scan_fstring_body` (lexer.rs:968) only records a debug `=` when the next non-space byte is `}`, `!` or `:`, and the field slice handed to the splitter excludes the closing brace, so the tail can only be empty or start with `!` or `:`. The registry entry is registered in place (pattern + hint) so the message never falls to `PSA-L900`, but the code gets no `.psa` negative case -- there is no source that triggers it. The mapping itself is pinned by a unit test (`diag::tests::fstring_debug_field_tail_classifies_l032`).
 
+## PSA-L005 is registered but unreachable: bad float literal
+
+The number scanner at lexer.rs:354-385 sets `is_float` only when the
+accumulated text is digits plus an optional ".digits" fraction and an
+optional valid exponent (`[eE][+-]?digits`); every such string parses
+as f64 in Rust (overflow saturates to infinity, never an error), so
+the `text.parse::<f64>()` at lexer.rs:384 cannot fail on
+scanner-produced text. Nine float candidates were probed (2026-12-06,
+G-33 worktree, G-32 binary sha 917d559a) -- 1.2e999, 1.2E-999, a
+30-digit float, 1__2.3, 1.2e+5, 1.5e99999999999999999999, 1.e5,
+1.2e+ 5, 0.5e -- all accepted (rc=0) or rejected with a different
+code (P001/E5048). The registry entry stays in place (pattern +
+hint) so the message never falls to `PSA-L900`, but the code gets
+no `.psa` negative case -- there is no source that triggers it.
+
 ## Diagnostic::emit(0, ...) is unreachable from user input (G-31-05)
 
 The `Diagnostic::emit(0, ...)` fallbacks -- `eerr_at`'s `None` arm (emit.rs:732) and the two `assert_full_coverage` errors (srcmap.rs:837/849) -- never fire for user input:

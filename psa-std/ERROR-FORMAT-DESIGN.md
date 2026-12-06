@@ -413,3 +413,12 @@ text).
   text-mode only (no bare `psa: note:` line ahead of the JSON
   object). The `Diagnostic::emit(0, ...)` fallback is proven
   unreachable from user input and recorded in KNOWN-GAPS.md.
+- G-33 (muse 36021): the L family is the first family of the
+  rolling 370-code negative-coverage backfill (muse 35843). Fifteen
+  L codes get their first suite negative each (L001-L003, L007-L010,
+  L013-L018, L021-L022), each with a legal twin; the twelve L codes
+  already covered in G-32 (L004, L011-L012, L023-L031) are
+  re-verified, not re-added. PSA-L005 is proven unreachable from
+  user input (the float scanner only builds text that always parses
+  as f64) and recorded in KNOWN-GAPS.md alongside PSA-L032, with no
+  fake test. Ledger after this segment: 371 codes remaining.
