@@ -317,8 +317,10 @@ fi
 
 # explain: panic-code table lookups (text + JSON) and loud failure.
 # explain_cases.txt rows are pipe-separated:
-#   exp|<arg>|<rule expected in JSON>|<summary expected in text>
-while IFS='|' read -r _tag arg rule summary note; do
+#   exp|<arg>|<rule expected in JSON>|<summary expected in text>[|<note>[|<hint>]]
+# The 6th field, when present, pins the hint in both formats
+# (G-32: explain hints share one source with the runtime).
+while IFS='|' read -r _tag arg rule summary note hint; do
   [ -z "${_tag:-}" ] && continue
   case "$_tag" in \#*) continue;; esac
   if [ "$rule" = "LOUDFAIL" ]; then
@@ -339,10 +341,14 @@ want_code = 'PSA-R$arg' if '$arg'.isdigit() else '$arg'
 assert d['code']==want_code, d
 want_note = '$note' or None
 assert d.get('note')==want_note, d
+want_hint = '$hint' or None
+if want_hint: assert d.get('hint')==want_hint, d
 "; then
     note_fail "explain $arg: JSON form mismatch"
   elif [ -n "$note" ] && ! "$PSA" explain "$arg" 2>/dev/null | grep -qF "note: $note"; then
     note_fail "explain $arg: text output lacks note '$note'"
+  elif [ -n "$hint" ] && ! "$PSA" explain "$arg" 2>/dev/null | grep -qF "hint: $hint"; then
+    note_fail "explain $arg: text output lacks hint '$hint'"
   else
     note_pass "explain $arg"
   fi
@@ -419,7 +425,9 @@ check_explain_shown_as PSA-P001 'expected {:?}, found {:?}' 'expected {}, found 
 # G18-07d: SPECIAL_CODES explain carries the hint from the same
 # source as the runtime diagnostic (HOST_RULES for H004-H010, the
 # call-site string for H011, the usage-fail string for H001).
-# The other special codes have no hint source: pin the absence.
+# G-32 / G31-02: the other six special codes now read the same
+# shared constants the runtime uses (diag.rs) -- pin the hints,
+# not their absence (the old no-hint pins are superseded).
 check_special_hint() {
   local code="$1" want="$2"
   if ! "$PSA" explain "$code" 2>/dev/null | grep -qF "hint: $want"; then
@@ -439,15 +447,12 @@ check_special_hint PSA-H008 'import the class by its plain name, or import the m
 check_special_hint PSA-H009 'rename the from-import or the earlier imported name so they no longer collide'
 check_special_hint PSA-H010 'use `import <module>` and call its functions through the module instead of a from-import'
 check_special_hint PSA-H011 'check that the module defines this name'
-for code in PSA-E1001 PSA-E1002 PSA-E6009 PSA-E9000 PSA-L900 PSA-P900; do
-  if "$PSA" explain "$code" 2>/dev/null | grep -q "hint:"; then
-    note_fail "explain $code: text form unexpectedly carries a hint"
-  elif ! "$PSA" --error-format=json explain "$code" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "hint" not in d, d'; then
-    note_fail "explain $code: JSON unexpectedly carries a hint"
-  else
-    note_pass "explain $code no-hint"
-  fi
-done
+check_special_hint PSA-E1001 're-bind `name` before line use-line, or bind a copy at line move-line'
+check_special_hint PSA-E1002 're-bind `name` before line use-line'
+check_special_hint PSA-E6009 'please report this with the source file'
+check_special_hint PSA-E9000 'this error is not in the diagnostic registry yet; please report it with the source file'
+check_special_hint PSA-L900 'this error is not in the diagnostic registry yet; please report it with the source file'
+check_special_hint PSA-P900 'this error is not in the diagnostic registry yet; please report it with the source file'
 
 # ---- import diagnostics (G-19 / G18-01): H004-H010 carry a hint
 # (HOST_RULES) in both formats. An import negative needs its module
@@ -1042,19 +1047,22 @@ else
 fi
 
 # --no-cache refusal is NOT a usage failure (contract, rc=1).
+# G-32 / G31-03 (supersedes the G-19 text form): the text form
+# now carries the stable code (error[PSA-H001]: ...) like the
+# JSON form; the contract message template is unchanged.
 "$PSA" --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc.err; nc_rc=$?
 if [ "$nc_rc" != 1 ]; then
   note_fail "no-cache emit: rc=$nc_rc, want 1"
-elif ! head -1 /tmp/diag_nc.err | grep -qF "Error: --no-cache only applies to commands that compile"; then
-  note_fail "no-cache emit: contract text changed: $(head -1 /tmp/diag_nc.err)"
-elif grep -qF "PSA-H001" /tmp/diag_nc.err; then
-  note_fail "no-cache emit: leaked PSA-H001"
+elif ! head -1 /tmp/diag_nc.err | grep -qF "error[PSA-H001]: Error: --no-cache only applies to commands that compile"; then
+  note_fail "no-cache emit: text form changed: $(head -1 /tmp/diag_nc.err)"
+elif ! grep -qF 'hint: run `psa help` for usage' /tmp/diag_nc.err; then
+  note_fail "no-cache emit: text form lacks the hint line"
 else
-  note_pass "no-cache emit refusal unchanged"
+  note_pass "no-cache emit refusal carries H001"
 fi
 # G-19 / G18-03: in JSON mode the refusal is a parseable diagnostic
 # object (H001 usage-error, rc=1) with no usage text; text mode
-# keeps the contract template verbatim (pinned above).
+# carries the same H001 object (G-32 / G31-03, pinned above).
 "$PSA" --error-format=json --no-cache emit cases/ok_lambda_capture.psa >/dev/null 2>/tmp/diag_nc_j.err; ncj_rc=$?
 if [ "$ncj_rc" != 1 ]; then
   note_fail "no-cache emit json: rc=$ncj_rc, want 1"
@@ -1520,6 +1528,15 @@ check_bad_utf8 "bad-utf8 main file" /tmp/diag_g23/bad1.psa 6 2 1 "cannot read" /
 check_bad_utf8 "bad-utf8 multibyte col" /tmp/diag_g23/bad2.psa 4 1 3 "cannot read" /tmp/diag_g23/bad2.psa "" emit
 check_bad_utf8 "bad-utf8 check command" /tmp/diag_g23/bad1.psa 6 2 1 "cannot read" /tmp/diag_g23/bad1.psa "" check
 check_bad_utf8 "bad-utf8 module" /tmp/diag_g23/mainmod.psa 6 2 1 "cannot import module \`badmod\`" /tmp/diag_g23/badmod.psa "1:1:import" emit
+
+# G-32 / G31-01: the registry and the emit sites must agree --
+# every registry entry needs an emit site and every emit-site
+# message needs a registry entry (drift fails the suite).
+if ! python3 "$SELF_DIR/check_registry_agreement.py" "$REPO_ROOT"; then
+  note_fail "registry/emitter agreement check failed (see above)"
+else
+  note_pass "registry/emitter agreement"
+fi
 
 echo "----"
 if [ "$FAIL" = 0 ]; then

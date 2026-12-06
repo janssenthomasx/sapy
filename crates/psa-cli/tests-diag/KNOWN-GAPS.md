@@ -211,3 +211,17 @@ and pattern groups (parse_pattern_atom), same limit 256,
 same diagnostic, rc=1. Class-in-class nesting stays out of
 scope: it is rejected early with PSA-P006 at depth 2 and
 never aborts.
+
+## PSA-L032 is registered but unreachable: f-string debug-field tail
+
+The lexer arm at lexer.rs:1261 reports `expected '!', ':' or '}' after '=' in f-string debug field`, but no user source can reach it: `scan_fstring_body` (lexer.rs:968) only records a debug `=` when the next non-space byte is `}`, `!` or `:`, and the field slice handed to the splitter excludes the closing brace, so the tail can only be empty or start with `!` or `:`. The registry entry is registered in place (pattern + hint) so the message never falls to `PSA-L900`, but the code gets no `.psa` negative case -- there is no source that triggers it. The mapping itself is pinned by a unit test (`diag::tests::fstring_debug_field_tail_classifies_l032`).
+
+## Diagnostic::emit(0, ...) is unreachable from user input (G-31-05)
+
+The `Diagnostic::emit(0, ...)` fallbacks -- `eerr_at`'s `None` arm (emit.rs:732) and the two `assert_full_coverage` errors (srcmap.rs:837/849) -- never fire for user input:
+
+- `eerr_at` has 52 call sites: 46 pass a literal `Some(anchor)` and 6 pass a finder (`declared_anchor` x5, `match_capture_anchor` x1). The finders are only called after the declaration or capture was confirmed to exist, and they walk the same statement shapes the confirming pass walked, so they always return `Some`; a parsed statement's anchor is never synthetic. Probes (2026-12-06, G-32 worktree, new binary sha 917d559a): one shape per finder call site -- both-global-nonlocal (E5077, site 3:5), param-global (E5078, 2:5), param-nonlocal (E5079, 2:5), module-level nonlocal (E5097, 1:1), nonlocal without binding (E5080, 3:9), match-capture cell (E5083, 5:5) -- all rejected with real sites, none with line 0.
+- `assert_full_coverage` is only called from emit.rs:1494, on a map psa itself just wrote; the segment table covers every generated line by construction. A doctored map (a segment pushed to generated line 99999; an empty segment list) run through `psa map-loc` never reaches it: map-loc reports `approximate` / `unmapped` on stdout, with no diagnostic at all.
+- A line-0 sweep over every tests-diag case file (121 files, new binary, JSON emit) found no site with line 0 and no non-JSON stderr.
+
+So the `line: 0` fallback stays as a defensive arm, untriggered; the code is unchanged and no negative case is added for it.

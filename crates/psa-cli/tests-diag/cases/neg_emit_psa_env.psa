@@ -1,0 +1,5 @@
+def outer():
+    x = 1
+    def f(__psa_env):
+        return x
+    return f()

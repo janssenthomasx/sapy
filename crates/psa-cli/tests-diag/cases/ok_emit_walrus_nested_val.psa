@@ -1,0 +1,4 @@
+y = True
+x = False
+while (x := y):
+    break

@@ -1,0 +1,2 @@
+def f(x=lambda: 1):
+    return x

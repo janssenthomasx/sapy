@@ -1,0 +1,4 @@
+def f(a):
+    return a
+fs = [f]
+print(fs[0](a=2))

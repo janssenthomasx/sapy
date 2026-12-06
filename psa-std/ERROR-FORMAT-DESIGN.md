@@ -400,3 +400,16 @@ text).
   alike ("nesting is too deep"; hint "break the nesting into
   smaller pieces ..."); code PSA-P064, rule
   expression-nesting-too-deep, limit 256 and rc=1 unchanged.
+- G-32 (muse 35827): the G-31 census gaps are closed. Twenty
+  reachable shapes that fell to the unclassified buckets get real
+  codes (L023-L032, E5092-E5100, P065; L004 and L011 revived,
+  L006/L019/L020/E5038/E5041/E5014/E5051 deleted as dead) and a
+  negative case each in tests-diag; a registry/emitter agreement
+  check runs in the suite (drift fails). `psa explain` reads the
+  hint for E1001/E1002/E6009/E9000/L900/P900 from the same shared
+  constants the runtime uses (diag.rs); the --no-cache refusal
+  carries PSA-H001 in text form too (rc=1, template unchanged,
+  superseding the G-19 text-form carve-out); build-exe notes are
+  text-mode only (no bare `psa: note:` line ahead of the JSON
+  object). The `Diagnostic::emit(0, ...)` fallback is proven
+  unreachable from user input and recorded in KNOWN-GAPS.md.

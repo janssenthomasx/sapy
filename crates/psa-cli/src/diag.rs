@@ -252,6 +252,20 @@ fn fill(template: &str, caps: &[String]) -> String {
     out
 }
 
+/// Shared hint texts (G-32): the fallback / internal hints live
+/// in exactly one place. `classify` (runtime) and `explain_compile`
+/// (main.rs) both read these, so the two surfaces cannot drift.
+/// The use-after templates use `{name}` / `{use_line}` /
+/// `{move_line}` placeholders filled with `.replace`, so the
+/// same text serves runtime (real names/lines) and explain
+/// (placeholder words) without a second copy.
+pub const UNCLASSIFIED_HINT: &str =
+    "this error is not in the diagnostic registry yet; please report it with the source file";
+pub const INTERNAL_HINT: &str = "please report this with the source file";
+pub const USE_AFTER_MOVE_HINT: &str =
+    "re-bind `{name}` before line {use_line}, or bind a copy at line {move_line}";
+pub const USE_AFTER_DEL_HINT: &str = "re-bind `{name}` before line {use_line}";
+
 /// Classify a pipeline message: find its registry entry and build
 /// the diagnostic. Falls back to a per-stage unclassified code
 /// (the message is preserved verbatim) when nothing matches.
@@ -306,7 +320,7 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
             sites: vec![site.clone()],
             message: msg.to_string(),
             note: Some("this is a psa internal error, not a problem in your code".to_string()),
-            hint: Some("please report this with the source file".to_string()),
+            hint: Some(INTERNAL_HINT.to_string()),
             category: None,
 
             cp_surface: None,
@@ -333,10 +347,7 @@ fn classify_at(kind: Kind, line: u32, col: Option<u32>, role: &str, msg: &str) -
         sites: vec![site],
         message: msg.to_string(),
         note: None,
-        hint: Some(
-            "this error is not in the diagnostic registry yet; please report it with the source file"
-                .to_string(),
-        ),
+        hint: Some(UNCLASSIFIED_HINT.to_string()),
         category: None,
 
         cp_surface: None,
@@ -490,10 +501,12 @@ impl Diagnostic {
                 "container assignment moves the value; the binding is dead until it is re-bound"
                     .to_string(),
             ),
-            hint: Some(format!(
-                "re-bind `{}` before line {}, or bind a copy at line {}",
-                name, use_line, move_line
-            )),
+            hint: Some(
+                USE_AFTER_MOVE_HINT
+                    .replace("{name}", name)
+                    .replace("{use_line}", &use_line.to_string())
+                    .replace("{move_line}", &move_line.to_string()),
+            ),
             category: None,
 
             cp_surface: None,
@@ -521,7 +534,11 @@ impl Diagnostic {
             sites: vec![use_site, del_site],
             message: format!("use of `{}` after `del`", name),
             note: Some("Python raises NameError for a name used after `del`".to_string()),
-            hint: Some(format!("re-bind `{}` before line {}", name, use_line)),
+            hint: Some(
+                USE_AFTER_DEL_HINT
+                    .replace("{name}", name)
+                    .replace("{use_line}", &use_line.to_string()),
+            ),
             category: None,
 
             cp_surface: None,
@@ -979,6 +996,34 @@ mod tests {
         assert_eq!(
             d.message,
             "a dynamically-built string cannot appear in a formatted f-string field (only string literals become dynamic strings)"
+        );
+        assert!(d.render_text().contains("hint:"), "text lacks hint:");
+        assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");
+    }
+
+    // G-32: the f-string debug-field tail message (lexer.rs) is
+    // registered as PSA-L032, so it never falls to PSA-L900. The
+    // arm is unreachable from user source (see KNOWN-GAPS.md),
+    // so this unit test -- not a .psa negative -- pins the mapping.
+    #[test]
+    fn fstring_debug_field_tail_classifies_l032() {
+        let d = classify(
+            Kind::Lex,
+            2,
+            "offending-token",
+            "expected '!', ':' or '}' after '=' in f-string debug field",
+        );
+        assert_eq!(d.code, "PSA-L032");
+        assert_eq!(d.rule, "fstring-debug-field-tail");
+        let hint = d.hint.as_deref().unwrap_or("");
+        assert!(
+            hint.contains("debug field"),
+            "L032 hint missing: {:?}",
+            d.hint
+        );
+        assert_eq!(
+            d.message,
+            "expected '!', ':' or '}' after '=' in f-string debug field"
         );
         assert!(d.render_text().contains("hint:"), "text lacks hint:");
         assert!(d.render_json().contains("\"hint\":"), "JSON lacks hint");

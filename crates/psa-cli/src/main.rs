@@ -106,16 +106,17 @@ fn main() {
         } else {
             format!("Error: --no-cache only applies to commands that compile; psa {} does not compile and uses no cache", cmd)
         };
-        if format == ErrFormat::Json {
-            // G-19 / G18-03: in JSON mode emit the diagnostic object
-            // (usage_fail shape: H001 usage-error) and suppress the
-            // usage text, so the output stays parseable. Text mode
-            // keeps the contract template verbatim (rc=1 unchanged).
-            let d = Diagnostic::host("PSA-H001", "usage-error", msg)
-                .with_hint("run `psa help` for usage".to_string());
-            eprintln!("{}", d.render(format));
-        } else {
-            eprintln!("{}", msg);
+        // G-32 / G31-03 (supersedes the G-19 text-form carve-out):
+        // both formats render the same H001 diagnostic object, so
+        // the rejection carries its stable code in text form too
+        // (error[PSA-H001]: ...). The contract message template is
+        // unchanged and rc stays 1. Text mode still prints the
+        // usage text after the diagnostic; JSON mode suppresses it
+        // so the output stays parseable.
+        let d = Diagnostic::host("PSA-H001", "usage-error", msg)
+            .with_hint("run `psa help` for usage".to_string());
+        eprintln!("{}", d.render(format));
+        if format != ErrFormat::Json {
             usage();
         }
         exit(1);
@@ -147,7 +148,7 @@ fn main() {
             // the source text in the map instead of only its hash.
             let map_out = parse_map_out(&args[3..]);
             let embed_sources = has_flag(&args[3..], "--embed-sources");
-            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache) {
+            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache, format) {
                 d.fill_file(&file.display().to_string());
                 d.fill_snippets();
                 // G-25 (1): the diagnostic render is a checked
@@ -198,8 +199,10 @@ fn main() {
 /// 2 (the exit code is unchanged). In text mode the usage text
 /// follows when `show_usage` is set, as before; in JSON mode only
 /// the diagnostic object is printed, so the output stays
-/// parseable. The --no-cache refusal is NOT routed here: it exits
-/// 1 with the contract template verbatim.
+/// parseable. The --no-cache refusal is NOT routed here (it exits
+/// 1, not 2), but it builds the same H001 diagnostic object, so
+/// the code appears in text form there too; the contract message
+/// template is verbatim.
 fn usage_fail(fmt: ErrFormat, message: &str, show_usage: bool) -> ! {
     let d = Diagnostic::host("PSA-H001", "usage-error", message.to_string())
         .with_hint("run `psa help` for usage".to_string());
@@ -437,6 +440,7 @@ fn run(
     map_out: Option<&Path>,
     embed_sources: bool,
     no_cache: bool,
+    format: ErrFormat,
 ) -> Result<(), Diagnostic> {
     if file.extension().map(|e| e != "psa").unwrap_or(true) {
         return Err(Diagnostic::host(
@@ -696,7 +700,7 @@ fn run(
         // layout stays as a fallback for older hosts.
         let (cache, legacy) = build_exe_cache_roots(&dir);
         let direct_output = dir.join(&stem);
-        let bin = locate_output_bin(&cache, &legacy, &cache_before, &direct_output, build_started).ok_or_else(|| {
+        let bin = locate_output_bin(&cache, &legacy, &cache_before, &direct_output, build_started, format).ok_or_else(|| {
             Diagnostic::host(
                 "PSA-H003",
                 "host-output-missing",
@@ -2205,12 +2209,17 @@ fn snapshot_output_bins(roots: &[PathBuf]) -> Vec<OutputBinEntry> {
 /// entries at all and no fresh direct output, returns None (the
 /// caller reports PSA-H003); no "reused" note is printed for a
 /// cache miss.
+/// G-32 / G31-04: the notes are text-mode only. In JSON mode the
+/// build's stderr must stay parseable JSON, so no bare `psa:
+/// note:` line is printed there; the chosen output.bin is
+/// already visible in the build result.
 fn locate_output_bin(
     primary: &Path,
     legacy: &Path,
     before: &[OutputBinEntry],
     direct_output: &Path,
     build_started: std::time::SystemTime,
+    format: ErrFormat,
 ) -> Option<PathBuf> {
     let after = snapshot_output_bins(&[primary.to_path_buf(), legacy.to_path_buf()]);
     let mut touched: Vec<&OutputBinEntry> = Vec::new();
@@ -2236,11 +2245,13 @@ fn locate_output_bin(
     if touched.len() > 1 {
         touched.sort_by_key(|e| e.bin_mtime);
         let pick = touched.last().unwrap();
-        eprintln!(
-            "psa: note: {} build-exe cache entries changed during this build; using the newest changed output.bin ({})",
-            touched.len(),
-            pick.key_dir.join("output.bin").display()
-        );
+        if format == ErrFormat::Text {
+            eprintln!(
+                "psa: note: {} build-exe cache entries changed during this build; using the newest changed output.bin ({})",
+                touched.len(),
+                pick.key_dir.join("output.bin").display()
+            );
+        }
         return Some(pick.key_dir.join("output.bin"));
     }
     // No touched entry: take the host's direct output when this
@@ -2251,10 +2262,12 @@ fn locate_output_bin(
             && m.len() > 0
             && m.modified().map(|t| t >= build_started).unwrap_or(false);
         if fresh {
-            eprintln!(
-                "psa: note: no .sa_cache/build-exe entry for this build; using the host's direct output ({})",
-                direct_output.display()
-            );
+            if format == ErrFormat::Text {
+                eprintln!(
+                    "psa: note: no .sa_cache/build-exe entry for this build; using the host's direct output ({})",
+                    direct_output.display()
+                );
+            }
             return Some(direct_output.to_path_buf());
         }
     }
@@ -2262,7 +2275,9 @@ fn locate_output_bin(
         return None;
     }
     // Entries exist but none changed: the host reused a cached product.
-    eprintln!("psa: note: this build reused a cached product (no .sa_cache/build-exe entry changed); falling back to newest output.bin by mtime");
+    if format == ErrFormat::Text {
+        eprintln!("psa: note: this build reused a cached product (no .sa_cache/build-exe entry changed); falling back to newest output.bin by mtime");
+    }
     newest_output_bin(primary).or_else(|| newest_output_bin(legacy))
 }
 
@@ -2528,7 +2543,11 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
         // G-20 (G18-07d): the hint comes from the same source as
         // the runtime diagnostic -- HOST_RULES for H004-H010 (G-19),
         // the call-site string for H011, the usage-fail string for
-        // H001. The other special codes have no hint source.
+        // H001. G-32 (G31-02): the remaining special codes read the
+        // same shared constants the runtime uses (diag.rs) -- the
+        // use-after templates with placeholder words, the internal
+        // hint for E6009, the generic unclassified hint for the
+        // fallback buckets. No hint is ever written twice.
         let hint: Option<String> = diag::HOST_RULES
             .iter()
             .find(|(c, _, _, _)| *c == *found_code)
@@ -2538,6 +2557,26 @@ fn explain_compile(code: &str, original: &str, format: ErrFormat) -> i32 {
                     Some("check that the module defines this name".to_string())
                 } else if *found_code == "PSA-H001" {
                     Some("run `psa help` for usage".to_string())
+                } else if *found_code == "PSA-E1001" {
+                    Some(
+                        diag::USE_AFTER_MOVE_HINT
+                            .replace("{name}", "name")
+                            .replace("{use_line}", "use-line")
+                            .replace("{move_line}", "move-line"),
+                    )
+                } else if *found_code == "PSA-E1002" {
+                    Some(
+                        diag::USE_AFTER_DEL_HINT
+                            .replace("{name}", "name")
+                            .replace("{use_line}", "use-line"),
+                    )
+                } else if *found_code == "PSA-E6009" {
+                    Some(diag::INTERNAL_HINT.to_string())
+                } else if *found_code == "PSA-E9000"
+                    || *found_code == "PSA-L900"
+                    || *found_code == "PSA-P900"
+                {
+                    Some(diag::UNCLASSIFIED_HINT.to_string())
                 } else {
                     None
                 }

@@ -1,15 +1,22 @@
-# exp|<arg>|<rule for JSON>|<summary for text>[|<note>]
+# exp|<arg>|<rule for JSON>|<summary for text>[|<note>[|<hint>]]
 # The optional 5th field pins the registry note: text output
 # must carry `note: <note>` and the JSON form must carry it
 # in the `note` field (regression: explain dropped the note
 # and rendered note: None for every registry entry).
+# The optional 6th field pins the hint the same way (G-32:
+# explain hints share one source with the runtime).
 exp|77069|attribute-not-found|attribute not found on a dynamic value
 exp|77040|assert-failed|an assert condition was false
 exp|77100|uncaught-exception|an exception propagated out of the program
 exp|77083|modenv-not-published|the module environment was read before it was published
-exp|PSA-E1001|use-after-move|use of a name after it was moved
+exp|PSA-E1001|use-after-move|use of a name after it was moved||re-bind `name` before line use-line, or bind a copy at line move-line
 exp|99999|LOUDFAIL|
 exp|PSA-E1016|move-of-borrowed-parameter|cannot move|borrows never transfer ownership
 exp|77161|argparse-parse-error|command-line parse error (details were written to stderr)
 exp|77080|int-overflow|integer does not fit the target range
 exp|PSA-E1028|assigned-twice|assigned twice in the same scope|retired: re-binding a name in one scope is legal in psa -- module-level, function-local and list re-binding all emit cleanly (G-18 probes: three shapes, rc=0); only a type change on re-binding is rejected, by PSA-E2032; the code is kept for the record and never reused
+exp|PSA-E1002|use-after-del|use of a name after `del`||re-bind `name` before line use-line
+exp|PSA-E6009|internal-unclassified|an unregistered psa internal error||please report this with the source file
+exp|PSA-E9000|unclassified-emit-error|an emit error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
+exp|PSA-L900|unclassified-lex-error|a lexer error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
+exp|PSA-P900|unclassified-parse-error|a parse error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
