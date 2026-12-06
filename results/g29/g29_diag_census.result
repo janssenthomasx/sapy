@@ -1,0 +1,339 @@
+# G-29: psa 诊断目标验收面普查（census-first，muse 35573）
+# 派单：muse 35573（2026-12-06 07:32）。基线 sapy main 15167803（G-28 落地提交）。
+# 工作树：/media/vdb/psa-g29-survey，分支 psa-g29-survey，HEAD 15167803，干净。
+# 盒子 25027（hostname 0bjhddea-RWzdJRUy7S，已核对）。
+# 新二进制：/media/vdb/psa-g29-target/release/psa，3673608 字节，
+#   sha256 b161852f9c9d69e333f352e2b591630be2c6711b9bfda5b834d3e3d26efca835，
+#   ctyun 工具链 cargo/rustc 1.100.0 构建 07:41，与 G-28 二进制 sha 一字相同
+#   （同源码同工具链，构建可复现）。fail-before 对照二进制：
+#   /media/vdb/psa-g26-target/release/psa（3675144 字节，96b02e7a 树，
+#   sha256 cc2a7ec7，G-27 轮 fail-before 二进制）。
+# 证据：盒上 /media/vdb/repro/g29/g29_diag_census.result，本机副本同名；
+#   探针 /media/vdb/repro/g29/probes/（assert 42 件、withopen 23 件、
+#   paniccodes、ledger）；夹具 /tmp/diag_g29/；套件日志 /tmp/g29_{cargo,tests,audit}.log；
+#   harness 日志 /media/vdb/psa-uo-work/repro/g14/harness_g29.log（07:54:25-07:56:24）。
+# 本段只普查、不改码（census-first）；唯一探针实证已坏的项（assert 带消息 check 失败，
+#   见 §4）未动码，等 muse 裁定修法路线。提交：见 §8。
+
+## 0. 结论先行
+
+三件范围逐项定案：
+
+（一）逐项账本（§2）：对着目标验收口径——(A) 全部负例有文本加 JSON 双份对比测试、
+(B) 正例零回退、(C) 每条诊断过编号/位置/原因/改法四项自查——盘 G-24 至 G-28：
+G-24、G-25、G-27、G-28 四项全覆盖（A/B/C 皆绿）；G-26 全覆盖，仅 H014
+current-dir-unknown 一项为部分覆盖（explain 检查在册，套件内无运行时触发探针，
+证据只有 G-26 .result 的故障注入，见 §2.5）。跨项核查：38 个负例文件 38/38
+有 text+JSON 双口径（§2.6）；注册表 425 条全有 hint（改法），26 条宿主规则
+全有摘要加 hint（§2.7）；正例面：现头套件全绿（§6）。
+
+（二）with-open 阈值二分（§3）：旧二进制（96b02e7a 树）首个 abort 在 864 层，
+区间 (863, 864]（850/862/863 通过，864/865/868/875 abort）；新二进制 256 层
+rc=0、257 层 rc=1 P064，限值 256 覆盖 with-open。G-27 遗留缺口关闭。
+
+（三）两件旧账复核（§4、§5）：
+- (a) assert 用户消息：旧账“emit 静默丢弃”在现头已不成立——parser 把 msg 存进
+  AST（ast.rs:395），emit 把 "AssertionError: <label>" 写进 .sla、失败时先写
+  stderr 再 panic(77040)（探针 a_msg/a_ok/a_nomsg）。但现头有新坏项（探针实证）：
+  含 assert 消息的 .psa，`psa check` 一律 rc=1（H003 host-pipeline-failed），
+  哪怕 assert 本身通过；根因是生成的主 .sla 调用了主作用域内未定义的
+  sa_io_stderr()/sa_io_write_all()/STR_PTR()/STR_LEN()。改两个调用为
+  sla_io_* 包装后失败移到 STR_PTR，证明修法不是两 token 的事，须 muse 裁定路线。
+- (b) PANIC-CODES 总表与运行时发射码覆盖差：现头无差。总表 122 码（114 活动 +
+  8 reserved），运行时实际发射 114 个不同码，双向差集皆空，reserved 零发射；
+  仓库自带检查器 PASS，独立复算一致。旧账关闭。
+
+## 1. 盘点方法与口径
+
+- 目标验收口径（派单原文）：(A) 全部负例有文本加 JSON 双份对比测试；
+  (B) 正例零回退；(C) 每条诊断过编号/位置/原因/改法四项自查。
+  四项自查的分工：编号 = 码加规则名（注册表 / HOST_RULES 在册）；位置 = site
+  （有真实位置就结构化填，无则按裁定诚实为空）；原因 = message/摘要；
+  改法 = hint。note 是选填项（G-18 已定，不计缺口）。
+- 账本范围：G-24 至 G-28 各轮的交付物（码、规则、site、套件检查、探针翻面集、
+  harness）。全注册表（425 条）的逐条发射点覆盖不在本段范围（另开普查才做）；
+  本段只核 G-24–G-28 触及的诊断码加跨项计数。
+- 证据等级：每项结论给文件、行号、探针读数或套件计数三者至少其一；“已覆盖”
+  须有现头亲跑或套件绿灯背书，不采信旧 .result 的单方说法——现头套件
+  （cargo 31、tests-diag 295、audit 38）与 harness 已在新二进制上全绿（§6），
+  G-26/G-27 翻面集在 G-28 轮已对此二进制（同 sha）复跑 0 差异。
+- 构建口径（上一拨卡住的坑）：root cargo 1.75.0 读不了 lockfile v4；本段构建
+  用 ctyun 身份加 ctyun 工具链（cargo/rustc 1.100.0，HOME/RUSTUP_HOME/CARGO_HOME
+  指 /home/ctyun，PATH /home/ctyun/.cargo/bin 在前），CARGO_BUILD_JOBS=2，
+  CARGO_TARGET_DIR=/media/vdb/psa-g29-target；tests-diag 与 audit 用 ctyun 身份跑。
+
+## 2. 逐项账本（G-24 至 G-28）
+
+图例：[覆] 已覆盖（有证据）／[部] 部分覆盖／[N/A] 不适用（有裁定或设计依据）／
+[缺] 未覆盖。证据栏给最直接的一条（其余见各轮 .result）。
+
+### 2.1 G-24（map 失败补结构化 JSON site，d332002，muse 34726 裁定）
+
+| # | 验收项 | 结论 | 证据 |
+|---|--------|------|------|
+| G24-A1 | 26 形状皆有 text+JSON 双口径探针 | [覆] | run_tests.sh check_map_sites（文本 site 行 + JSON sites 内容精确断言）；探针 fix/failbefore 与 fix/passafter 各 156 件（26 形状 × 双口径 × .rc/.err/.out） |
+| G24-A2 | 8 个新得 sites 形状有内容断言 | [覆] | p03/p04/p06/p11/p12/p17/p18/p19，site 值逐项钉死（G-24 fix .result §3）；套件 26 项新检查，旧二进制 261 pass + 8 fail、新二进制 269 全绿 |
+| G24-A3 | 18 个诚实空 sites 形状有空断言 | [覆] | p01/p02/p05/p07/p08/p09/p10/p13/p14/p15/p16/p20/p21/p22/p24a/p24b，spec 为空时断言 sites == [] |
+| G24-B1 | 正例零回退（map-loc 成功路径） | [覆] | p00/p00s 对照 rc=0；四 harness 全清；现头 tests-diag 295 全绿（含 26 项） |
+| G24-C1 | H012 六规则编号/原因/改法 | [覆] | HOST_RULES diag.rs:357 起：io-error、bad-map、unsupported-version、stale-map、not-in-map、source-index-out-of-range，六条皆有摘要加 hint |
+| G24-C2 | H012/H013 位置（site） | [覆] | 8 形状有真实 site（map-file / generated-segment / query 三种 role）；18 形状诚实空，按 muse 34726 裁定 (1)——文件级失败无位置可附，空是设计不是缺口 |
+| G24-C3 | H013 map-too-large 编号/原因/改法 | [覆] | HOST_RULES 一条，摘要加 hint 在册；p14 探针 rc=1 sites [] |
+| G24-C4 | Site byte_offset 加法式 schema | [覆] | diag.rs Site 加 byte_offset: Option<u64>；render_json 字段序 line, col, byte_offset（有则印）, role, snippet；p03/p04/p06 带 byte_offset（40/0/46） |
+| G24-R1 | p23 宿主层 mapping.note 不镜像进 H003 sites | [N/A] | muse 34726 裁定 (4)：host 层一行未动，G24-07 按观察结案；证据只有 hostdiag 3 个单测（现头 cargo test 仍绿，见 §6） |
+
+剩余面：无未决项。p12 补正（muse 34818 (c)）已闭环，26 形状 message 逐项核对一字未动。
+
+### 2.2 G-25（stdout 写收敛到受检写出点，c50ab2a6，muse 34873 四问裁定）
+
+| # | 验收项 | 结论 | 证据 |
+|---|--------|------|------|
+| G25-A1 | 断管形状 text+JSON 双口径 | [覆] | check_broken_pipe（文本与 JSON 皆 rc=141 且 stderr 空）；46 形状探针各 139 件 |
+| G25-A2 | /dev/full 非 EPIPE 负例 text+JSON | [覆] | check_write_full（emit、emit map-out、version、explain 77069、map-loc）；额外探针 d02/d03/d04 各翻面 |
+| G25-A3 | 两路皆断（stdout 预关 + stderr 满） | [覆] | 套件 emit >/dev/full 2>&- → rc=1；探针 d08 旧 rc=0 → 新 rc=1 |
+| G25-B1 | 正例零回退 | [覆] | 28 形状不变（19 正常对照 rc=0、3 竞态 rc=0、6 用法失败 rc=2）；四 harness 全清；现头套件全绿 |
+| G25-C1 | H014 broken-pipe 编号/原因/改法 | [覆] | HOST_RULES：broken-pipe 摘要已泛化（"stdout output could not be written because the output pipe was closed"），hint 在册；设计文档 §3.4 已同步 |
+| G25-C2 | H014 位置（site） | [N/A] | stdout 写失败无源位置可附；H014 诊断 sites 为空是设计（host 诊断 sites 为空的既有口径，G-24 §3.4 修正后的 H012/H013 例外不适用 H014） |
+| G25-C3 | 透传 EPIPE 不走静默 141（专项口径） | [覆] | 裁定 (1)：check 透传写失败发 H014 到 stderr 并非零退出；探针 c02 0 → 1、d05/d07/d08 逐项钉死 |
+| G25-R1 | d06（stderr 关闭）不判别新旧 | [N/A] | 探针记录：stderr 关闭时 Rust 启动把 fd 2 重开到 /dev/null，H014 落在其上，双侧皆 rc=1；只钉死结果，不判别新旧 |
+
+剩余面：无未决项。EPIPE 静默 rc 141 与 H014 rc=1 的分工按 muse 34873 裁定 (3)，
+emit 分支 EPIPE 由 G-22 的 H014 rc=1 变为静默 141 已在 .result 记账。
+
+### 2.3 G-26（递归栈溢出 P064 + current_dir H014，96b02e7a，muse 35038 四问裁定）
+
+| # | 验收项 | 结论 | 证据 |
+|---|--------|------|------|
+| G26-A1 | 深嵌套负例 text+JSON 双口径 | [覆] | cases.txt `neg deep_nest PSA-P064 parse 1:261:found-token`（check_one_negative text+json）；check_depth_shape：paren/list/binop/attr/call/fstr/JSON-30000 皆 P064 rc=1、text 首行、hint、JSON 同码同规则同 kind、site role found-token |
+| G26-A2 | 深 JSON/map 负例 text+JSON | [覆] | JSON-30000 断言 H012 bad-map rc=1、site role map-file；边界 256 可解析、257 拒为 H012 |
+| G26-A3 | G26-02 current-dir-unknown 负例 | [部] | explain current-dir-unknown 检查在册（run_tests.sh，规则表 2 条）；但套件内无运行时触发探针——唯一证据是 G-26 fix .result 的故障注入（LD_PRELOAD getcwd 拦截：旧 rc=101 panic、新 rc=1 H014），自然触发三次尝试皆被宿主行为挡住（muse 35248 已接受记账） |
+| G26-A4 | 边界 256/257 双口径 | [覆] | paren-256 rc=0、paren-257 rc=1 P064；call-256 通过（随后 E1012）、call-257 P064；JSON 256 可解析、257 H012 |
+| G26-B1 | 正例零回退 | [覆] | ok_deep_nest（200 层括号合法孪生）；67 探针逐字节不变；G-28 轮 111 stem 对此二进制复跑 0 件不同；四 harness 全清；现头套件全绿 |
+| G26-C1 | P064 编号/位置/原因/改法 | [覆] | diag_registry.rs:88→109（G-28 移位后）：code PSA-P064、rule expression-nesting-too-deep、pattern 含限值与实际深度、note、hint；site 1:261（第 257 个 `(`）已实测 pin；diag.rs 单测 depth_limit_classifies_p064 |
+| G26-C2 | H014 current-dir-unknown 编号/原因/改法 | [覆] | HOST_RULES 第二条 H014 规则，摘要「the current working directory could not be determined」加 hint 在册；不复用 broken-pipe 规则（hint 会误导） |
+| G26-C3 | H014 current-dir-unknown 位置 | [N/A] | 环境失败（工作目录被删）无源位置可附；host 诊断 sites 为空是设计 |
+| G26-R1 | emit 41 处不变量未逐点反证 | [N/A] | G-26 survey §8(5)：本轮只给代码侧依据、未逐点构造反证；muse 未另开一轮，本段无新证据，不重开 |
+| G26-R2 | OBS-1（metadata unwrap）/ OBS-3（19 处 unreachable!）不动 | [N/A] | muse 35038 裁定 (3) 不动；本段无新触发证据 |
+| G26-R3 | OBS-2 append_rebased 四处 checked | [覆] | srcmap.rs:663/672/684/693 checked_add，溢出报 H012；muse 只点两处、另两处顺手修已接受 |
+
+剩余面：仅 G26-A3 一项部分覆盖（套件内无运行时触发探针）。是否补一个故障注入
+套件项，属小项，请 muse 定（见 §7）。
+
+### 2.4 G-27（语句与 match 模式嵌套扩 P064，84885c0a，muse 35268）
+
+| # | 验收项 | 结论 | 证据 |
+|---|--------|------|------|
+| G27-A1 | 深语句/深模式负例 text+JSON 双口径 | [覆] | cases.txt 两行（neg deep_stmt 257:1032、neg deep_pattern 3:266）；新增用例 4 件（ok/neg 各 256/257 边界对）；parser 单测 stmt_nesting_limit_p064、pattern_nesting_limit_p064 |
+| G27-A2 | 相位探针（语句解析后 / 模式解析内） | [覆] | st-if-900-bad 与 st-defif-1700-bad（旧 P062 rc=1）、mp-paren/bracket-3500-star（旧 abort rc=134）；新二进制 13 个只换诊断（P062/E2046 → P064）皆为设计使然，muse 35361 已接受 |
+| G27-B1 | 正例零回退 | [覆] | 87 形状不变（全部浅嵌套 ≤256 rc=0、平铺对照 rc=0、st-class 全深度 P006）；G-26 的 111 stem 新二进制复跑 0 件不同；四 harness 全清；现头套件全绿 |
+| G27-C1 | P064 编号/位置/原因/改法（语句/模式触发） | [覆] | 同一 P064、同一限值 256、同一消息与 hint（G-27 时）；site 锚点：语句第 257 个 if 头冒号（257:1032）、模式第 257 个 `(`（3:266）；G-28 已把措辞泛化，见 §2.5 |
+| G27-R1 | with-open 阈值未二分 | [覆] | 本段已补：旧二进制首个 abort 在 864 层，区间 (863, 864]；新二进制 256 通过、257 P064（§3）。缺口关闭 |
+| G27-R2 | class-in-class 不可达 abort | [N/A] | parse_class 见 `class` 即报 P006（深度 2 即拒），2000 层仍 rc=1 P006；不是 P064 面 |
+
+剩余面：无未决项（with-open 缺口本段关闭；74 个亚 abort 翻 P064 与 13 个只换
+诊断皆为 muse 35361 已接受的口径）。
+
+### 2.5 G-28（P064 措辞泛化，15167803，muse 35361）
+
+| # | 验收项 | 结论 | 证据 |
+|---|--------|------|------|
+| G28-A1 | 文案断言 text+JSON 双口径 | [覆] | run_tests.sh:1261 explain PSA-P064 message-template 断言（text 与 JSON 双口径）；check_depth_shape 断言 code+rule 不变 |
+| G28-A2 | 消费者排查 gate | [覆] | sala、共享 sapy 树、psa-uo-work、/tmp 探针皆 0 命中；/media/vdb 宽扫 152 文件逐项复核，0 文件持有完整字面量（扫日志 repro/g28/） |
+| G28-B1 | 正例零回退 | [覆] | G-27 221 stem 复跑 RC-DIFF=0、ERR-DIFF=134（恰为 134 个翻面 stem，皆只差文案两行）；G-26 111 stem RC-DIFF=0、ERR-DIFF=35；四 harness 全清；现头套件全绿 |
+| G28-C1 | P064 编号/位置/原因/改法 | [覆] | message 改为 "nesting is too deep (depth {} exceeds the maximum of {})"、hint 改为 "break the nesting into smaller pieces, e.g. move an inner part into a variable or a helper first, or flatten the chain"；note 不变；码/规则/限值/rc/JSON 结构不变；注册表与设计文档同批同步 |
+| G28-R1 | 规则名 expression-nesting-too-deep 未改名 | [N/A] | muse 35557 已裁定：rule 名是机读结构的一部分，G-24 已定消费者以 code+rule 为键，改名即 breaking，只改 message 与 hint 是正解 |
+
+剩余面：无未决项。G-26 冻结证据 .result 仍引旧文案（历史记录，不更新，与历轮一致）。
+
+### 2.6 跨项：(A) 全部负例 text+JSON 双份对比测试（现头亲核）
+
+- cases/neg_*.psa 共 38 件。覆盖映射（脚本与输出见 probes/ledger/neg_coverage_map.out）：
+  cases.txt 16 件（check_one_negative text+json）＋ desugar_cases.txt 14 件
+  （同函数 text+json）＋ check_import_negative 7 件（import_circ/toplevel/
+  classcoll/fromcoll/classalias/fromstd/namecoll，text+json，kind host）＋
+  corpus_cases.txt 1 件（lambda_capture：reject_d3_lambda_capture.psa 被
+  re-judged 为 legal，check_one_clean；neg_lambda_capture.psa 是 kept repro，
+  形状现为正例——KNOWN-GAPS.md 有载，ok_lambda_capture.psa 为非捕获 lambda
+  对照）。38/38 有归属，0 件无覆盖。
+- check_one_negative 与 check_import_negative 皆双口径：text 首行 error[码]、
+  hint 行；JSON 走 check_json_diag（code/kind/site/hint 全断言）。
+- audit_registry.py（PSA=新二进制，cases/neg_*.psa）：38 negatives，0 on
+  fallback codes（§6）。audit 只断码不判 JSON，JSON 一半在 run_tests.sh，
+  两边皆绿。
+- 其余负例面（非 cases/neg_*.psa）：G-24 的 26 形状（check_map_sites 双口径）、
+  G-25 的断管与 write-full（check_broken_pipe / check_write_full 双口径）、
+  G-26/G-27 的 deep_*（check_depth_shape 双口径）、runtime_cases.txt 的
+  运行时负例（emit 级 panic 码 pin＋opt-in e2e 层，PSA_E2E=1 时才跑，
+  本段未开 e2e——bench host 环境，不在本段验收内）。
+
+### 2.7 跨项：(C) 四项自查的注册表总盘（现头亲核）
+
+- diag_registry.rs：425 条（Parse 90、Lex 22、Emit 313）。编号（code+rule）全有；
+  原因（pattern）全有；改法（hint）全有——no-hint 0 条。note 缺 396 条，
+  note 是选填项（G-18 已定，不计缺口）；P064 有 note。
+- HOST_RULES（diag.rs:357 起）：26 条。H002×7、H003×3、H004–H010 各×1、
+  H012×6、H013×1、H014×2；每条皆有摘要（原因）加 hint（改法），缺失 0 条。
+- 位置（site）：编译期诊断由发射点附 site（cases.txt 的 site-spec 全 pin）；
+  host 诊断（H002/H003/H014）与用法失败（H001）无源位置可附，sites 为空是设计；
+  H012/H013 的 8 个有位形状有 site、18 个无位形状诚实空（G-24 裁定）。
+- PANIC-CODES 总表：122 码（114 活动 + 8 reserved），见 §5。
+
+## 3. with-open 嵌套深度阈值二分（G-27 遗留，P064 同口径）
+
+- 形状：合法 with-open 形，`with open("f"):` 嵌套 N 层、末行 `x = 1`
+  （夹具 /tmp/diag_g27/st-withopen-{2,256,257,1000}.psa；二分探针
+  probes/withopen/wo-*.psa）。
+- 旧二进制（96b02e7a 树，/media/vdb/psa-g26-target/release/psa）二分：
+  2 rc=0、500 rc=0、750 rc=0、850 rc=0、862 rc=0、863 rc=0、
+  864 rc=134（SIGABRT，stderr 同形 95 字节栈溢出文本）、865/868/875/900/1000
+  rc=134。首个 abort 在 864 层，阈值区间 (863, 864]。
+- 新二进制（15167803 树）：st-withopen-256.psa rc=0；
+  st-withopen-257.psa rc=1，error[PSA-P064]: nesting is too deep
+  (depth 257 exceeds the maximum of 256)。限值 256 覆盖 with-open，
+  且远低于旧 abort 阈值 864——G-27 的“限值低于旧阈值故亚 abort 形状翻 P064”
+  口径同样适用于 with-open。
+- 结论：G-27 遗留缺口关闭。只定层，不动码。
+
+## 4. 旧账复核 (a)：assert 用户消息被 emit 静默丢弃
+
+旧账来源：M11 census（§0.6）记 parser.rs 与 emit.rs 两点，修复批 2643c94
+（"land compile-fix batch + M11 census + PANIC-CODES regeneration"）与
+7bd59bf（"assert->panic 77040"）已落地。现头亲核：
+
+### 4.1 emit 侧：旧账已不成立（消息确已到达失败现场）
+
+- parser.rs:1255-1274：`assert` 后可选 `, "msg"`；msg 须为字符串字面量，
+  否则报 P046（见 4.3）；解析进 AST：ast.rs:393-395
+  `Assert { cond, line, msg: Option<String>, anchor }`。
+- emit.rs:8067-8100：有 msg 时生成
+  `if !(cond) { let __psa_assert_h = sa_io_stderr(); let __psa_assert_rc: i32 = sa_io_write_all(__psa_assert_h, STR_PTR("AssertionError: <label>\n"), STR_LEN("AssertionError: <label>\n")); panic(77040); };`
+  无 msg 时生成 `if !(cond) { panic(77040); };`。
+- 探针（新二进制，probes/assert/）：
+  a_msg.psa（`assert False, "my-marker-msg"`）：emit rc=0，.sla 含
+  "my-marker-msg" 1 处、"AssertionError" 1 处、"panic(77040)" 1 处。
+  a_nomsg.psa（`assert False`）：emit rc=0，.sla 含 panic(77040) 1 处，
+  无 AssertionError。a_ok.psa（`x = 1; assert x == 1, "should-not-appear"`）：
+  emit rc=0。旧账“静默丢弃”在 emit 侧不成立。
+
+### 4.2 check 侧：新坏项（探针实证，现头）——含 assert 消息的 .psa 一律 check 失败
+
+- 探针（PSA_SLA=/media/vdb/sa_plugin_sla-nocache/zig-out/bin/sla，probes/assert/）：
+  plain.psa（无 assert）：check rc=0。
+  a_nomsg2.psa（`assert False`，无消息）：check rc=0。
+  a_msg.psa（`assert False, "my-marker-msg"`）：check rc=1，
+  error[PSA-H003]: the sla pipeline failed while running `check` (exit status: 1)，
+  host output：`Type Check Error: failed to verify types: Undefined call: sa_io_stderr`。
+  a_ok.psa（assert 本身通过、带消息）：check rc=1，同错。
+  结论：只要 .psa 含带消息的 assert，check 就失败，哪怕 assert 通过。
+  隔离对照：无 assert rc=0、无消息 assert rc=0、有消息 assert rc=1——
+  坏项精确锁定在“assert 消息”这一形状。
+- 根因：生成的主 .sla 只 `@import "psa_runtime.sla"`，却调用了主作用域内
+  未定义的四个名字：sa_io_stderr()、sa_io_write_all()、STR_PTR()、STR_LEN()。
+  这些名字住在 psa_runtime.sla 自身 import 的模块里（sa_std/io.sai、
+  sa_std/ptr.sa 等），不透传到 main 作用域；psa_runtime.sla 自身调用
+  同名函数无碍（plain check rc=0 即证），只因它自己 import 了对应模块。
+  emit.rs:8082-8096 的注释称“sa_std/io.sai arrives through the generated
+  import block's sla_std/wrap/io.sla, so no extra import”——现头实测不成立：
+  生成的 .sla 头只有 `@import "psa_runtime.sla"` 一行，无 wrap/io.sla。
+- 修法不是两 token 的事（手改 .sla 探针，probes/assert/a_msg_fixed.sla）：
+  把 sa_io_stderr()/sa_io_write_all() 换成 sla_io_* 包装（wrap/io.sla
+  :20/:44 有定义）后，直接调 nocache sla check，失败移到
+  `Undefined call: STR_PTR`。sla_io_* 在主作用域可解，STR_PTR/STR_LEN
+  仍不可解。真正的修法须二选一：(i) assert 标签走 psa_runtime.sla 内的
+  helper（如 __psa_print_err 形态，在 runtime 作用域内调用原始函数）；
+  (ii) 给生成的 import 块补 import。两路都动运行时契约，须 muse 裁定路线
+  后再动码。本段未动码。
+- pickle sla 对照（PSA_SLA=/media/vdb/psa-pickle-work/bin/sla）：a_msg rc=1，
+  但 plain.psa 同样 rc=1（`Import Error: failed to resolve @import modules:
+  FileNotFound: sla_std/wrap/io.sla`）——pickle 路径对一切 check 都失败，
+  与 assert 无关，是环境问题（G-26 paren-256 记录已有同结论），不作为
+  assert 坏项的证据；权威证据只取 nocache sla 路径。
+- 附：__psa_print_err（emit.rs:19652-19677，gap #28）在 psa_runtime.sla 内
+  同样调用原始 sa_io_stderr()/sa_io_write_all()，但它在 runtime 作用域内，
+  且全树无调用方（grep psa-std 与 crates/psa-cli/src 皆 0 处）——死 helper，
+  现头无害，顺记。
+
+### 4.3 assert 相关两条诊断口径（现头皆绿）
+
+- 非字符串消息：a_badmsg.psa（`assert False, 123`）→ error[PSA-P046] rc=1，
+  message 为注册表 clean 形 "the assert message must be a string literal
+  (it is printed to stderr when the assert fails)"，hint 在册。注：parser.rs:1269
+  的字面量是注册表 pattern 形（"assert message must be a string literal in v1
+  (it is a diagnostic label; psa panics with a code)"），渲染取 clean 形——
+  pattern 与 clean 分工是设计，不是口径漂移。
+- 非 bool 条件：a_badcond.psa（`assert 1`）→ error[PSA-E2034] rc=1，
+  "assert condition must be a bool (or a dynamic value)"，hint 在册。
+
+## 5. 旧账复核 (b)：PANIC-CODES 总表与运行时实际发射 panic 码的覆盖差
+
+- 总表：crates/psa-cli/src/panic_codes.rs，122 码（114 活动 + 8 reserved：
+  77137、77138、77139、77145、77147、77159、77179、77319）。
+- 运行时实际发射：全树 grep `panic(N)`（crates/psa-cli/src/*.rs +
+  psa-std/**/*.sla/.sai），114 个不同码。
+- 双向差集（独立复算，probes/paniccodes/independent_diff.out）：
+  在表不在发射：[]；在发射不在表：[]；reserved 被发射：[]。
+  仓库自带检查器 psa-std/check_panic_codes.py：PASS
+  （"source emission set == table key set - reserved; no reserved code
+  emitted; master == JSON"，probes/paniccodes/check_panic_codes.out）。
+- 结论：现头无覆盖差，旧账关闭。另：PANIC-CODES.json 与总表一致（检查器已验）；
+  8 个 reserved 码 `psa explain` 拒为 unknown panic code（G-18 已验，rc=1）。
+
+## 6. 现头验收（新二进制 15167803 树，b161852f）
+
+- cargo test -p psa-cli（ctyun）：31 passed，0 failed（/tmp/g29_cargo.log；
+  含 depth_limit_classifies_p064 与 hostdiag 3 项：corrupt_map_is_bad_map_reason、
+  no_map_file_is_map_unavailable、stale_map_is_stale_map_reason）。
+- tests-diag（ctyun，PSA=新二进制）：ALL PASS (295 checks)，rc=0
+  （/tmp/g29_tests.log）。
+- audit（ctyun，PSA=新二进制，cases/neg_*.psa）：38 negatives，0 on fallback
+  codes，rc=0（/tmp/g29_audit.log）。
+- 四 harness（run_all_g29.sh，日志 repro/g14/harness_g29.log，
+  07:54:25–07:56:24）：struct 153/153、datetime 390/390、httpclient 9/9、
+  b64 18/18，diff vs BASELINE 与 vs FRESH 全清；neg PANIC 码与基线一致
+  （struct 77195/77193/77192、datetime 77163/77177、httpclient 77323/77321）。
+- G-26/G-27 翻面集：G-28 轮已对此二进制（同 sha b161852f）复跑，
+  G-27 221 stem RC-DIFF=0、G-26 111 stem RC-DIFF=0；本段未重跑（同二进制，
+  复跑无新信息——见 §1 口径）。G-24/G-25 探针集未单独重跑，其套件检查
+  （26 项 map-sites、断管/write-full）已在现头 tests-diag 295 项内全绿。
+
+## 7. 未决项（请 muse 裁定）
+
+1. assert 带消息 check 失败（§4.2）：探针实证已坏。修法路线二选一——
+   (i) assert 标签走 psa_runtime.sla 内 helper（__psa_print_err 形态）；
+   (ii) 给生成的 import 块补 import。两路都动运行时契约，且 STR_PTR/STR_LEN
+   也须一并解决（不是两 token 的事）。请裁定走哪一路，裁定后再开修复段。
+   影响面：一切含 `assert cond, "msg"` 的 .psa 都过不了 `psa check`
+   （emit 正常，check 失败）；无消息 assert 与无 assert 不受影响。
+2. G26-A3（H014 current-dir-unknown 套件内无运行时触发探针）：接受现状
+   （故障注入证据已在 G-26 .result，muse 35248 已接受记账），或补一个
+   故障注入套件项？属小项，请定。
+3. 其余皆为已裁定或已关闭的携带项，无新裁定请求：emit 41 处不变量未逐点
+   反证（G-26 survey §8(5)，deferred）；OBS-1/OBS-3 不动（muse 35038）；
+   G-26 冻结证据引旧文案（历史记录）；e2e 层（PSA_E2E=1）未跑（bench host
+   环境，本段验收外）。
+
+## 8. 探针 / 证据清单与提交
+
+- /media/vdb/repro/g29/g29_diag_census.result（本文件）与本机副本
+  ~/workspace/goals/muse/hidden_files/g29_diag_census.result，两边 sha256
+  须一致（见交回）。
+- /media/vdb/repro/g29/probes/assert/（42 件：a_msg/a_nomsg/a_ok/a_badmsg/
+  a_badcond 的 .psa/.out/.err/.sla、check 输出、手改 a_msg_fixed.sla 与
+  a_msg_orig.sla 及直接 sla check 输出、pickle 对照）。
+- /media/vdb/repro/g29/probes/withopen/（23 件：wo-2/500/750/850/862/863/
+  864/865/868/875/900/1000 的 .psa/.err、won-256/257.err、
+  st-withopen-256/257.psa 复件）。
+- /media/vdb/repro/g29/probes/paniccodes/（check_panic_codes.out、
+  independent_diff.out）。
+- /media/vdb/repro/g29/probes/ledger/（registry_audit.out、
+  host_rules_neg.out、neg_coverage_map.out 及 5 个审计脚本）。
+- /tmp 临时日志（易失）：g29_build.log、g29_cargo.log、g29_tests.log、
+  g29_audit.log、g29_suite.out、g29_harness.out。
+- harness 日志：/media/vdb/psa-uo-work/repro/g14/harness_g29.log；
+  harness 脚本：/media/vdb/psa-uo-work/repro/g14/run_all_g29.sh
+  （由 run_all_g28.sh 改 SAPY/STD/PSA_BIN/LOG 四处而来）。
+- 提交（工作树 /media/vdb/psa-g29-survey，分支 psa-g29-survey）：
+  results/g29/g29_diag_census.result、results/g29/g29_ledger.md（账本单列）、
+  results/g29/probes/（探针脚本复件）；作者 chouxiaoya，父 15167803，不推。
+  二进制与大 scratch 探针产物不入提交。
+
+—— G-29 普查段完。只普查，不改码；assert 坏项未动码，等 muse 裁定路线。
