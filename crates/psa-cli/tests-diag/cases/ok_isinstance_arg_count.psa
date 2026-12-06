@@ -1,0 +1,1 @@
+x = isinstance(1, int)

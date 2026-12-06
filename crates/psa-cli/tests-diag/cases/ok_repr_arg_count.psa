@@ -1,0 +1,4 @@
+def f(v):
+    return repr(v)
+
+print(f("hi"))

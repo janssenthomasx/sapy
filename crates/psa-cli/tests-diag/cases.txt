@@ -134,3 +134,17 @@ neg comp_cond_non_bool           PSA-E2068        emit           2:1:error
 neg if_non_bool                  PSA-E2069        emit           1:1:error
 neg while_non_bool               PSA-E2070        emit           1:1:error
 neg ifexp_cond_non_bool          PSA-E2071        emit           1:1:error
+neg exc_too_many_args  PSA-E3001      emit           4:5:error
+neg ctor_arg_count     PSA-E3002      emit           5:5:error
+neg builtin_kwargs     PSA-E3003      emit           1:5:error
+neg repr_arg_count     PSA-E3004      emit           1:5:error
+neg open_arg_count     PSA-E3005      emit           1:5:error
+neg float_arg_count    PSA-E3006      emit           1:5:error
+neg bool_arg_count     PSA-E3007      emit           1:5:error
+neg list_arg_count     PSA-E3008      emit           1:5:error
+neg isinstance_arg_count PSA-E3009    emit           1:5:error
+neg range_no_args_comp PSA-E3011      emit           1:1:error
+neg append_arg_count   PSA-E3012      emit           2:1:error
+neg len_arg_count      PSA-E3013      emit           1:5:error
+neg len_kwargs         PSA-E3014      emit           1:5:error
+neg surplus_positional PSA-E3015      emit           4:7:error

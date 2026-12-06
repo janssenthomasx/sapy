@@ -1,0 +1,4 @@
+class MyErr(Exception):
+    pass
+
+x = MyErr("a", "b")
