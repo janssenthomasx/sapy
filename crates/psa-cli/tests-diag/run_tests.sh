@@ -548,6 +548,19 @@ check_one_clean cases/ok_e1028_rebind.psa "e1028 rebind module-level"
 check_one_clean cases/ok_e1028_rebind_fn.psa "e1028 rebind function-local"
 check_one_clean cases/ok_e1028_rebind_list.psa "e1028 rebind list"
 
+# G-45 (muse 37138): the capturing lambda is legal (G-44 voided
+# neg_lambda_capture.psa), but the suite had zero positive cases
+# for the capturing shape -- ok_lambda_capture.psa held a
+# non-capturing lambda and was not wired in. It cannot live in
+# cases.txt: the loop above derives neg+ok from one stem, and
+# neg_lambda_capture.psa is void, so a cases.txt line would fail
+# the negative check. Enrolled here instead, same explicit
+# check_one_clean precedent as the e1028 rebind shapes above.
+# The file content is now the capturing shape (x = 5;
+# f = lambda y: x + y; print(f(1))), identical to the void neg
+# file it replaces as the positive case.
+check_one_clean cases/ok_lambda_capture.psa "lambda_capture capturing lambda"
+
 # G-19 / G18-01: the seven import rules live in HOST_RULES, so a
 # rule name resolves to its code with the hint (the runtime
 # diagnostic and the rule-name explain share the same table).

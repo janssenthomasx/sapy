@@ -560,3 +560,14 @@ text).
   the audit is filed against the G-31 target statement (four elements +
   JSON form) and this document's §7. Ledger after this segment:
   0 codes undispositioned (unchanged from G-43).
+- G-45 (muse 37138): the capturing lambda gets its first positive
+  suite case. ok_lambda_capture.psa held a non-capturing lambda and
+  was not wired in (G-44 note); its content is now the capturing
+  shape (x = 5; f = lambda y: x + y; print(f(1))), identical to
+  the void neg_lambda_capture.psa it replaces as the positive
+  case, and it is enrolled via an explicit `check_one_clean` call
+  in run_tests.sh (G-45 block after the e1028 rebind shapes) --
+  it cannot live in cases.txt because that loop derives neg+ok
+  from one stem and the neg file is void. No source change and no
+  new negatives: the flip set is empty. Ledger after this segment:
+  0 codes undispositioned (unchanged from G-43/G-44).

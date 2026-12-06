@@ -48,6 +48,21 @@ cases/ok_lambda_capture.psa (a non-capturing lambda).
 
 Re-verified 2026-12-06 (G-44, muse 37031; new binary sha 45ccbca7 and fail-before binary sha 991b5121): `psa check` rc=0, `psa emit` rc=0 (identical .sla, `__psa_cell_get` present), `psa build-exe` rc=0, run rc=0 prints 6, on both binaries. The file is void as a negative: it tests an accepted shape, not a refusal. It stays in the repo as the repro; whether to delete it is muse's call. Note: the capturing shape has no positive suite case either -- its twin ok_lambda_capture.psa (a non-capturing lambda) is not wired into cases.txt.
 
+Enrolled 2026-12-06 (G-45, muse 37138): the capturing shape now has
+its positive suite case. ok_lambda_capture.psa content changed from
+the non-capturing `f = lambda y: y + 1` to the capturing `x = 5;
+f = lambda y: x + y; print(f(1))` (the void neg file's shape), and
+the file is enrolled via an explicit `check_one_clean` call in
+run_tests.sh (G-45 block after the e1028 rebind shapes), not via
+cases.txt -- the cases.txt loop derives neg+ok from one stem and
+neg_lambda_capture.psa is void, so a cases.txt line would fail the
+negative check. The explicit-call precedent is the e1028 rebind
+shapes (run_tests.sh) and the G-34 E1027 module case, which likewise
+cannot live in cases.txt. The file's other run_tests.sh uses
+(--no-cache emit probes, diag_g21/diag_g22 fixtures) only need it
+to emit cleanly, which the capturing shape does (G-44 probe:
+check/emit/build/run all green, run prints 6).
+
 ## The same class covers 5 of the 13 repo `reject_*` examples
 
 `audit_registry.py` over `examples/reject_*.psa` +
