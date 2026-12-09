@@ -674,7 +674,7 @@ impl Ctx {
         }
         self.prologue_push(&format!(
             "    let {}: {} = {};\n",
-            name,
+            sanitize_ident(name),
             ty.sla(),
             ty.default_lit()
         ));
@@ -1851,6 +1851,27 @@ fn gen_obj_machinery(em: &Emitter) -> String {
 /// the one call site that reaches a user function.
 fn sla_fn_name(name: &str) -> String {
     format!("__py_{}", name)
+}
+
+/// SLA reserved words that are legal Python identifiers (p18,
+/// DEF-PSA-EMIT-FN-RESERVED): a user variable/parameter named one
+/// of these would be emitted verbatim into SLA and rejected by the
+/// SLA lexer. `sanitize_ident` appends `_` so the emitted name is a
+/// legal SLA identifier. Only emitted text is mangled; internal
+/// bookkeeping (vars/scopes/Ctx/classify) keeps the source name, so
+/// definition and reference stay consistent in the output.
+const SLA_RESERVED: [&str; 25] = [
+    "struct", "union", "enum", "trait", "overload", "dyn", "impl", "mod", "using", "pub",
+    "extern", "unsafe", "fn", "match", "switch", "let", "const", "var", "inline", "macro",
+    "mut", "type", "go", "defer", "select",
+];
+
+fn sanitize_ident(name: &str) -> String {
+    if SLA_RESERVED.contains(&name) {
+        format!("{}_", name)
+    } else {
+        name.to_string()
+    }
 }
 
 /// Names a lambda body may reference without capturing: the
@@ -4794,7 +4815,7 @@ impl Emitter {
             if i > 0 {
                 w.push_str(", ");
             }
-            w.push_str(&format!("{}: PsaVal", p));
+            w.push_str(&format!("{}: PsaVal", sanitize_ident(p)));
         }
         w.push_str(") -> PsaVal {\n");
         w.push_str("    let __psa_ch: Chan<i64> = Chan::new(0);\n");
@@ -4967,7 +4988,7 @@ impl Emitter {
             if i > 0 {
                 w.push_str(", ");
             }
-            w.push_str(&format!("{}: PsaVal", p));
+            w.push_str(&format!("{}: PsaVal", sanitize_ident(p)));
         }
         w.push_str(") -> PsaVal {\n");
         w.push_str("    let __psa_args = __psa_list_new();\n");
@@ -6095,9 +6116,9 @@ impl Emitter {
                 head.push_str(", ");
             }
             if t.is_list() && borrows.get(i).copied().unwrap_or(false) {
-                head.push_str(&format!("{}: &{}", p, t.sla()));
+                head.push_str(&format!("{}: &{}", sanitize_ident(p), t.sla()));
             } else {
-                head.push_str(&format!("{}: {}", p, t.sla()));
+                head.push_str(&format!("{}: {}", sanitize_ident(p), t.sla()));
             }
         }
         head.push_str(&format!(") -> {} {{", ret_ty.sla()));
@@ -6875,9 +6896,9 @@ impl Emitter {
         let stg = format!("__psa_stg_{}", ctx.tmp);
         ctx.declare(&stg, Ty::Dyn)?;
         ctx.line(&format!("let {}: PsaStage = __psa_stage_of({});", stg, psaval_code));
-        ctx.line(&format!("{}.tag = {}.tag;", target, stg));
-        ctx.line(&format!("{}.ipay = {}.ipay;", target, stg));
-        ctx.line(&format!("{}.fpay = {}.fpay;", target, stg));
+        ctx.line(&format!("{}.tag = {}.tag;", sanitize_ident(target), stg));
+        ctx.line(&format!("{}.ipay = {}.ipay;", sanitize_ident(target), stg));
+        ctx.line(&format!("{}.fpay = {}.fpay;", sanitize_ident(target), stg));
         ctx.line(&format!("__psa_drop_stage({});", stg));
         Ok(())
     }
@@ -6905,7 +6926,7 @@ impl Emitter {
                     ctx.declare(name, Ty::Dyn).map_err(|m| eerr_ctx(ctx, line, &m))?;
                     ctx.line(&format!(
                         "let {}: {} = {};",
-                        name,
+                        sanitize_ident(name),
                         Ty::Dyn.sla(),
                         Ty::Dyn.default_lit()
                     ));
@@ -6999,12 +7020,12 @@ impl Emitter {
     ) {
         self.used_dyn = true;
         if declare {
-            ctx.line(&format!("let {} = __psa_list_new();", name));
+            ctx.line(&format!("let {} = __psa_list_new();", sanitize_ident(name)));
         } else {
-            ctx.line(&format!("{} = __psa_list_new();", name));
+            ctx.line(&format!("{} = __psa_list_new();", sanitize_ident(name)));
         }
         for code in codes {
-            ctx.line(&format!("__psa_list_push({}, {});", name, code));
+            ctx.line(&format!("__psa_list_push({}, {});", sanitize_ident(name), code));
         }
     }
 
@@ -7145,12 +7166,12 @@ impl Emitter {
     ) {
         self.used_dyn = true;
         if declare {
-            ctx.line(&format!("let {} = __psa_dict_new();", name));
+            ctx.line(&format!("let {} = __psa_dict_new();", sanitize_ident(name)));
         } else {
-            ctx.line(&format!("{} = __psa_dict_new();", name));
+            ctx.line(&format!("{} = __psa_dict_new();", sanitize_ident(name)));
         }
         for (k, v) in pairs {
-            ctx.line(&format!("__psa_dict_set({}, {}, {});", name, k, v));
+            ctx.line(&format!("__psa_dict_set({}, {}, {});", sanitize_ident(name), k, v));
         }
     }
 
@@ -7984,7 +8005,7 @@ impl Emitter {
                                     .map_err(|m| eerr_ctx(ctx, *line, &m))?;
                                 ctx.line(&format!(
                                     "let {}: {} = {};",
-                                    name,
+                                    sanitize_ident(name),
                                     ty.sla(),
                                     ty.default_lit()
                                 ));
@@ -8004,15 +8025,15 @@ impl Emitter {
                                 // the assignment form reads p by copy.
                                 ctx.line(&format!(
                                     "let {}: {} = {};",
-                                    name,
+                                    sanitize_ident(name),
                                     ty.sla(),
                                     ty.default_lit()
                                 ));
-                                ctx.line(&format!("{} = {};", name, code));
+                                ctx.line(&format!("{} = {};", sanitize_ident(name), code));
                             } else {
                                 ctx.line(&format!(
                                     "let {}: {} = {};",
-                                    name,
+                                    sanitize_ident(name),
                                     ty.sla(),
                                     code
                                 ));
@@ -8820,7 +8841,7 @@ impl Emitter {
                 ctx.tmp += 1;
                 let stop_var = format!("__psa_stop_{}_{}", line, ctx.tmp);
                 ctx.line(&format!("let {}: i64 = {};", stop_var, stop_code));
-                ctx.line(&format!("let {}: i64 = {};", var, start_code));
+                ctx.line(&format!("let {}: i64 = {};", sanitize_ident(var), start_code));
                 // The range is driven by a separate counter and
                 // the loop variable is (re)bound at the top of
                 // each iteration, as CPython's range iterator
@@ -8833,11 +8854,11 @@ impl Emitter {
                 // increment at the body end cannot be skipped.)
                 ctx.tmp += 1;
                 let ctr = format!("__psa_ctr_{}_{}", line, ctx.tmp);
-                ctx.line(&format!("let {}: i64 = {};", ctr, var));
+                ctx.line(&format!("let {}: i64 = {};", ctr, sanitize_ident(var)));
                 let flag = self.loop_else_begin(ctx, els);
                 ctx.line(&format!("while {} < {} {{", ctr, stop_var));
                 ctx.indent += 1;
-                ctx.line(&format!("{} = {};", var, ctr));
+                ctx.line(&format!("{} = {};", sanitize_ident(var), ctr));
                 // Body statements share the loop scope (the loop variable
                 // stays visible); nested blocks scope themselves.
                 ctx.loop_depth += 1;
@@ -8873,7 +8894,7 @@ impl Emitter {
                             .lookup(n)
                             .ok_or_else(|| eerr_ctx(ctx, *line, &format!("undefined variable `{}`", n)))?;
                         ctx.check_alive(n, *line, Some(span.start))?;
-                        (n.clone(), t)
+                        (sanitize_ident(n), t)
                     }
                     _ => {
                         // A general iterable expression (D5) is
@@ -8955,7 +8976,7 @@ impl Emitter {
                     // (le23). The loop body assigns it.
                     ctx.line(&format!(
                         "let {}: {} = {};",
-                        vars[0],
+                        sanitize_ident(&vars[0]),
                         elem_ty.sla(),
                         elem_ty.default_lit()
                     ));
@@ -8980,7 +9001,7 @@ impl Emitter {
                         self.emit_bind_dyn_code(ctx, v, &ec, *line)?;
                     }
                 } else {
-                    ctx.line(&format!("{} = {};", vars[0], get_code.replace("{}", &idx)));
+                    ctx.line(&format!("{} = {};", sanitize_ident(&vars[0]), get_code.replace("{}", &idx)));
                 }
                 // The index advances immediately after the
                 // bind, before the user body: a body ending in
@@ -10931,7 +10952,7 @@ impl Emitter {
                 match ctx.lookup(n) {
                     Some(t) => {
                         ctx.check_alive(n, line, Some(span.start))?;
-                        Ok((n.clone(), t))
+                        Ok((sanitize_ident(n), t))
                     }
                     None => {
                         // A def name in value position is a
@@ -14281,7 +14302,7 @@ impl Emitter {
                     self.used_dyn = true;
                     let codes = self.emit_dyn_args(ctx, args, line)?;
                     let tmp = self.pack_dyn_args(ctx, &codes);
-                    return Ok((format!("__psa_call_value({}, {})", fname, tmp), Ty::Dyn));
+                    return Ok((format!("__psa_call_value({}, {})", sanitize_ident(&fname), tmp), Ty::Dyn));
                 }
                 // D4 class construction: `Name(args)` where Name
                 // is a class (and not a shadowing variable).
@@ -15783,14 +15804,14 @@ fn assign_line(
         ctx.declare(&tmp, ty)?;
         ctx.line(&format!("let {}: {} = {};", tmp, ty.sla(), code));
         if widen {
-            ctx.line(&format!("{} = {} as f64;", name, tmp));
+            ctx.line(&format!("{} = {} as f64;", sanitize_ident(name), tmp));
         } else {
-            ctx.line(&format!("{} = {};", name, tmp));
+            ctx.line(&format!("{} = {};", sanitize_ident(name), tmp));
         }
     } else if widen {
-        ctx.line(&format!("{} = {} as f64;", name, code));
+        ctx.line(&format!("{} = {} as f64;", sanitize_ident(name), code));
     } else {
-        ctx.line(&format!("{} = {};", name, code));
+        ctx.line(&format!("{} = {};", sanitize_ident(name), code));
     }
     Ok(())
 }
