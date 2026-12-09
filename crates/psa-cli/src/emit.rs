@@ -235,6 +235,12 @@ pub struct Emitter {
     used_psa_math: bool,
     std_string: bool,
     used_psa_string: bool,
+    /// psa_std (clviii) seg3: the same wiring for `datetime`
+    /// -- `std_datetime` records the merge-pass binding,
+    /// `used_psa_datetime` is set when an entry point is
+    /// actually called and gates the SLA splice at assembly.
+    std_datetime: bool,
+    used_psa_datetime: bool,
     /// psa_std batch 3: the same wiring for csv, logging,
     /// argparse, collections, itertools, functools, bisect,
     /// heapq, base64, random and re (see
@@ -828,6 +834,8 @@ pub fn emit_program_with_map(
         used_psa_math: false,
         std_string: prog.std_imports.iter().any(|m| m == "string"),
         used_psa_string: false,
+        std_datetime: prog.std_imports.iter().any(|m| m == "datetime"),
+        used_psa_datetime: false,
         std_csv: prog.std_imports.iter().any(|m| m == "csv"),
         used_psa_csv: false,
         std_logging: prog.std_imports.iter().any(|m| m == "logging"),
@@ -1414,6 +1422,10 @@ pub fn emit_program_with_map(
     if em.used_psa_string {
         let src = asm.add_source("psa-std/string.sla".to_string(), sha256_hex(PSA_STRING_SLA.as_bytes()));
         asm.push_std_splice(PSA_STRING_SLA, "string", src);
+    }
+    if em.used_psa_datetime {
+        let src = asm.add_source("psa-std/datetime.sla".to_string(), sha256_hex(PSA_DATETIME_SLA.as_bytes()));
+        asm.push_std_splice(PSA_DATETIME_SLA, "datetime", src);
     }
     if em.used_psa_struct {
         let src = asm.add_source("psa-std/struct.sla".to_string(), sha256_hex(PSA_STRUCT_SLA.as_bytes()));
@@ -11567,6 +11579,64 @@ impl Emitter {
                     };
                     return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
                 }
+                // psa_std (clviii) seg3: `datetime.<fn>(...)`
+                // with `import datetime` bound to the standard
+                // library, same shape as the math intercept
+                // above. The module functions are the
+                // psa_datetime_* entry points in datetime.sla
+                // (dates/datetimes are tag-10 tuples, not class
+                // instances -- no methods, no attribute access;
+                // `datetime.datetime(...)` / `.year` is the
+                // class surface, layer 3, not in this segment).
+                if self.std_datetime && obj == "datetime" && ctx.lookup(obj).is_none() {
+                    let (sla_fn, arity): (&str, usize) = match method.as_str() {
+                        "is_leap_year" => ("psa_datetime_is_leap_year", 1),
+                        "days_in_month" => ("psa_datetime_days_in_month", 2),
+                        "date_new" => ("psa_datetime_date_new", 3),
+                        "date_to_ordinal" => ("psa_datetime_date_to_ordinal", 1),
+                        "date_from_ordinal" => ("psa_datetime_date_from_ordinal", 1),
+                        "date_weekday" => ("psa_datetime_date_weekday", 1),
+                        "date_add_days" => ("psa_datetime_date_add_days", 2),
+                        "date_diff_days" => ("psa_datetime_date_diff_days", 2),
+                        "datetime_new" => ("psa_datetime_datetime_new", 7),
+                        "datetime_to_unix_ms" => ("psa_datetime_datetime_to_unix_ms", 1),
+                        "datetime_from_unix_ms" => ("psa_datetime_datetime_from_unix_ms", 1),
+                        "now_unix_ms" => ("psa_datetime_now_unix_ms", 0),
+                        "utcnow" => ("psa_datetime_utcnow", 0),
+                        "today_utc" => ("psa_datetime_today_utc", 0),
+                        "timedelta_new" => ("psa_datetime_timedelta_new", 3),
+                        "timedelta_new_full" => ("psa_datetime_timedelta_new_full", 7),
+                        "timedelta_days" => ("psa_datetime_timedelta_days", 1),
+                        "timedelta_seconds" => ("psa_datetime_timedelta_seconds", 1),
+                        "timedelta_microseconds" => ("psa_datetime_timedelta_microseconds", 1),
+                        "timedelta_total_seconds" => ("psa_datetime_timedelta_total_seconds", 1),
+                        _ => {
+                            return Err(eerr_ctx(ctx,
+                                line,
+                                &format!(
+                                    "psa_std module `datetime` has no function `{}` in v1 (is_leap_year / days_in_month / date_new / date_to_ordinal / date_from_ordinal / date_weekday / date_add_days / date_diff_days / datetime_new / datetime_to_unix_ms / datetime_from_unix_ms / now_unix_ms / utcnow / today_utc / timedelta_new / timedelta_new_full / timedelta_days / timedelta_seconds / timedelta_microseconds / timedelta_total_seconds)",
+                                    method
+                                ),
+                            ))
+                        }
+                    };
+                    if args.len() != arity {
+                        return Err(eerr_ctx(ctx,
+                            line,
+                            &format!(
+                                "datetime.{} takes exactly {} positional argument(s) in v1",
+                                method, arity
+                            ),
+                        ));
+                    }
+                    let mut acodes: Vec<String> = Vec::new();
+                    for a in args {
+                        acodes.push(self.emit_dyn_value(ctx, a, line)?);
+                    }
+                    self.used_dyn = true;
+                    self.used_psa_datetime = true;
+                    return Ok((format!("{}({})", sla_fn, acodes.join(", ")), Ty::Dyn));
+                }
                 // psa_std R1: `struct.<fn>(...)`
                 // (WIRING-struct.md; the shared body is
                 // emit_struct_call, also used by the
@@ -16292,6 +16362,11 @@ const PSA_MATH_SLA: &str = include_str!("../../../psa-std/math.sla");
 /// psa_std string module text (psa-std/string.sla in the
 /// repo), spliced into programs that call string.capwords.
 const PSA_STRING_SLA: &str = include_str!("../../../psa-std/string.sla");
+
+/// psa_std datetime module text (psa-std/datetime.sla in
+/// the repo), spliced into programs that call
+/// datetime.<fn>.
+const PSA_DATETIME_SLA: &str = include_str!("../../../psa-std/datetime.sla");
 
 /// psa_std struct module text (psa-std/struct.sla in
 /// the repo), spliced into programs that call

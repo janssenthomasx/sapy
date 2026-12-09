@@ -962,7 +962,7 @@ fn is_std_module(key: &str) -> bool {
     matches!(
         key,
         "json" | "math" | "string" | "csv" | "logging" | "argparse" | "collections"
-            | "itertools" | "functools" | "bisect" | "heapq" | "base64" | "random" | "re" | "socket" | "urllib" | "pickle" | "os" | "struct" | "http.client"
+            | "itertools" | "functools" | "bisect" | "heapq" | "base64" | "random" | "re" | "socket" | "urllib" | "pickle" | "datetime" | "os" | "struct" | "http.client"
     )
 }
 
