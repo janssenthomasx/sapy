@@ -1877,9 +1877,10 @@ fn sanitize_ident(name: &str) -> String {
 /// Names a lambda body may reference without capturing: the
 /// expression-level builtins the emitter special-cases in call
 /// position.
-const LAMBDA_BUILTINS: [&str; 16] = [
+const LAMBDA_BUILTINS: [&str; 24] = [
     "print", "range", "len", "int", "float", "str", "bool", "list", "tuple", "set", "type",
     "isinstance", "open", "next", "repr", "bytes",
+    "enumerate", "zip", "reversed", "sorted", "sum", "min", "max", "abs",
 ];
 
 /// Collect every name an expression mentions: variable names,
@@ -14338,6 +14339,80 @@ impl Emitter {
                     }
                     return Ok((format!("(len({}) as i64)", c), Ty::Int));
                 }
+                // (clix) batch builtins: enumerate, zip, reversed,
+                // sorted, sum, min, max, abs. Each lowers to a
+                // __psa_*_dyn runtime helper (DYN_RUNTIME) over a
+                // dynamic list/value; abs also has static int/float
+                // forms. A user def or variable of the same name
+                // shadows the builtin (handled by the lookup below,
+                // as in Python).
+                if fname == "abs" {
+                    if args.len() != 1 {
+                        return Err(eerr(line, "abs() takes exactly one argument"));
+                    }
+                    if !kwargs.is_empty() {
+                        return Err(eerr(line, "abs() takes no keyword arguments"));
+                    }
+                    let (c, t) = self.emit_expr(ctx, &args[0], line)?;
+                    match t {
+                        Ty::Int => {
+                            return Ok((format!("__psa_abs_int({})", c), Ty::Int));
+                        }
+                        Ty::Float => {
+                            return Ok((format!("__psa_abs_float({})", c), Ty::Float));
+                        }
+                        Ty::Dyn => {
+                            self.used_dyn = true;
+                            return Ok((format!("__psa_abs_dyn({})", c), Ty::Dyn));
+                        }
+                        _ => {
+                            return Err(eerr(line, "abs() requires a number in v1"));
+                        }
+                    }
+                }
+                if matches!(fname.as_str(), "sum" | "min" | "max" | "reversed" | "sorted" | "enumerate") {
+                    if args.len() != 1 {
+                        return Err(eerr(line, &format!("{}() takes exactly one argument", fname)));
+                    }
+                    if !kwargs.is_empty() {
+                        return Err(eerr(line, &format!("{}() takes no keyword arguments", fname)));
+                    }
+                    let (c, t) = self.emit_expr(ctx, &args[0], line)?;
+                    if t != Ty::Dyn {
+                        return Err(eerr(
+                            line,
+                            &format!("{}() requires a dynamic value in v1 (bind the list to a dynamic name first)", fname),
+                        ));
+                    }
+                    self.used_dyn = true;
+                    let helper = match fname.as_str() {
+                        "sum" => "__psa_sum_dyn",
+                        "min" => "__psa_min_dyn",
+                        "max" => "__psa_max_dyn",
+                        "reversed" => "__psa_reversed_dyn",
+                        "sorted" => "__psa_sorted_dyn",
+                        _ => "__psa_enumerate_dyn",
+                    };
+                    return Ok((format!("{}({})", helper, c), Ty::Dyn));
+                }
+                if fname == "zip" {
+                    if args.len() != 2 {
+                        return Err(eerr(line, "zip() takes exactly two arguments in v1"));
+                    }
+                    if !kwargs.is_empty() {
+                        return Err(eerr(line, "zip() takes no keyword arguments"));
+                    }
+                    let (c0, t0) = self.emit_expr(ctx, &args[0], line)?;
+                    let (c1, t1) = self.emit_expr(ctx, &args[1], line)?;
+                    if t0 != Ty::Dyn || t1 != Ty::Dyn {
+                        return Err(eerr(
+                            line,
+                            "zip() requires dynamic values in v1 (bind each list to a dynamic name first)",
+                        ));
+                    }
+                    self.used_dyn = true;
+                    return Ok((format!("__psa_zip_dyn({}, {})", c0, c1), Ty::Dyn));
+                }
                 // D5 conversion / constructor / reflection
                 // builtins, unless the name is shadowed by a
                 // user def or variable (then it is an ordinary
@@ -18786,6 +18861,148 @@ fn __psa_m_isalpha(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
         i = i + 1;
     }
     return __psa_box_bool(true);
+}
+
+fn __psa_abs_int(x: i64) -> i64 {
+    if x < 0 { return -x; };
+    return x;
+}
+
+fn __psa_abs_float(x: f64) -> f64 {
+    if x < 0.0 { return -x; };
+    return x;
+}
+
+fn __psa_abs_dyn(v: PsaVal) -> PsaVal {
+    if v.tag == 0 {
+        return __psa_box_int(__psa_abs_int(v.ipay));
+    };
+    if v.tag == 1 {
+        return __psa_box_float(__psa_abs_float(v.fpay));
+    };
+    panic(77052);
+}
+
+fn __psa_sum_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let n = __psa_list_len(v);
+    let total: i64 = 0;
+    let i: i64 = 0;
+    while i < n {
+        let e = __psa_list_get(v, i);
+        if e.tag != 0 { panic(77052); };
+        total = total + e.ipay;
+        i = i + 1;
+    }
+    return __psa_box_int(total);
+}
+
+fn __psa_min_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let n = __psa_list_len(v);
+    if n == 0 { panic(77052); };
+    let first = __psa_list_get(v, 0);
+    if first.tag != 0 { panic(77052); };
+    let best: i64 = first.ipay;
+    let i: i64 = 1;
+    while i < n {
+        let e = __psa_list_get(v, i);
+        if e.tag != 0 { panic(77052); };
+        if e.ipay < best { best = e.ipay; };
+        i = i + 1;
+    }
+    return __psa_box_int(best);
+}
+
+fn __psa_max_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let n = __psa_list_len(v);
+    if n == 0 { panic(77052); };
+    let first = __psa_list_get(v, 0);
+    if first.tag != 0 { panic(77052); };
+    let best: i64 = first.ipay;
+    let i: i64 = 1;
+    while i < n {
+        let e = __psa_list_get(v, i);
+        if e.tag != 0 { panic(77052); };
+        if e.ipay > best { best = e.ipay; };
+        i = i + 1;
+    }
+    return __psa_box_int(best);
+}
+
+fn __psa_reversed_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let out = __psa_list_new();
+    let n = __psa_list_len(v);
+    let i = n - 1;
+    while i >= 0 {
+        __psa_list_push(out, __psa_list_get(v, i));
+        i = i - 1;
+    }
+    return out;
+}
+
+fn __psa_sorted_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let out = __psa_list_new();
+    let n = __psa_list_len(v);
+    let i: i64 = 0;
+    while i < n {
+        __psa_list_push(out, __psa_list_get(v, i));
+        i = i + 1;
+    }
+    let j: i64 = 0;
+    while j < n {
+        let k: i64 = 0;
+        while k + 1 < n - j {
+            let a = __psa_list_get(out, k);
+            let b = __psa_list_get(out, k + 1);
+            if a.tag != 0 { panic(77052); };
+            if b.tag != 0 { panic(77052); };
+            if a.ipay > b.ipay {
+                __psa_list_set(out, k, b);
+                __psa_list_set(out, k + 1, a);
+            };
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    return out;
+}
+
+fn __psa_enumerate_dyn(v: PsaVal) -> PsaVal {
+    if v.tag != 4 { panic(77052); };
+    let out = __psa_list_new();
+    let n = __psa_list_len(v);
+    let i: i64 = 0;
+    while i < n {
+        let pair = __psa_list_new();
+        __psa_list_push(pair, __psa_box_int(i));
+        __psa_list_push(pair, __psa_list_get(v, i));
+        __psa_list_push(out, pair);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn __psa_zip_dyn(a: PsaVal, b: PsaVal) -> PsaVal {
+    if a.tag != 4 { panic(77052); };
+    if b.tag != 4 { panic(77052); };
+    let na = __psa_list_len(a);
+    let nb = __psa_list_len(b);
+    let n = na;
+    if nb < n { n = nb; };
+    let out = __psa_list_new();
+    let i: i64 = 0;
+    while i < n {
+        let pair = __psa_list_new();
+        __psa_list_push(pair, __psa_list_get(a, i));
+        __psa_list_push(pair, __psa_list_get(b, i));
+        __psa_list_push(out, pair);
+        i = i + 1;
+    }
+    return out;
 }
 
 "#;
