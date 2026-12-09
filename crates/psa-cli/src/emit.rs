@@ -14386,7 +14386,37 @@ impl Emitter {
                     return Err(eerr_ctx(ctx, line, "print() is a statement in v0.1, not an expression"));
                 }
                 if fname == "range" {
-                    return Err(eerr_ctx(ctx, line, "range() is only valid in a for loop header in v0.1"));
+                    // (clv) seg4: range() is a first-class
+                    // value. It materialises to a list
+                    // through a synthetic list comprehension,
+                    // the same path list(range(...)) already
+                    // uses (emit_builtin_call). 1-2 args are
+                    // supported by the comprehension's numeric
+                    // range path; a step (3 args) is refused
+                    // loudly here (no step support anywhere in
+                    // psa yet: for-range and comprehensions
+                    // reject it too).
+                    if !kwargs.is_empty() {
+                        return Err(eerr_ctx(ctx, line, "range() takes no keyword arguments in v1"));
+                    }
+                    if args.len() == 3 {
+                        return Err(eerr_ctx(ctx, line, "range() with a step is not supported in v1"));
+                    }
+                    if args.is_empty() || args.len() > 3 {
+                        return Err(eerr_ctx(ctx, line, "range() takes 1 or 2 arguments in v1"));
+                    }
+                    self.used_dyn = true;
+                    let comp = Expr::Comp {
+                        kind: CompKind::List,
+                        key: Box::new(Expr::Name("__psa_rx".to_string(), ExprSpan::synthetic())),
+                        value: None,
+                        clauses: vec![CompClause::For {
+                            var: "__psa_rx".to_string(),
+                            iter: e.clone(),
+                        }],
+                    };
+                    let lt = self.emit_comp(ctx, &comp, line)?;
+                    return Ok((lt, Ty::Dyn));
                 }
                 if fname == "len" {
                     if args.len() != 1 {
