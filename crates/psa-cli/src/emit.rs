@@ -11126,14 +11126,21 @@ impl Emitter {
                 line,
                 "internal error: a lambda reached emission without desugaring",
             )),
-            Expr::ListLit(_) => Err(eerr_ctx(ctx, 
-                line,
-                "list literals are only supported as an assignment value or a return value in v0.3",
-            )),
-            Expr::DictLit(_) => Err(eerr_ctx(ctx, 
-                line,
-                "dict literals are only supported as an assignment value or a return value in this slice",
-            )),
+            Expr::ListLit(_) => {
+                // Segment 1 (cliv): a list literal in a general
+                // expression position materialises as a dynamic
+                // value temp, the same machinery TupleLit/SetLit
+                // already use in this function.
+                let t = self.emit_container_temp(ctx, e, line)?;
+                Ok((t, Ty::Dyn))
+            }
+            Expr::DictLit(_) => {
+                // Segment 1 (cliv): same as ListLit above (E5050
+                // shares the arm; both go through the container
+                // temp helper).
+                let t = self.emit_container_temp(ctx, e, line)?;
+                Ok((t, Ty::Dyn))
+            }
             Expr::TupleLit(elems) => {
                 let t = self.emit_tuple_temp(ctx, elems, line)?;
                 Ok((t, Ty::Dyn))
@@ -14640,6 +14647,21 @@ impl Emitter {
                 if rt == Ty::Str && lt == Ty::Dyn {
                     if let Expr::Str(s) = &**r {
                         rc = self.emit_str_temp(ctx, s, line)?;
+                        rt = Ty::Dyn;
+                    }
+                }
+                // Segment 1 (clvi): two static string literals
+                // become dynamic string temps, so the comparison
+                // goes through the dynamic path (value equality
+                // via __psa_str_cmp) instead of SLA's native ==
+                // (reference equality: "x" == "x" is false).
+                // Non-literal Str pairs still fall through to
+                // emit_binop's loud refusal.
+                if lt == Ty::Str && rt == Ty::Str {
+                    if let (Expr::Str(ls), Expr::Str(rs)) = (&**l, &**r) {
+                        lc = self.emit_str_temp(ctx, ls, line)?;
+                        rc = self.emit_str_temp(ctx, rs, line)?;
+                        lt = Ty::Dyn;
                         rt = Ty::Dyn;
                     }
                 }
