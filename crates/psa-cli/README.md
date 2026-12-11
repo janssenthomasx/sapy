@@ -106,6 +106,14 @@ condition that would need setup before the loop is refused; putting
 that setup in a function lets it run at each check. This does not add
 static float or container truthiness, nor change other condition sites.
 
+Simple statements may share a logical line separated by `;`, with one
+optional final semicolon. In an existing one-line suite such as
+`if ready: print(1); print(2)`, both statements stay in the suite.
+A semicolon does not introduce a compound statement or an empty
+statement. Dedicated import and class-body syntax is unchanged, and a
+same-line statement after `return`, `break`, `continue` or `raise` is
+explicitly refused rather than emitted as unreachable target code.
+
 Function parameter and return annotations (`x: int`, `-> int`) also
 remain outside the subset; PSA infers types and ownership.
 

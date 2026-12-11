@@ -1,0 +1,2 @@
+print("é");
+if True: pass

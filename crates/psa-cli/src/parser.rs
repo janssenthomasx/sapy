@@ -130,6 +130,7 @@ fn tok_word(t: &Tok) -> String {
         Tok::LBrace => "`{`",
         Tok::RBrace => "`}`",
         Tok::Comma => "`,`",
+        Tok::Semicolon => "`;`",
         Tok::Colon => "`:`",
         Tok::Dot => "`.`",
         Tok::Plus => "`+`",
@@ -331,8 +332,7 @@ impl Parser {
                 let imp = self.parse_import()?;
                 prog.imports.push(imp);
             } else {
-                let s = self.parse_stmt()?;
-                prog.top.push(s);
+                self.parse_stmt_line(&mut prog.top)?;
             }
             self.skip_newlines();
         }
@@ -343,7 +343,7 @@ impl Parser {
     /// body may contain only method definitions and attribute
     /// assignments (`name = expr`); anything else is refused
     /// loudly. Nested class definitions never reach here: a
-    /// `class` token inside a block fails in parse_stmt.
+    /// `class` token inside a block fails in parse_stmt_line.
     fn parse_class(&mut self) -> Result<ClassDef, Diagnostic> {
         let line = self.line();
         let anchor = self.anchor();
@@ -526,8 +526,7 @@ impl Parser {
         Ok(Func { name, params, vararg, kwarg, is_async, body, line, anchor })
     }
 
-    /// After a colon: either an indented block or a single simple statement
-    /// on the same line (v0.1 supports the block form; one-liners too).
+    /// After a colon: an indented block or a line of simple statements.
     /// G-27: statement nesting shares the G-26 depth counter. Each
     /// indented block is one AST level: bump on entry, restore on exit
     /// (all paths, like parse_expr), so sibling blocks never
@@ -551,55 +550,50 @@ impl Parser {
     }
 
     fn parse_block_inner(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        let mut stmts = Vec::new();
         if matches!(self.peek(), Tok::Newline) {
             self.bump();
             self.expect(&Tok::Indent)?;
-            let mut stmts = Vec::new();
             while !matches!(self.peek(), Tok::Dedent | Tok::Eof) {
                 if matches!(self.peek(), Tok::Newline) {
                     self.bump();
                     continue;
                 }
-                stmts.push(self.parse_stmt()?);
+                self.parse_stmt_line(&mut stmts)?;
             }
             self.expect(&Tok::Dedent)?;
             if stmts.is_empty() {
                 return Err(perr_at(self.line(), self.anchor(), "empty block; use pass"));
             }
-            Ok(stmts)
         } else {
-            let s = self.parse_simple_stmt()?;
-            self.expect(&Tok::Newline)?;
-            Ok(vec![s])
+            self.parse_simple_line(&mut stmts)?;
         }
+        Ok(stmts)
     }
 
-    fn parse_stmt(&mut self) -> Result<Stmt, Diagnostic> {
+    fn parse_stmt_line(&mut self, out: &mut Vec<Stmt>) -> Result<(), Diagnostic> {
         // `match` is a soft keyword: a statement starting with
         // the identifier `match` is a match statement only when
         // a subject expression and a colon follow.
         if matches!(self.peek(), Tok::Ident(n) if n == "match") && self.looks_like_match() {
-            return self.parse_match();
+            out.push(self.parse_match()?);
+            return Ok(());
         }
-        match self.peek().clone() {
-            Tok::If => self.parse_if(),
-            Tok::Try => self.parse_try(),
-            Tok::With => self.parse_with(),
+        let stmt = match self.peek().clone() {
+            Tok::If => self.parse_if()?,
+            Tok::Try => self.parse_try()?,
+            Tok::With => self.parse_with()?,
             // D8: a def nested inside a function body. The
             // closure-conversion pass lifts it to a synthetic
             // top-level def; `async def` parses the same way
             // and is refused there (D8 v1).
-            Tok::Def => {
-                let f = self.parse_func(false)?;
-                Ok(Stmt::Def(f))
+            Tok::Def => Stmt::Def(self.parse_func(false)?),
+            Tok::Async => Stmt::Def(self.parse_func(true)?),
+            Tok::Import | Tok::From => {
+                return Err(perr_at(self.line(), self.anchor(),
+                    "import is only allowed at the top level of a module in v1 (D6)",
+                ));
             }
-            Tok::Async => {
-                let f = self.parse_func(true)?;
-                Ok(Stmt::Def(f))
-            }
-            Tok::Import | Tok::From => Err(perr_at(self.line(), self.anchor(),
-                "import is only allowed at the top level of a module in v1 (D6)",
-            )),
             Tok::While => {
                 let line = self.line();
                 let anchor = self.anchor();
@@ -608,15 +602,43 @@ impl Parser {
                 self.expect(&Tok::Colon)?;
                 let body = self.parse_block()?;
                 let els = self.parse_loop_else()?;
-                Ok(Stmt::While { cond, body, els, line, anchor })
+                Stmt::While { cond, body, els, line, anchor }
             }
-            Tok::For => self.parse_for(),
-            _ => {
-                let s = self.parse_simple_stmt()?;
-                self.expect(&Tok::Newline)?;
-                Ok(s)
+            Tok::For => self.parse_for()?,
+            _ => return self.parse_simple_line(out),
+        };
+        out.push(stmt);
+        Ok(())
+    }
+
+    /// A semicolon joins simple statements on the same logical line.
+    /// Append them to the current suite, keeping each original anchor.
+    fn parse_simple_line(&mut self, out: &mut Vec<Stmt>) -> Result<(), Diagnostic> {
+        let mut terminated = false;
+        loop {
+            let stmt = self.parse_simple_stmt()?;
+            if terminated {
+                let anchor = stmt.anchor();
+                return Err(perr_at(anchor.line, anchor,
+                    "a statement after return, break, continue, or raise on the same line is not supported",
+                ));
+            }
+            terminated = matches!(&stmt,
+                Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Raise { .. });
+            out.push(stmt);
+            if !matches!(self.peek(), Tok::Semicolon) {
+                break;
+            }
+            self.bump();
+            if matches!(self.peek(), Tok::Newline) {
+                break;
             }
         }
+        self.expect(&Tok::Newline)
+    }
+
+    fn at_simple_stmt_end(&self) -> bool {
+        matches!(self.peek(), Tok::Newline | Tok::Semicolon)
     }
 
     fn parse_if(&mut self) -> Result<Stmt, Diagnostic> {
@@ -1190,7 +1212,7 @@ impl Parser {
         match self.peek().clone() {
             Tok::Yield => {
                 self.bump();
-                if matches!(self.peek(), Tok::Newline) {
+                if self.at_simple_stmt_end() {
                     Ok(Stmt::Yield { value: None, line, anchor })
                 } else {
                     let v = self.parse_expr()?;
@@ -1199,7 +1221,7 @@ impl Parser {
             }
             Tok::Raise => {
                 self.bump();
-                if matches!(self.peek(), Tok::Newline) {
+                if self.at_simple_stmt_end() {
                     Ok(Stmt::Raise { value: None, line, anchor })
                 } else {
                     let v = self.parse_expr()?;
@@ -1213,7 +1235,7 @@ impl Parser {
             }
             Tok::Return => {
                 self.bump();
-                if matches!(self.peek(), Tok::Newline) {
+                if self.at_simple_stmt_end() {
                     Ok(Stmt::Return { value: None, line, anchor })
                 } else {
                     let v = self.parse_expr()?;
@@ -1222,7 +1244,7 @@ impl Parser {
                         let mut elems = vec![v];
                         while matches!(self.peek(), Tok::Comma) {
                             self.bump();
-                            if matches!(self.peek(), Tok::Newline) {
+                            if self.at_simple_stmt_end() {
                                 break;
                             }
                             elems.push(self.parse_expr()?);
@@ -1544,7 +1566,7 @@ impl Parser {
                             let mut elems = vec![value];
                             while matches!(self.peek(), Tok::Comma) {
                                 self.bump();
-                                if matches!(self.peek(), Tok::Newline) {
+                                if self.at_simple_stmt_end() {
                                     break;
                                 }
                                 elems.push(self.parse_expr()?);
@@ -2658,6 +2680,36 @@ mod tests {
         };
         assert!(kwargs.is_empty());
         assert!(matches!(args.as_slice(), [Expr::TupleLit(elems)] if matches!(elems.as_slice(), [Expr::Int(1)])));
+    }
+
+    #[test]
+    fn semicolon_statements_keep_original_anchors() {
+        let prog = parse_src("n = 1; print(n); # end\n").unwrap();
+        assert_eq!(prog.top.len(), 2);
+        let first = prog.top[0].anchor();
+        let second = prog.top[1].anchor();
+        assert_eq!((first.line, first.col, second.line, second.col), (1, 1, 1, 8));
+    }
+
+    #[test]
+    fn semicolon_statements_stay_in_the_inline_arm() {
+        let s = "if 0: print(1); print(2);\nelse: print(3); print(4)\nprint(5)\n";
+        let prog = parse_src(s).unwrap();
+        assert_eq!(prog.top.len(), 2);
+        let Stmt::If { arms, els, .. } = &prog.top[0] else {
+            panic!("expected an if statement");
+        };
+        assert_eq!(arms[0].1.len(), 2);
+        assert_eq!(els.as_ref().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn final_semicolon_preserves_tuple_and_bare_returns() {
+        let prog = parse_src("def one(): return 1,;\ndef none(): return;").unwrap();
+        assert!(matches!(prog.funcs[0].body.as_slice(),
+            [Stmt::Return { value: Some(Expr::TupleLit(elems)), .. }]
+            if matches!(elems.as_slice(), [Expr::Int(1)])));
+        assert!(matches!(prog.funcs[1].body.as_slice(), [Stmt::Return { value: None, .. }]));
     }
 
     /// G-27: the depth tests parse ~257 nesting levels. The debug

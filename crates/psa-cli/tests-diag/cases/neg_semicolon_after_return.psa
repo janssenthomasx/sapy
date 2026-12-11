@@ -1,0 +1,2 @@
+def f(): return 1; print(9)
+print(f())

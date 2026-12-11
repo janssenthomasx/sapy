@@ -86,6 +86,7 @@ pub enum Tok {
     LBrace,
     RBrace,
     Comma,
+    Semicolon,
     Colon,
     Dot,
     Plus,
@@ -550,6 +551,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 b',' => {
                     pos += 1;
                     out.push(Token { tok: Tok::Comma, line: tok_line, col: tok_col, col_byte: tok_col_byte });
+                }
+                b';' => {
+                    pos += 1;
+                    out.push(Token { tok: Tok::Semicolon, line: tok_line, col: tok_col, col_byte: tok_col_byte });
                 }
                 b':' => {
                     if peek(bytes, pos, b'=') {
