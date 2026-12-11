@@ -22,10 +22,8 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
 
 ## What is covered
 
-- `cases.txt`: 13 compile-time codes (PSA-E1001, E1002, L012,
-  P001, P054, E3018, E3010, E3016, E3017, E2053, E2032,
-  E5069, E1021). Each has a negative case in `cases/neg_*.psa`
-  that must be rejected at emit level with exactly that code
+- `cases.txt`: each row names a negative case in `cases/neg_*.psa`
+  that must be rejected by `psa emit` with exactly that code
   in text AND JSON form. The JSON form is checked against the
   design §4.2 schema (code / rule / kind / non-empty sites
   with line+role / message) plus, since batch 2, a non-empty
@@ -34,6 +32,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   pin both sites with their roles, in order); the text form
   must carry a `hint:` line. A legal twin `cases/ok_*.psa`
   must emit cleanly (rc=0, empty stderr) in both formats.
+  Computed comparison chains pin P054 for identity/membership,
+  E2080 for unsupported operand types, E2081 for setup or ownership
+  constraints, and E2082 for exception wrappers. The historical
+  `reject_chain_call.psa` is now a legal scalar comparison.
   The builtin cases distinguish `abs()` arity, keywords and operand
   type, and a stepped `range()` in value position. Their JSON sites
   point to the call. A one- or two-argument range can now be bound
@@ -69,13 +71,12 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   pins the code and the exact site (line + role, column where
   known) with the same text+JSON assertions as cases.txt, and
   each has a legal twin.
-- `corpus_cases.txt` (batch 2): the bench corpus' eight
+- `corpus_cases.txt` (batch 2): the bench corpus'
   compile-time rejects (PSA_CORPUS, default
   /media/vdb/psa-bench/corpus; section skipped with a note
   when the corpus is absent) pinned against the corpus files
   themselves with the same text+JSON assertions, plus the
-  four historical reject_* names re-judged legal in the
-  batch-2 audit (KNOWN-GAPS.md) pinned as clean emits.
+  historical reject_* names re-judged legal pinned as clean emits.
 - `runtime_cases.txt` (batch 2): runtime negatives pinned at
   the design §7.2 fallback level — emit succeeds, the emitted
   program / runtime module carries panic(<code>) at the

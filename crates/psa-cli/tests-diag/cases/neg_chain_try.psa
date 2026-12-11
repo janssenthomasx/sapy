@@ -1,0 +1,7 @@
+def f():
+    return 2
+
+try:
+    print(1 < f() < 3)
+except ValueError:
+    print(0)

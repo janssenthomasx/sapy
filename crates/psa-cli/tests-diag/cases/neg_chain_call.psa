@@ -1,4 +1,4 @@
 def f():
     return 2
 
-print(1 < f() < 3)
+print(1 < f() in [2])

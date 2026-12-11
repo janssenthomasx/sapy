@@ -1563,15 +1563,14 @@ fn stmt_anchor(stmt: &Stmt) -> SourceAnchor {
     stmt.anchor()
 }
 
-/// P0b span carriers: only `Name` / `Call` / `Index` / `Attr` carry
-/// their own span; every other variant falls back to the enclosing
-/// statement's anchor (see the `Expr` docs in ast.rs). Returns the
-/// span's start anchor, or `None`.
+/// A position carried by the expression itself, or None for the
+/// enclosing statement fallback (see the Expr docs in ast.rs).
 fn expr_span_start(e: &Expr) -> Option<SourceAnchor> {
     match e {
         Expr::Name(_, s) | Expr::Call(_, _, _, s) | Expr::Index(_, _, s) | Expr::Attr(_, _, s) => {
             Some(s.start)
         }
+        Expr::CompareChain { anchor, .. } => Some(*anchor),
         _ => None,
     }
 }
@@ -1941,6 +1940,11 @@ fn collect_names(e: &Expr, out: &mut Vec<String>) {
         Expr::Bin(a, _, b) => {
             collect_names(a, out);
             collect_names(b, out);
+        }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                collect_names(operand, out);
+            }
         }
         Expr::Unary(_, a) => collect_names(a, out),
         Expr::Walrus { value, .. } => {
@@ -2695,6 +2699,12 @@ fn scan_expr(
             scan_expr(a, conv, cb)?;
             scan_expr(b, conv, cb)
         }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                scan_expr(operand, conv, cb)?;
+            }
+            Ok(())
+        }
         Expr::Unary(_, a) => scan_expr(a, conv, cb),
         Expr::Call(f, args, kwargs, _) => {
             scan_expr(f, conv, cb)?;
@@ -2907,6 +2917,11 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Bin(a, _, b) => {
             walk_expr(a, f);
             walk_expr(b, f);
+        }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                walk_expr(operand, f);
+            }
         }
         Expr::Unary(_, a) => walk_expr(a, f),
         Expr::Call(c, args, kwargs, _) => {
@@ -4230,6 +4245,12 @@ impl<'a> Rw<'a> {
                 op,
                 Box::new(self.rewrite_expr(*b, pre)?),
             ),
+            Expr::CompareChain { operands, ops, anchor } => Expr::CompareChain {
+                operands: operands.into_iter().map(|e| self.rewrite_expr(e, pre))
+                    .collect::<Result<_, _>>()?,
+                ops,
+                anchor,
+            },
             Expr::Unary(op, a) => Expr::Unary(op, Box::new(self.rewrite_expr(*a, pre)?)),
             Expr::Call(f, args, kwargs, span) => {
                 let f2 = self.rewrite_expr(*f, pre)?;
@@ -9956,7 +9977,7 @@ impl Emitter {
                 .rev()
                 .find(|(name, _, _)| name == n)
                 .map(|(_, t, _)| *t),
-            Expr::Unary(UnOp::Not, _) => Some(Ty::Bool),
+            Expr::CompareChain { .. } | Expr::Unary(UnOp::Not, _) => Some(Ty::Bool),
             Expr::Unary(_, inner) => self.fstr_field_ty(ctx, inner),
             Expr::Bin(l, op, r) => match op {
                 BinOp::Eq
@@ -15014,6 +15035,9 @@ impl Emitter {
                     Ok((call, ret))
                 }
             }
+            Expr::CompareChain { operands, ops, anchor } => {
+                self.emit_compare_chain(ctx, operands, ops, *anchor)
+            }
             Expr::Bin(l, op, r) => {
                 if *op == BinOp::Pow {
                     return self.emit_pow(ctx, l, r, line);
@@ -15028,7 +15052,9 @@ impl Emitter {
                     // static, its lines are spliced back in order;
                     // if either side is dynamic, they land inside
                     // the branch that actually evaluates it.
+                    let left_start = ctx.out.text.len();
                     let (lc, mut lt) = self.emit_expr(ctx, l, line)?;
+                    let left_has_setup = ctx.out.text.len() != left_start;
                     let saved_out = std::mem::take(&mut ctx.out);
                     let r_res = self.emit_expr(ctx, r, line);
                     let mut r_lines = std::mem::replace(&mut ctx.out, saved_out);
@@ -15068,6 +15094,22 @@ impl Emitter {
                             ctx.indent -= 1;
                             ctx.line("};");
                             return Ok((name, Ty::Bool));
+                        }
+                        if ctx.in_while_cond && lt == Ty::Bool && rt == Ty::Bool
+                            && (expr_has_compare_chain(l) || expr_has_compare_chain(r))
+                        {
+                            if left_has_setup || !r_lines.text.is_empty() {
+                                return Err(eerr_ctx(ctx, line, "a while condition combining a computed comparison chain with statement setup is not supported"));
+                            }
+                            // The old while-only fallback uses eager SLA
+                            // &&/||. Keep the new chain site short-circuited
+                            // even under an enclosing boolean operator.
+                            let code = if *op == BinOp::And {
+                                format!("(if {} {{ {} }} else {{ false }})", lc, rc)
+                            } else {
+                                format!("(if {} {{ true }} else {{ {} }})", lc, rc)
+                            };
+                            return Ok((code, Ty::Bool));
                         }
                         ctx.out.append_writer(r_lines);
                         return self.emit_binop(ctx, lc, lt, *op, rc, rt, line);
@@ -15502,6 +15544,79 @@ impl Emitter {
         Ok((format!("{}({}, {})", dyn_fn, lc, rc), Ty::Dyn))
     }
 
+    fn emit_compare_chain(
+        &mut self,
+        ctx: &mut Ctx,
+        operands: &[Expr],
+        ops: &[BinOp],
+        anchor: SourceAnchor,
+    ) -> Result<(String, Ty), Diagnostic> {
+        if !ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0 {
+            return Err(eerr_at(Some(anchor), "computed comparison chains inside exception wrappers are not supported"));
+        }
+
+        // The expression can sit in a call argument, a branch, or a
+        // loop condition. Each operand must lower in that position
+        // without statements/bindings in an enclosing scope or an
+        // ownership move that a later (skipped) link might not take.
+        let mut codes = Vec::with_capacity(operands.len());
+        let mut ty = None;
+        let vars = ctx.vars.clone();
+        let sizes = (ctx.out.text.len(), ctx.prologue.text.len());
+        for operand in operands {
+            let mut writes_binding = false;
+            walk_expr(operand, &mut |e| {
+                writes_binding |= matches!(e, Expr::Walrus { .. } | Expr::CellSet(..));
+            });
+            if writes_binding {
+                return Err(eerr_at(Some(anchor), "computed comparison chain operands cannot bind names or require statement setup or ownership moves"));
+            }
+            let (value, t) = self.emit_expr(ctx, operand, anchor.line)?;
+            if !t.is_scalar() || ty.is_some_and(|first| first != t) {
+                return Err(eerr_at(Some(anchor), "computed comparison chains require operands of the same known scalar type"));
+            }
+            if (ctx.out.text.len(), ctx.prologue.text.len()) != sizes || ctx.vars != vars {
+                return Err(eerr_at(Some(anchor), "computed comparison chain operands cannot bind names or require statement setup or ownership moves"));
+            }
+            ty = Some(t);
+            codes.push(value);
+        }
+        let ty = ty.expect("comparison chain has operands");
+        if ty == Ty::Bool && ops.iter().any(|op| !matches!(op, BinOp::Eq | BinOp::NotEq)) {
+            return Err(eerr_at(Some(anchor), "computed comparison chains on bools support only equality and inequality"));
+        }
+
+        let (left, right, ok) = loop {
+            ctx.tmp += 1;
+            let left = format!("__psa_cmp_left_{}", ctx.tmp);
+            let right = format!("__psa_cmp_right_{}", ctx.tmp);
+            let ok = format!("__psa_cmp_ok_{}", ctx.tmp);
+            if [&left, &right, &ok].into_iter().all(|n| {
+                ctx.lookup(n).is_none() && !self.defs.contains_key(n)
+            }) {
+                break (left, right, ok);
+            }
+        };
+        let init = if ty == Ty::Int { "0i64" } else { ty.default_lit() };
+        let mut code = format!(
+            "(if true {{ let {left}: {} = {init}; {left} = {}; let {right}: {} = {init}; {right} = {}; let {ok}: bool = false; ",
+            ty.sla(), codes[0], ty.sla(), codes[1],
+        );
+        for (i, &op) in ops.iter().enumerate() {
+            let (cmp, _) = self.emit_binop(ctx, left.clone(), ty, op, right.clone(), ty, anchor.line)?;
+            if i == 0 {
+                code.push_str(&format!("{ok} = {cmp}; "));
+            } else {
+                code.push_str(&format!(
+                    "if {ok} {{ {left} = {right}; {right} = {}; {ok} = {cmp}; }}; ",
+                    codes[i + 1],
+                ));
+            }
+        }
+        code.push_str(&format!("{ok} }} else {{ false }})"));
+        Ok((code, Ty::Bool))
+    }
+
     fn emit_binop(
         &mut self,
         ctx: &Ctx,
@@ -15768,6 +15883,9 @@ fn param_usage(em: &Emitter, def: &Func, param: &str, visiting: &mut Vec<(String
             }
             Expr::Bin(l, _, r) => {
                 expr_consumes(em, l, param, visiting) || expr_consumes(em, r, param, visiting)
+            }
+            Expr::CompareChain { operands, .. } => {
+                operands.iter().any(|operand| expr_consumes(em, operand, param, visiting))
             }
             Expr::Unary(_, i) => expr_consumes(em, i, param, visiting),
             Expr::Index(base, idx, _) => {
@@ -16170,6 +16288,7 @@ fn def_calls(stmts: &[Stmt], name: &str) -> bool {
                     || kwargs.iter().any(|(_, v)| expr_calls(v, name))
             }
             Expr::Bin(l, _, r) => expr_calls(l, name) || expr_calls(r, name),
+            Expr::CompareChain { operands, .. } => operands.iter().any(|e| expr_calls(e, name)),
             Expr::Unary(_, i) => expr_calls(i, name),
             _ => false,
         }
@@ -16257,6 +16376,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Name(n, _) => n == name,
         Expr::Bin(a, _, b) => expr_mentions(a, name) || expr_mentions(b, name),
+        Expr::CompareChain { operands, .. } => operands.iter().any(|e| expr_mentions(e, name)),
         Expr::Unary(_, a) => expr_mentions(a, name),
         Expr::Call(f, args, kwargs, _) => {
             expr_mentions(f, name)
@@ -16317,8 +16437,15 @@ fn direct_arg_has_setup(e: &Expr) -> bool {
     matches!(e, Expr::IfExp { .. } | Expr::Walrus { .. })
 }
 
+fn expr_has_compare_chain(e: &Expr) -> bool {
+    let mut found = false;
+    walk_expr(e, &mut |e| found |= matches!(e, Expr::CompareChain { .. }));
+    found
+}
+
 fn expr_has_call(e: &Expr) -> bool {
     match e {
+        Expr::CompareChain { operands, .. } => operands.iter().any(expr_has_call),
         Expr::Call(..) | Expr::MethodCall { .. } => true,
         Expr::Bin(a, op, b) => {
             matches!(
@@ -16379,6 +16506,7 @@ fn expr_contains_walrus(e: &Expr) -> bool {
     match e {
         Expr::Walrus { .. } => true,
         Expr::Bin(a, _, b) => expr_contains_walrus(a) || expr_contains_walrus(b),
+        Expr::CompareChain { operands, .. } => operands.iter().any(expr_contains_walrus),
         Expr::Unary(_, a) => expr_contains_walrus(a),
         Expr::Call(f, args, kwargs, _) => {
             expr_contains_walrus(f)
@@ -16433,6 +16561,7 @@ fn expr_contains_cellset(e: &Expr) -> bool {
     match e {
         Expr::CellSet(..) => true,
         Expr::Bin(a, _, b) => expr_contains_cellset(a) || expr_contains_cellset(b),
+        Expr::CompareChain { operands, .. } => operands.iter().any(expr_contains_cellset),
         Expr::Unary(_, a) => expr_contains_cellset(a),
         Expr::Call(f, args, kwargs, _) => {
             expr_contains_cellset(f)
@@ -16508,6 +16637,11 @@ fn collect_walrus_targets(e: &Expr, out: &mut Vec<String>) {
         Expr::Bin(a, _, b) => {
             collect_walrus_targets(a, out);
             collect_walrus_targets(b, out);
+        }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                collect_walrus_targets(operand, out);
+            }
         }
         Expr::Unary(_, a) => collect_walrus_targets(a, out),
         Expr::Call(f, args, kwargs, _) => {

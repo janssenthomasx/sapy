@@ -1,0 +1,6 @@
+def size(xs):
+    return len(xs)
+
+data = [2]
+print(0 < size(data) < 3)
+print(len(data))

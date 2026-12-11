@@ -1,0 +1,5 @@
+def f():
+    return 2
+
+data = {1: 3}
+print(1 < f() < data[1])

@@ -1,0 +1,5 @@
+def f():
+    return 2
+
+x = f() if True else 99
+print(1 < x < 3)

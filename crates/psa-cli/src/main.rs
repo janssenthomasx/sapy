@@ -1217,6 +1217,11 @@ fn collect_expr_walrus(e: &ast::Expr, out: &mut std::collections::HashSet<String
             collect_expr_walrus(a, out);
             collect_expr_walrus(b, out);
         }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                collect_expr_walrus(operand, out);
+            }
+        }
         Expr::Unary(_, a) => collect_expr_walrus(a, out),
         Expr::Call(f, args, kwargs, _) => {
             collect_expr_walrus(f, out);
@@ -1707,6 +1712,11 @@ fn rename_expr(
             rename_expr(a, key, def_names, attrs, shadow);
             rename_expr(b, key, def_names, attrs, shadow);
         }
+        Expr::CompareChain { operands, .. } => {
+            for operand in operands {
+                rename_expr(operand, key, def_names, attrs, shadow);
+            }
+        }
         Expr::Unary(_, a) => rename_expr(a, key, def_names, attrs, shadow),
         Expr::Call(f, args, kwargs, _) => {
             rename_expr(f, key, def_names, attrs, shadow);
@@ -2027,9 +2037,8 @@ fn stamp_source_stmts(stmts: &mut [ast::Stmt], source: u16) {
 }
 
 /// Re-stamp every span inside an expression to `source` (P0b).
-/// Only `Name` / `Call` / `Index` / `Attr` carry spans; the rest
-/// is pure recursion into children (their positions, if ever
-/// needed, come from the enclosing statement's anchor).
+/// Stamp each expression span (or start anchor) and recurse into
+/// its children. Unspanned children use the enclosing statement.
 /// Source stamping inside f-string replacement fields, including
 /// fields nested inside a format spec (fstring batch:
 /// FStrPart::Field replaced the old FStrPart::Expr).
@@ -2053,6 +2062,12 @@ fn stamp_source_expr(e: &mut ast::Expr, source: u16) {
         Expr::Bin(a, _, b) => {
             stamp_source_expr(a, source);
             stamp_source_expr(b, source);
+        }
+        Expr::CompareChain { operands, anchor, .. } => {
+            anchor.source = source;
+            for operand in operands {
+                stamp_source_expr(operand, source);
+            }
         }
         Expr::Unary(_, a) => stamp_source_expr(a, source),
         Expr::Call(f, args, kwargs, span) => {

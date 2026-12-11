@@ -10,9 +10,9 @@
 # also carry a non-empty hint and exactly the pinned sites
 # (line + role, in order) from the cases.txt site-spec column,
 # and the text form must carry a `hint:` line. Batch 2 adds:
-#   - corpus_cases.txt: the bench corpus' eight compile-time
+#   - corpus_cases.txt: the bench corpus' compile-time
 #     rejects pinned against the corpus files themselves, plus
-#     the four historical reject_* names re-judged legal in the
+#     historical reject_* names re-judged legal in the
 #     batch-2 audit (KNOWN-GAPS.md) pinned as clean emits;
 #   - runtime_cases.txt: runtime negatives (exc2_uncaught,
 #     t_argparse_bad, static int overflow, argparse no-args)

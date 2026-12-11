@@ -4,7 +4,6 @@
 # neg|<file>|<code>|<kind>|<site-spec> -- compile-time rejects:
 # must be refused with exactly this diagnostic (text + JSON,
 # hint required, sites pinned).
-neg|reject_chain_call.psa|PSA-P054|parse|4:found-token
 neg|reject_d3_missing_arg.psa|PSA-E3010|emit|4:error
 neg|reject_d3_multi_value.psa|PSA-E3017|emit|4:error
 neg|reject_d3_nonliteral_default.psa|PSA-E2053|emit|7:error
@@ -21,3 +20,5 @@ legal|reject_d3_lambda_capture.psa
 legal|reject_dyn_multiprint.psa
 legal|reject_fstr_spec.psa
 legal|reject_fstr_value.psa
+# Computed middle with statically known int operands (P22).
+legal|reject_chain_call.psa

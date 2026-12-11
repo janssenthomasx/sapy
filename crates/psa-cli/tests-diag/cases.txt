@@ -24,7 +24,15 @@ neg staged_positional_dynamic PSA-E2076 emit          8:7:error
 neg multi_value        PSA-E3017      emit           4:7:error
 neg nonliteral_default PSA-E2053      emit           7:7:error
 neg undefined_var      PSA-E1021      emit           1:7:error
-neg chain_call         PSA-P054       parse          4:found-token
+neg chain_call         PSA-P054       parse          4:21:found-token
+neg chain_mixed_types  PSA-E2080      emit           4:7:error
+neg chain_dynamic      PSA-E2080      emit           5:7:error
+neg chain_bool_order   PSA-E2080      emit           4:7:error
+neg chain_walrus       PSA-E2081      emit           5:7:error
+neg chain_setup        PSA-E2081      emit           4:7:error
+neg chain_move         PSA-E2081      emit           6:7:error
+neg chain_while_setup  PSA-E2081      emit           5:1:error
+neg chain_try          PSA-E2082      emit           5:11:error
 neg dyn_rebind         PSA-E2032      emit           7:1:error
 neg powexp             PSA-E5069      emit           2:1:error
 neg deep_nest        PSA-P064      parse          1:261:found-token

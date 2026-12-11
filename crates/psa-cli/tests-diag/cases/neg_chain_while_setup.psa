@@ -1,0 +1,6 @@
+def f():
+    return 2
+
+settings = {"run": False}
+while bool(settings["run"]) and 1 < f() < 3:
+    break

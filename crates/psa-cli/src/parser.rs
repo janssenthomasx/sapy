@@ -1767,6 +1767,7 @@ impl Parser {
     }
 
     fn parse_cmp(&mut self) -> Result<Expr, Diagnostic> {
+        let start = self.anchor();
         let mut operands = vec![self.parse_bitor()?];
         let mut ops: Vec<BinOp> = Vec::new();
         loop {
@@ -1806,16 +1807,18 @@ impl Parser {
         if ops.is_empty() {
             return Ok(operands.pop().unwrap());
         }
-        // Chained comparison: `a < b < c` == `(a < b) and (b < c)`, with
-        // the middle operands evaluated once in Python. psa evaluates
-        // pure operands twice instead (same result); a middle operand
-        // with side effects cannot be duplicated — reject it loudly.
-        for mid in &operands[1..operands.len() - 1] {
-            if !duplicable(mid) {
+        // Preserve the existing lowering for chains whose middle
+        // operands are duplicable. A computed middle stays as a
+        // single AST node and must be captured at the expression site.
+        if operands[1..operands.len() - 1].iter().any(|mid| !duplicable(mid)) {
+            if ops.iter().any(|op| matches!(op, BinOp::In | BinOp::NotIn | BinOp::Is | BinOp::IsNot)) {
                 return Err(perr_at(self.line(), self.anchor(),
-                    "chained comparison with a call or computed value in the middle is not supported in D0 (it would be evaluated twice); bind it to a variable first",
+                    "a chained identity or membership comparison with a computed middle operand is not supported",
                 ));
             }
+            // Field-relative columns are not source columns.
+            let anchor = self.fstr_line.map_or(start, |line| SourceAnchor::at(line, 0, None));
+            return Ok(Expr::CompareChain { operands, ops, anchor });
         }
         let mut acc: Option<Expr> = None;
         for i in 0..ops.len() {
@@ -2680,6 +2683,19 @@ mod tests {
         };
         assert!(kwargs.is_empty());
         assert!(matches!(args.as_slice(), [Expr::TupleLit(elems)] if matches!(elems.as_slice(), [Expr::Int(1)])));
+    }
+
+    #[test]
+    fn computed_comparison_chain_stores_each_operand_and_start_once() {
+        let prog = parse_src("flag = (0 < observe(2) <= 4 != 5)\n").unwrap();
+        let Stmt::Assign { value: Expr::CompareChain { operands, ops, anchor }, .. } = &prog.top[0] else {
+            panic!("expected one computed comparison chain");
+        };
+        assert!(matches!(operands.as_slice(),
+            [Expr::Int(0), Expr::Call(_, args, _, _), Expr::Int(4), Expr::Int(5)]
+            if matches!(args.as_slice(), [Expr::Int(2)])));
+        assert_eq!(ops.as_slice(), &[BinOp::Lt, BinOp::LtEq, BinOp::NotEq]);
+        assert_eq!((anchor.line, anchor.col), (1, 9));
     }
 
     #[test]

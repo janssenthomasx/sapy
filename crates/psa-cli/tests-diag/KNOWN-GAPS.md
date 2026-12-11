@@ -77,6 +77,10 @@ Batch 2 should audit each of the five: either the frontend grows
 the check (as for E5002 above) or the example's "reject" status
 needs re-judging at the level that actually refuses it.
 
+P22 reclassifies the historical `reject_chain_call.psa` as supported:
+its computed middle and both neighbors are statically known ints.
+P054 still refuses computed middles in identity/membership chains.
+
 ## Design-doc wording tension: JSON `sites` for position-less diagnostics
 
 ERROR-FORMAT-DESIGN.md §4.2 marks `sites` as required with "at

@@ -227,9 +227,9 @@ pub enum CompClause {
 
 /// Expression positions (P0b, design §3.2).
 ///
-/// FALLBACK RULE: only `Name`, `Call`, `Index` and `Attr` carry their
-/// own span. Every other variant carries no position of its own;
-/// a consumer that needs a position for one MUST use the enclosing
+/// FALLBACK RULE: only `Name`, `Call`, `Index`, `Attr` and `CompareChain`
+/// carry their own position (the chain has only a start anchor). Every
+/// other variant falls back to the enclosing
 /// statement's anchor (`Stmt::anchor`, precision statement-level)
 /// and MUST NOT invent a column for it. `Lambda` keeps its legacy
 /// `line` field only; its body expressions carry their own spans.
@@ -262,6 +262,9 @@ pub enum Expr {
     /// if/while/comprehension-if/match-guard position.
     Walrus { name: String, value: Box<Expr> },
     Bin(Box<Expr>, BinOp, Box<Expr>),
+    /// An effectful comparison chain. Each operand occurs once in the
+    /// tree; ops[i] compares operands[i] and operands[i + 1].
+    CompareChain { operands: Vec<Expr>, ops: Vec<BinOp>, anchor: SourceAnchor },
     Unary(UnOp, Box<Expr>),
     /// Call: callee, positional args, keyword args (D3). Binding
     /// (positionals in order, then keywords by parameter name,

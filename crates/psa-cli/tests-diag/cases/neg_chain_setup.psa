@@ -1,0 +1,4 @@
+def f():
+    return 2
+
+print(1 < (f() if True else 99) < 3)

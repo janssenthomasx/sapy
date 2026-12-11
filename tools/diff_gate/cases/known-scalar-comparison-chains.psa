@@ -1,0 +1,74 @@
+def heard(x):
+    print(x)
+    return x
+
+def heard_float(x):
+    print(x)
+    return x
+
+def heard_bool(x):
+    print(x)
+    return x
+
+def gate_after(digit, gate):
+    print(digit)
+    return gate
+
+def gate_before(gate, digit):
+    print(digit)
+    return gate
+
+# Left-to-right, once per operand, with mixed *operators*.
+__psa_cmp_left_1 = 1
+print(__psa_cmp_left_1 < heard(2) <= heard(3) != heard(4))
+print(__psa_cmp_left_1)
+print(heard(5) < heard(2) < heard(99))
+print(heard(1) < heard(3) < heard(2) < heard(99))
+print(heard(4) >= heard(3) > heard(2) == heard(2))
+print(0 < (heard(2) + 1) < 5)
+print(heard_float(1.5) < heard_float(2.5) <= heard_float(2.5))
+print(heard_float(2.5) < heard_float(1.5) < heard_float(99.5))
+print(heard_bool(True) == heard_bool(True) != heard_bool(False))
+print(heard_bool(False) == heard_bool(True) == heard_bool(False))
+print(False == (heard(0) < heard(2) < heard(1)) == (True != False))
+
+# The chain is expression-local under enclosing branches and calls.
+print(False and heard(1) < heard(99) < heard(100))
+print(True or heard(1) < heard(99) < heard(100))
+print(not (heard(3) < heard(2) < heard(99)))
+if (
+    0 < heard(2)
+    < 3
+):
+    print(7)
+print(gate_before(digit=heard(20), gate=heard(1) < heard(2) < heard(3)))
+print(gate_before(heard(1) < heard(2) < heard(3), heard(20) if True else heard(99)))
+print(gate_after(heard(20), heard(1) < heard(2) < heard(3)))
+
+# Check the whole chain each time through while; preserve outer short-circuit.
+i = 1
+while 0 < heard(i) < 3:
+    print(10 + i)
+    i = i + 1
+else:
+    print(30)
+enabled = False
+while enabled and 0 < heard(99) < 3:
+    print(99)
+flag = True
+while flag or 0 < heard(0) < 3:
+    print(50)
+    flag = False
+
+# Ordinary returns, borrowed lists, and field formatting consume the Bool result.
+def bounded(x):
+    return 0 < heard(x) < 3
+
+def size(xs):
+    return len(xs)
+
+print(bounded(2))
+xs = [1, 2]
+print(0 < size(xs) < 3)
+print(len(xs))
+print(f"chain {0 < heard(2) < 3}")

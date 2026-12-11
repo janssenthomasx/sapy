@@ -190,8 +190,7 @@ compound expressions and does not change the while-condition rules.
   exponent or any float operand goes through sa_std `sa_math_pow`;
   a non-literal int exponent is a loud error — its Python result
   type depends on the exponent's sign), bitwise `& | ^ ~ << >>`,
-  chained comparisons (`a < b < c`; middle operands must be pure —
-  a call in the middle is a loud error), conditional expressions
+  chained comparisons (`a < b < c`), conditional expressions
   (`x if c else y`, nestable; not in `while` conditions, where the
   materialised temp would only be computed once), and f-strings as
   the sole `print()` argument (interpolated ints and string
@@ -200,7 +199,14 @@ compound expressions and does not change the while-condition rules.
   error until the D2 string runtime). All augmented-assignment
   forms (`//=`, `**=`, `&=`, ...) work through the same operators.
   `examples/d0.psa` runs end-to-end and its output matches CPython
-  byte for byte.
+  byte for byte. A chain with a computed middle operand, such as
+  `0 < measure() <= 10`, evaluates each operand once from left to right
+  and skips later operands after a false link. In this path, operands
+  must all be known ints, all known floats, or all known bools (only
+  `==` and `!=` for bools). Dynamic or mixed-type operands, identity
+  and membership links, setup that needs an enclosing statement,
+  name-binding/ownership moves, and exception-wrapper contexts remain
+  outside this path; the older lowering for duplicable middles stays.
 
 - D1 (v0.5, the scalar dynamic layer): a variable or function whose
   type cannot be pinned to one scalar — mixed return branches, a
