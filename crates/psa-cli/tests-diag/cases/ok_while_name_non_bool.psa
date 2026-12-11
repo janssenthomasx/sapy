@@ -1,0 +1,4 @@
+flag = True
+while flag:
+    print(7)
+    break

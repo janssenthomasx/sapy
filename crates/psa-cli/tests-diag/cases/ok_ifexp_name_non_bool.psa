@@ -1,0 +1,3 @@
+flag = True
+x = 7 if flag else 8
+print(x)

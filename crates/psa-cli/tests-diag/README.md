@@ -43,6 +43,11 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   arity from static operands; those limits describe PSA, not CPython.
   The `datetime` case contrasts an unavailable module function with
   the supported `datetime.date_new(...)` entry point.
+  The E2067–E2071 cases pin non-bool condition diagnostics for a
+  match guard, comprehension filter, `if`, `elif`, `while`, and
+  conditional expression. When the condition has a source span,
+  the error points to its operand (including to the actual `elif`
+  line); existing span-less fixtures pin the statement fallback.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

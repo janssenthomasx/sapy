@@ -33,6 +33,15 @@ pub enum Ty {
     Dyn,
 }
 
+/// Source position that requires a bool or receives dynamic truthiness.
+enum ConditionSite {
+    MatchGuard,
+    Comprehension,
+    If,
+    While,
+    IfExpression,
+}
+
 /// N-1 std-object kinds (GAP-net.md N-1 / BATCH-WIRING R2):
 /// a dynamic variable the emitter has proven to hold a
 /// psa_std object record (a tag-5 dict carrying the
@@ -5118,8 +5127,7 @@ impl Emitter {
                 }
                 ctx.line(&format!("if {} {{", ok));
                 ctx.indent += 1;
-                let (gc, gt) = self.emit_expr(ctx, guard, case.line)?;
-                let gc = self.cond_code(ctx, gc, gt, case.line, "match guard must be bool")?;
+                let gc = self.emit_condition(ctx, guard, case.line, ConditionSite::MatchGuard)?;
                 ctx.line(&format!("if !({}) {{ {} = false; }};", gc, ok));
                 ctx.indent -= 1;
                 ctx.line("};");
@@ -6661,8 +6669,7 @@ impl Emitter {
         }
         match &clauses[i] {
             CompClause::If(cond) => {
-                let (ccode, cty) = self.emit_expr(ctx, cond, line)?;
-                let ccode = self.cond_code(ctx, ccode, cty, line, "comprehension condition")?;
+                let ccode = self.emit_condition(ctx, cond, line, ConditionSite::Comprehension)?;
                 ctx.line(&format!("if {} {{", ccode));
                 ctx.indent += 1;
                 let r = self.emit_comp_clauses(ctx, clauses, i + 1, res, kind, key, value, line);
@@ -6970,17 +6977,46 @@ impl Emitter {
         }
     }
 
-    /// A condition position: bools pass through, dynamic values go
-    /// through the runtime truthiness check, anything else keeps the
-    /// caller's historical error message.
-    fn cond_code(&mut self, ctx: &Ctx, code: String, ty: Ty, line: u32, what: &str) -> Result<String, Diagnostic> {
+    /// A condition position: bools pass through and dynamic values go
+    /// through truthiness. Reject other types at the operand's actual
+    /// span, or use the same fallback as eerr_ctx for span-less syntax.
+    fn emit_condition(
+        &mut self,
+        ctx: &mut Ctx,
+        expr: &Expr,
+        line: u32,
+        site: ConditionSite,
+    ) -> Result<String, Diagnostic> {
+        let (code, ty) = self.emit_expr(ctx, expr, line)?;
         match ty {
             Ty::Bool => Ok(code),
             Ty::Dyn => {
                 self.used_dyn = true;
                 Ok(format!("__psa_dyn_truthy({})", code))
             }
-            _ => Err(eerr_ctx(ctx, line, what)),
+            _ => {
+                let anchor = Some(
+                    expr_span_start(expr)
+                        .filter(|a| !a.is_synthetic() && a.col >= 1)
+                        .unwrap_or_else(|| {
+                            let a = ctx.diag_anchor;
+                            if !a.is_synthetic() && a.line == line && a.col >= 1 {
+                                a
+                            } else {
+                                SourceAnchor::at(line, 0, None)
+                            }
+                        }),
+                );
+                Err(match site {
+                    ConditionSite::MatchGuard => eerr_at(anchor, "match guard must be bool"),
+                    ConditionSite::Comprehension => eerr_at(anchor, "comprehension condition"),
+                    ConditionSite::If => eerr_at(anchor, "if condition must be bool"),
+                    ConditionSite::While => eerr_at(anchor, "while condition must be bool"),
+                    ConditionSite::IfExpression => {
+                        eerr_at(anchor, "if-expression condition must be bool")
+                    }
+                })
+            }
         }
     }
 
@@ -8723,21 +8759,17 @@ impl Emitter {
                 let mut nested = 0usize;
                 for (i, (cond, body)) in arms.iter().enumerate() {
                     if i == 0 {
-                        let (ccode, cty) = self.emit_expr(ctx, cond, *line)?;
-                        let ccode =
-                            self.cond_code(ctx, ccode, cty, *line, "if condition must be bool")?;
+                        let ccode = self.emit_condition(ctx, cond, *line, ConditionSite::If)?;
                         ctx.line(&format!("if {} {{", ccode));
                     } else {
                         ctx.scopes.push(ctx.vars.len());
                         ctx.std_scopes.push(ctx.std_objs.len());
                         let saved_out = std::mem::take(&mut ctx.out);
                         ctx.indent += 1;
-                        let res = self.emit_expr(ctx, cond, *line);
+                        let res = self.emit_condition(ctx, cond, *line, ConditionSite::If);
                         let cond_lines = std::mem::replace(&mut ctx.out, saved_out);
                         ctx.indent -= 1;
-                        let (ccode, cty) = res?;
-                        let ccode =
-                            self.cond_code(ctx, ccode, cty, *line, "if condition must be bool")?;
+                        let ccode = res?;
                         if cond_lines.is_empty() {
                             let mark = ctx.scopes.pop().unwrap();
                             ctx.vars.truncate(mark);
@@ -8793,9 +8825,7 @@ impl Emitter {
                     ctx.line("while true {");
                     ctx.indent += 1;
                     ctx.loop_depth += 1;
-                    let (vcode, vty) = self.emit_expr(ctx, cond, *line)?;
-                    let ccode =
-                        self.cond_code(ctx, vcode, vty, *line, "while condition must be bool")?;
+                    let ccode = self.emit_condition(ctx, cond, *line, ConditionSite::While)?;
                     ctx.line(&format!("if !({}) {{ break; }};", ccode));
                     let r = self.emit_block(ctx, body);
                     ctx.loop_depth -= 1;
@@ -8817,10 +8847,9 @@ impl Emitter {
                 let flag = self.loop_else_begin(ctx, els);
                 let saved = ctx.in_while_cond;
                 ctx.in_while_cond = true;
-                let res = self.emit_expr(ctx, cond, *line);
+                let res = self.emit_condition(ctx, cond, *line, ConditionSite::While);
                 ctx.in_while_cond = saved;
-                let (ccode, cty) = res?;
-                let ccode = self.cond_code(ctx, ccode, cty, *line, "while condition must be bool")?;
+                let ccode = res?;
                 ctx.line(&format!("while {} {{", ccode));
                 ctx.indent += 1;
                 ctx.loop_depth += 1;
@@ -14934,8 +14963,7 @@ impl Emitter {
                         "if-expressions are not supported in while conditions in D0 (the condition is re-evaluated every iteration); compute the value before the loop",
                     ));
                 }
-                let (cc, ct) = self.emit_expr(ctx, cond, line)?;
-                let cc = self.cond_code(ctx, cc, ct, line, "if-expression condition must be bool")?;
+                let cc = self.emit_condition(ctx, cond, line, ConditionSite::IfExpression)?;
                 // Emit each branch into a scratch buffer so any lines a
                 // nested if-expression produces land *inside* the branch
                 // block, not before the whole expression.

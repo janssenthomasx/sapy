@@ -14,7 +14,7 @@ cannot hide behind them):
     site by design.
   - VARIABLE_MSG_CODES: entries whose message is passed via a
     variable at the call site, so no literal skeleton exists:
-    P064 (bump_depth, parser.rs), E2067-E2071 (cond_code, emit.rs).
+    P064 (bump_depth, parser.rs).
   - INTERNAL_PREFIXES: emit-site messages starting with
     "internal error:" / "internal:" are routed by classify() to
     PSA-E6009, not to the registry.
@@ -177,8 +177,6 @@ def msg_literal(call):
 # no literal skeleton exists at any call site (G-31 §2, reviewed).
 VARIABLE_MSG_CODES = {
     "PSA-P064",  # parser.rs bump_depth passes the message via a variable
-    "PSA-E2067", "PSA-E2068", "PSA-E2069", "PSA-E2070", "PSA-E2071",
-    # emit.rs cond_code passes the bool-condition message straight through
 }
 
 # Emit-site messages routed to PSA-E6009 by classify(), not to the
@@ -306,8 +304,8 @@ def main() -> int:
 
     if unresolvable:
         print("unresolvable call sites (message via variable; "
-              "reviewed: bump_depth P064, cond_code E2067-E2071, "
-              "Ctx::declare E1028, emit_dyn_store pass-through):")
+              "reviewed: bump_depth P064, Ctx::declare E1028 "
+              "(including emit_dyn_store/assign_line pass-through)):")
         for (fname, name, lineno), n in sorted(unresolvable.items()):
             print(f"  {fname}:{lineno} {name} x{n}")
     return 0 if ok else 1

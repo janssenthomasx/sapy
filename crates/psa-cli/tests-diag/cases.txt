@@ -134,6 +134,12 @@ neg comp_cond_non_bool           PSA-E2068        emit           2:1:error
 neg if_non_bool                  PSA-E2069        emit           1:1:error
 neg while_non_bool               PSA-E2070        emit           1:1:error
 neg ifexp_cond_non_bool          PSA-E2071        emit           1:1:error
+neg match_guard_name_non_bool    PSA-E2067        emit           4:15:error
+neg comp_cond_name_non_bool      PSA-E2068        emit           3:24:error
+neg if_name_non_bool             PSA-E2069        emit           2:4:error
+neg elif_name_non_bool           PSA-E2069        emit           4:6:error
+neg while_name_non_bool          PSA-E2070        emit           2:7:error
+neg ifexp_name_non_bool          PSA-E2071        emit           2:10:error
 neg exc_too_many_args  PSA-E3001      emit           4:5:error
 neg ctor_arg_count     PSA-E3002      emit           5:5:error
 neg builtin_kwargs     PSA-E3003      emit           1:5:error

@@ -1,0 +1,4 @@
+flag = True
+xs = [1, 2]
+ys = [x for x in xs if flag]
+print(len(ys))
