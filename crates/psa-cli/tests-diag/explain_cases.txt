@@ -27,3 +27,8 @@ exp|PSA-E3019|abs-takes-exactly-one-argument|abs() takes exactly one argument||c
 exp|PSA-E3020|abs-takes-no-keyword-arguments|abs() takes no keyword arguments||pass the value positionally: abs(value)
 exp|PSA-E5049|list-literals-only-supported-as|list literals are only supported as an assignment value or a return value|retired: list literals in general expression positions materialize as dynamic values; this code is never reused|list literals can now be passed directly as arguments
 exp|PSA-E5050|dict-literals-only-supported-as|dict literals are only supported as an assignment value or a return value|retired: dict literals in general expression positions materialize as dynamic values; this code is never reused|dict literals can now be passed directly as arguments
+exp|PSA-E3021|list-builtin-takes-one-positional-argument|takes exactly one positional argument in psa||pass one supported list as the only positional argument
+exp|PSA-E2073|list-builtin-requires-dynamic-list|requires a dynamic list in psa||pass a list literal directly or use a dynamic list value rather than this statically typed argument
+exp|PSA-E4096|std-module-datetime-unsupported-function|has no supported function||use a supported PSA datetime function such as datetime.date_new(year, month, day); the Python datetime class constructors are not supported here
+exp|PSA-E3022|zip-takes-two-positional-arguments|zip() takes exactly two positional arguments in psa||call zip(left, right) with two dynamic lists
+exp|PSA-E2074|zip-requires-dynamic-lists|zip() requires dynamic lists in psa||pass two dynamic lists; for example, pass two list literals directly

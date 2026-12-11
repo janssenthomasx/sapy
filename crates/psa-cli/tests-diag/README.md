@@ -39,6 +39,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   point to the call. A one- or two-argument range can now be bound
   to a name; the old PSA-E5064 remains inspectable with `psa explain`
   as a retired code, not a rule for binding range values.
+  The list builtin and `zip()` cases distinguish invalid PSA
+  arity from static operands; those limits describe PSA, not CPython.
+  The `datetime` case contrasts an unavailable module function with
+  the supported `datetime.date_new(...)` entry point.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

@@ -11613,7 +11613,7 @@ impl Emitter {
                             return Err(eerr_ctx(ctx,
                                 line,
                                 &format!(
-                                    "psa_std module `datetime` has no function `{}` in v1 (is_leap_year / days_in_month / date_new / date_to_ordinal / date_from_ordinal / date_weekday / date_add_days / date_diff_days / datetime_new / datetime_to_unix_ms / datetime_from_unix_ms / now_unix_ms / utcnow / today_utc / timedelta_new / timedelta_new_full / timedelta_days / timedelta_seconds / timedelta_microseconds / timedelta_total_seconds)",
+                                    "psa_std module `datetime` has no supported function `{}`",
                                     method
                                 ),
                             ))
@@ -14473,16 +14473,17 @@ impl Emitter {
                 }
                 if matches!(fname.as_str(), "sum" | "min" | "max" | "reversed" | "sorted" | "enumerate") {
                     if args.len() != 1 {
-                        return Err(eerr(line, &format!("{}() takes exactly one argument", fname)));
+                        return Err(eerr_ctx(ctx, line, &format!("{}() takes exactly one positional argument in psa", fname)));
                     }
                     if !kwargs.is_empty() {
                         return Err(eerr_ctx(ctx, line, &format!("{}() takes no keyword arguments in v1", fname)));
                     }
                     let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                     if t != Ty::Dyn {
-                        return Err(eerr(
+                        return Err(eerr_ctx(
+                            ctx,
                             line,
-                            &format!("{}() requires a dynamic value in v1 (bind the list to a dynamic name first)", fname),
+                            &format!("{}() requires a dynamic list in psa; the argument has static type {}", fname, t.py_name()),
                         ));
                     }
                     self.used_dyn = true;
@@ -14498,7 +14499,7 @@ impl Emitter {
                 }
                 if fname == "zip" {
                     if args.len() != 2 {
-                        return Err(eerr(line, "zip() takes exactly two arguments in v1"));
+                        return Err(eerr_ctx(ctx, line, "zip() takes exactly two positional arguments in psa"));
                     }
                     if !kwargs.is_empty() {
                         return Err(eerr_ctx(ctx, line, "zip() takes no keyword arguments in v1"));
@@ -14506,9 +14507,11 @@ impl Emitter {
                     let (c0, t0) = self.emit_expr(ctx, &args[0], line)?;
                     let (c1, t1) = self.emit_expr(ctx, &args[1], line)?;
                     if t0 != Ty::Dyn || t1 != Ty::Dyn {
-                        return Err(eerr(
+                        let (arg, ty) = if t0 != Ty::Dyn { (1, t0) } else { (2, t1) };
+                        return Err(eerr_ctx(
+                            ctx,
                             line,
-                            "zip() requires dynamic values in v1 (bind each list to a dynamic name first)",
+                            &format!("zip() requires dynamic lists in psa; argument {} has static type {}", arg, ty.py_name()),
                         ));
                     }
                     self.used_dyn = true;

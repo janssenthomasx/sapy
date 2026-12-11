@@ -1,0 +1,2 @@
+import datetime
+x = datetime.no_such_function()

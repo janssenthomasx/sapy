@@ -281,6 +281,11 @@ neg fstring_dyn_list             PSA-E5047      emit           2:1:error
 neg list_attr_read               PSA-E5048      emit           2:5:error
 neg sorted_keyword               PSA-E3003      emit           1:5:error
 neg zip_keyword                  PSA-E3003      emit           1:5:error
+neg sum_arity                    PSA-E3021      emit           1:5:error
+neg sum_static_operand           PSA-E2073      emit           2:5:error
+neg datetime_unknown_fn          PSA-E4096      emit           2:1:error
+neg zip_arity                    PSA-E3022      emit           1:5:error
+neg zip_static_operands          PSA-E2074      emit           3:5:error
 neg fstring_value_list           PSA-E5052      emit           2:1:error
 neg index_call_result            PSA-E5053      emit           3:5:error
 neg index_int_var                PSA-E5054      emit           2:5:error
