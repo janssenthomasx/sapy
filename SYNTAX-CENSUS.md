@@ -62,7 +62,7 @@ sapy main）后，D3–D7 各行已逐行转正；本节以下为批后绑定计
 ## 4. 内建与运行时面（语法之外、兼容所必需）
 | 项 | 状态 | 备注 |
 |---|---|---|
-| print | 支持 | 【D5，统一批全例共验】多参含动态值/bool/f-string（字节打印渲染路）、sep=/end=（限字面量）；单个动态值打印 D1 已支持；float 打印仍被 (xxiii) 堵、响亮 panic 77030 |
+| print | 支持 | 【D5，统一批全例共验】多参含动态值/bool/f-string（字节打印渲染路）、sep=/end=（限字面量）；单个动态值打印 D1 已支持；float 打印仍被 (xxiii) 堵、响亮 panic 77030；P34 实证无外围准备的已知 i64 位置实参和普通 f-string 整数插值均先求值后输出，未扩展其他打印路径 |
 | len | 支持 | 静态 list + __psa_dyn_len 运行时分发（list/dict/str/元组/集合，D2–D5 逐标签补齐） |
 | range | 部分 | for 头与推导式/构造器（list(range()) 等，D5 批验 comp1）；range 对象作一般值仍缺口 |
 | int/float/str/bool 转换 | 支持 | 【D5，批验 builtins1】四转换 + list/tuple/set 构造器；字符串解析失败 panic 77079；str(浮点) 被 (xxiii) 堵 |

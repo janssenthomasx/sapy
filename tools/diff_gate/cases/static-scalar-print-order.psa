@@ -1,0 +1,38 @@
+def seen(n):
+    print(n)
+    return n
+
+def identity(n):
+    return n
+
+def collision(__psa_print_value_1):
+    print(seen(19), __psa_print_value_1)
+    __psa_print_value_3 = 23
+    print(__psa_print_value_1, __psa_print_value_3)
+
+# Complete every evaluation before emitting any text or value.
+print(seen(5), seen(6))
+print(f"chosen={seen(7)}")
+print("start", seen(1), -3, identity(seen(2)), "finish", seen(4))
+print(f"before[{seen(-8)}:{identity(seen(9))}]after")
+print(seen(10) + seen(11), seen(12), 13)
+print(f"{seen(14)} --- {seen(15)}")
+lowest = -9223372036854775807 - 1
+print(seen(lowest), seen(16))
+
+# The ordered capture stays in the original loop arm each time.
+for i in range(2):
+    if i == 0:
+        print("left", seen(i), seen(i + 40))
+    else:
+        print(f"right={seen(i)}:{seen(i + 50)}")
+collision(29)
+
+# Pure, single-argument and captured-value paths stay available.
+print("plain", identity(24), 25)
+print(f"pure={identity(26)}")
+print(seen(27))
+first = seen(28)
+second = seen(30)
+print(first, second)
+print(f"bound={second}")

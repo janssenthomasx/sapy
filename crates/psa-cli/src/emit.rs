@@ -9772,6 +9772,103 @@ impl Emitter {
         }
     }
 
+    /// Proof for a plain, known-scalar print operand. Some(true)
+    /// means it contains an ordinary direct call that can have effects;
+    /// Some(false) keeps the historic pure println path. We do not
+    /// move statement setup, closure preludes, or dynamic/owned inputs.
+    fn direct_scalar_print_operand(&self, ctx: &Ctx, e: &Expr) -> Option<bool> {
+        match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) => Some(false),
+            Expr::Name(n, _) if ctx.lookup(n).is_some_and(|t| t.is_scalar()) => Some(false),
+            Expr::Unary(_, value) => self.direct_scalar_print_operand(ctx, value),
+            Expr::Bin { left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right, hoisted_setup: false } => {
+                let left = self.direct_scalar_print_operand(ctx, left)?;
+                let right = self.direct_scalar_print_operand(ctx, right)?;
+                Some(left || right)
+            }
+            Expr::Call(callee, args, kwargs, _) if kwargs.is_empty() => {
+                let Expr::Name(name, _) = &**callee else { return None; };
+                if ctx.lookup(name).is_some() {
+                    return None;
+                }
+                let def = self.defs.get(name)?;
+                let sig = self.sigs.get(name)?;
+                if def.is_async || def.vararg.is_some() || def.kwarg.is_some()
+                    || args.len() != def.params.len()
+                    || !sig.ret.is_some_and(|t| t.is_scalar())
+                    || !sig.params.iter().all(Ty::is_scalar)
+                {
+                    return None;
+                }
+                let mut effectful_args = false;
+                for arg in args {
+                    effectful_args |= self.direct_scalar_print_operand(ctx, arg)?;
+                }
+                // Only a total literal/parameter return is proved
+                // pure here. Other functions may have side effects.
+                let trivial_return = match def.body.as_slice() {
+                    [Stmt::Return { value: Some(Expr::Int(_) | Expr::Float(_) | Expr::Bool(_)), .. }] => true,
+                    [Stmt::Return { value: Some(Expr::Name(n, _)), .. }] =>
+                        def.params.iter().any(|(p, _)| p == n),
+                    _ => false,
+                };
+                Some(effectful_args || !trivial_return)
+            }
+            _ => None,
+        }
+    }
+
+    fn should_capture_scalar_print<'e>(
+        &self,
+        ctx: &Ctx,
+        before: IntLogicSite,
+        binds: &[(String, Ty, Option<SourceAnchor>)],
+        values: impl Iterator<Item = &'e Expr>,
+    ) -> bool {
+        if self.program_exc || ctx.gen_chan.is_some()
+            || ctx.out.text.len() != before.output || ctx.prologue.text.len() != before.prologue
+            || ctx.vars.as_slice() != binds
+        {
+            return false;
+        }
+        let mut effectful = false;
+        for e in values.filter(|e| !matches!(e, Expr::Str(_))) {
+            match self.direct_scalar_print_operand(ctx, e) {
+                Some(has_call) => effectful |= has_call,
+                None => return false,
+            }
+        }
+        effectful
+    }
+
+    /// SLA's println may write a literal or numeric fragment before
+    /// evaluating a later format operand. Python evaluates every
+    /// print argument/field first. Here all remaining holes are i64:
+    /// copy them once in source order, then render the entire line.
+    fn emit_captured_scalar_print(&self, ctx: &mut Ctx, fmt: &str, codes: Vec<String>) {
+        ctx.line("{");
+        ctx.indent += 1;
+        let mut names = Vec::with_capacity(codes.len());
+        for code in codes {
+            let name = loop {
+                ctx.tmp += 1;
+                let name = format!("__psa_print_value_{}", ctx.tmp);
+                if ctx.lookup(&name).is_none() && !self.defs.contains_key(&name) {
+                    break name;
+                }
+            };
+            // A scalar assignment copies an existing name; a let
+            // initializer can consume it. The private block keeps
+            // these names out of subsequent source statements.
+            ctx.line(&format!("let {name}: i64 = 0i64;"));
+            ctx.line(&format!("{name} = {code};"));
+            names.push(name);
+        }
+        ctx.line(&format!("println(\"{}\", {});", fmt, names.join(", ")));
+        ctx.indent -= 1;
+        ctx.line("}");
+    }
+
     fn emit_print(&mut self, ctx: &mut Ctx, args: &[Expr], line: u32) -> Result<(), Diagnostic> {
         if args.is_empty() {
             ctx.line("println(\"\");");
@@ -9867,6 +9964,7 @@ impl Emitter {
         // byte printers, which also covers dynamic values,
         // bools and f-strings.
         let logic_site = ctx.int_logic_site();
+        let binds = ctx.vars.clone();
         let mut items: Vec<(Option<String>, String, Ty)> = Vec::new();
         for a in args {
             if let Expr::Str(s) = a {
@@ -9910,6 +10008,8 @@ impl Emitter {
             }
             if codes.is_empty() {
                 ctx.line(&format!("println(\"{}\");", fmt));
+            } else if self.should_capture_scalar_print(ctx, logic_site, &binds, args.iter()) {
+                self.emit_captured_scalar_print(ctx, &fmt, codes);
             } else {
                 ctx.line(&format!("println(\"{}\", {});", fmt, codes.join(", ")));
             }
@@ -10252,6 +10352,7 @@ impl Emitter {
             ctx.line(&format!("__psa_print_dyn({});", t));
             return Ok(());
         }
+        let binds = ctx.vars.clone();
         let mut fmt = String::new();
         let mut codes: Vec<String> = Vec::new();
         let mut bool_hole: Option<(String, usize)> = None;
@@ -10318,6 +10419,15 @@ impl Emitter {
             }
         }
         ctx.check_int_logic_print(logic_site, line)?;
+        if bool_hole.is_none() && self.should_capture_scalar_print(
+            ctx, logic_site, &binds, parts.iter().filter_map(|part| match part {
+                FStrPart::Field { value, .. } => Some(value),
+                FStrPart::Lit(_) => None,
+            }),
+        ) {
+            self.emit_captured_scalar_print(ctx, &fmt, codes);
+            return Ok(());
+        }
         let args = if codes.is_empty() {
             String::new()
         } else {
