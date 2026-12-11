@@ -1,0 +1,4 @@
+try:
+    value, = [1]
+except ValueError:
+    pass

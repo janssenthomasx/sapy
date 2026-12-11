@@ -68,6 +68,8 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   (P068), an unproved RHS shape (P069), a count mismatch (P070),
   unsupported scopes (E2086), and failures of scalar staging or
   matching binding types (E2087).
+  The bare trailing-target-comma form uses the same checks; a
+  doubled target comma remains P050.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

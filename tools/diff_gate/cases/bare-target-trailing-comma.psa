@@ -1,0 +1,26 @@
+def seen(x):
+    print(x)
+    return x + 1
+
+# Read the old destination before assigning its new value.
+value = 4
+value, = [seen(value)]
+print(value)
+
+# Both right-hand values run before either target changes.
+left = 1
+right = 2
+left, right, = seen(right), seen(left),
+print(left)
+print(right)
+
+# A target comma and an RHS comma each stay separate from the semicolon.
+single, = seen(7),; print(single)
+flag, = (True,)
+print(flag)
+
+# Variants without a final target comma keep their existing paths.
+values = [3, 4]
+old_left, old_right = values
+print(old_left)
+print(old_right)

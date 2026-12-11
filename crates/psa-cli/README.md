@@ -88,16 +88,17 @@ adjacent runs containing bytes or f-strings are explicitly refused.
 This adds no docstring reflection or class-body docstrings.
 
 Fixed-arity scalar assignment accepts flat grouped targets such as
-`(left, right) = (right, left)`, `[left, right] = [1, 2]` or
-`(one,) = value,`. Supply one written value per target in a tuple,
-list or comma-separated sequence. All values are evaluated exactly
+`(left, right) = (right, left)`, `[left, right] = [1, 2]`, `(one,) = value,`, and bare targets
+with a final comma, such as `one, = [value]` or
+`left, right, = value1, value2`. Supply one written value per target
+in a tuple, list or comma-separated sequence. All values are evaluated exactly
 once, left to right, before assigning the names in order. The
 outer right-hand sequence is not built or indexed. This form
 requires known scalar values and plain local targets with no type
 change. It does not unpack a runtime iterable, expand stars,
 allow nested targets, or allow ownership moves, assignment
 expressions or exception/generator wrappers. Existing bare
-assignment forms are unchanged.
+assignment forms without a final target comma are unchanged.
 
 In a `for name in range(stop)` or `for name in range(start, stop[, step])`
 loop, the bounds are evaluated once before iteration; `start`, if
