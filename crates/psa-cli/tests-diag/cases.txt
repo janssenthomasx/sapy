@@ -3,6 +3,9 @@ neg use_after_move     PSA-E1001      emit           3:7:use,2:6:move
 neg use_after_del      PSA-E1002      emit           3:7:use,2:1:del
 neg bare_bang          PSA-L012       lex            1:offending-token
 neg expected_colon     PSA-P001       parse          1:found-token
+neg adjacent_bytes     PSA-P066       parse          1:16:found-token
+neg adjacent_fstring   PSA-P066       parse          3:5:found-token
+neg mixed_bytes_text   PSA-P066       parse          1:11:found-token
 neg missing_arg        PSA-E3018      emit           4:7:error
 neg missing_arg_positional PSA-E3010  emit           4:error
 neg unknown_kwarg      PSA-E3016      emit           4:7:error

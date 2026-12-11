@@ -1,0 +1,29 @@
+"module" " words"
+
+def labelled(message="be" 'ta'):
+    "part one" ' part two'
+    "a separate expression"
+    print(message)
+    return 17
+
+print(labelled())
+
+print("x" 'y')
+print('' "middle" "")
+print("""alpha""" '''-''' "z")
+print("\xE9" "\u0301" "\U0001F642")
+print("literal # no comment" "-tail")
+print((
+    "li" # the logical expression stays open
+    'ne'
+))
+print(r"\n" ":" "\n")
+print(len("a" "" "b"))
+print("x", "y")
+
+word = "xy"
+match word:
+    case "x" "y":
+        print(21)
+    case "z":
+        print(99)

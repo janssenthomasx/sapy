@@ -952,10 +952,11 @@ impl Parser {
             }
             Tok::Str(s) => {
                 self.bump();
-                Ok(Pattern::Lit(Expr::Str(s)))
+                Ok(Pattern::Lit(self.finish_text_literal(s)?))
             }
             Tok::Bytes(bs) => {
                 self.bump();
+                self.check_literal_boundary()?;
                 Ok(Pattern::Lit(Expr::Bytes(bs)))
             }
             Tok::True => {
@@ -2155,6 +2156,34 @@ impl Parser {
         Ok(clauses)
     }
 
+    /// Each literal is already decoded using its own quoting and raw
+    /// rules. Fold only consecutive text tokens, never across a comma
+    /// or a logical Newline. Implicitly joined lines already have no
+    /// Newline token, so they need no separate parser rule.
+    fn finish_text_literal(&mut self, mut text: String) -> Result<Expr, Diagnostic> {
+        while let Tok::Str(next) = self.peek() {
+            text.push_str(next);
+            // A string token is always followed by at least Eof.
+            self.pos += 1;
+        }
+        self.check_literal_boundary()?;
+        Ok(Expr::Str(text))
+    }
+
+    /// The only adjacent-literal run admitted above is text. Point to
+    /// the token that would extend the run, not to its first literal.
+    fn check_literal_boundary(&self) -> Result<(), Diagnostic> {
+        if matches!(self.peek(), Tok::Str(_) | Tok::Bytes(_) | Tok::FStr(_)) {
+            return Err(match self.fstr_line {
+                // A field sub-parser has fragment-relative columns.
+                Some(line) => perr(line, "adjacent literals containing bytes or f-strings are not supported"),
+                None => perr_at(self.line(), self.anchor(),
+                    "adjacent literals containing bytes or f-strings are not supported"),
+            });
+        }
+        Ok(())
+    }
+
     fn parse_atom(&mut self) -> Result<Expr, Diagnostic> {
         let line = self.line();
         // Start anchor of this atom (P0b): the current token is the
@@ -2165,8 +2194,11 @@ impl Parser {
             Tok::Int(v) => Ok(Expr::Int(v)),
             Tok::BigInt(s) => Ok(Expr::BigInt(s)),
             Tok::Float(v) => Ok(Expr::Float(v)),
-            Tok::Str(s) => Ok(Expr::Str(s)),
-            Tok::Bytes(bs) => Ok(Expr::Bytes(bs)),
+            Tok::Str(s) => self.finish_text_literal(s),
+            Tok::Bytes(bs) => {
+                self.check_literal_boundary()?;
+                Ok(Expr::Bytes(bs))
+            }
             Tok::FStr(parts) => {
                 // G-26: an f-string is one AST level, and its
                 // fields inherit this depth (see new_with_depth),
@@ -2177,6 +2209,7 @@ impl Parser {
                 for p in parts {
                     out.push(parse_fstr_part(p, line, self.depth)?);
                 }
+                self.check_literal_boundary()?;
                 Ok(Expr::FStr(out))
             }
             Tok::True => Ok(Expr::Bool(true)),
@@ -2560,6 +2593,30 @@ mod tests {
     fn parse_src(src: &str) -> Result<Program, Diagnostic> {
         let toks = lex(src).expect("fixture must lex");
         Parser::new(toks).parse_program()
+    }
+
+    #[test]
+    fn adjacent_text_folds_decoded_values_on_one_logical_line() {
+        let src = r#""\x41" 'B'
+"separate"
+(r"\n" # join inside parentheses
+ "\n")
+"#;
+        let prog = parse_src(src).expect("ordinary adjacent text");
+        let texts: Vec<_> = prog.top.iter().map(|stmt| match stmt {
+            Stmt::ExprStmt { value: Expr::Str(s), .. } => s.as_str(),
+            _ => panic!("expected one text literal per statement"),
+        }).collect();
+        assert_eq!(texts, ["AB", "separate", "\\n\n"]);
+    }
+
+    #[test]
+    fn adjacent_text_folds_in_a_literal_pattern() {
+        let prog = parse_src("match word:\n    case 'x' \"y\":\n        pass\n").unwrap();
+        let Stmt::Match { cases, .. } = &prog.top[0] else {
+            panic!("expected match");
+        };
+        assert!(matches!(&cases[0].pattern, Pattern::Lit(Expr::Str(s)) if s == "xy"));
     }
 
     /// G-27: the depth tests parse ~257 nesting levels. The debug

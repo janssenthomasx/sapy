@@ -66,7 +66,8 @@ python3 -B tools/diff_gate/test_run_cases.py
 **stdlib-bisect-readonly**、**static-bool-abs**、**plain-text-escapes**、
 **range-bound-order**、**range-terminal-break**、**range-continue** 和
 **range-literal-step**、**reordered-keyword-call** 和
-**keyword-ordered-list-borrow** 和 **direct-call-staged-order**。动态比较语料
+**keyword-ordered-list-borrow**、**direct-call-staged-order** 和
+**adjacent-text-literals**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
@@ -82,6 +83,8 @@ ASCII、接收者先于参数且各只求值一次，以及类自有方法。
 并保留静态 int/float 对照；它不扩大动态值的 `abs` 范围。
 普通文本字面量对照固定宽度十六进制转义、Unicode 码点、常用控制字符、
 三引号、原始字符串及字节串对照；不宣称 f-string 或 Unicode 名称转义支持。
+相邻文本对照不同引号、原始文本、Unicode、括号内跨行和注释、函数首句和默认值、
+匹配模式以及逗号边界；不扩展 bytes、f-string 拼接或文档字符串反射。
 `for ... in range(...)` 对照单/双参数、空区间和 `else`，验证起点先于终点、
 每个参数只求值一次，包括条件表达式、赋值表达式，以及嵌套循环中的动态整数。
 末尾 `break` 样例另外验证空/正常耗尽与中断时不同的 `else` 路径、

@@ -79,6 +79,14 @@ escape handling are unchanged. Named and octal text escapes,
 backslash-newline continuations and unknown escapes are not covered
 by this subset.
 
+Adjacent text literals such as `"first" 'second'` fold to one
+literal, including differently quoted or raw text and text on lines
+already joined inside brackets. A comma or logical newline still
+separates values or statements. This is the plain-text subset of
+[Python's literal concatenation](https://docs.python.org/3.12/reference/lexical_analysis.html#string-literal-concatenation):
+adjacent runs containing bytes or f-strings are explicitly refused.
+This adds no docstring reflection or class-body docstrings.
+
 In a `for name in range(stop)` or `for name in range(start, stop[, step])`
 loop, the bounds are evaluated once before iteration; `start`, if
 present, is evaluated before `stop`. A step may be a nonzero signed i64
