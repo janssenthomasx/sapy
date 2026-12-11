@@ -67,6 +67,18 @@ The generated `.sla` file is written next to the source for inspection.
 `psa` locates `sa_std` by walking ancestors of the source file, of the
 `sla` binary (`PSA_SLA`), and of the cwd, unless `SA_STD_DIR` is set.
 
+Ordinary single-, double- and triple-quoted text supports
+`\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, escaped quotes
+and backslashes, and fixed-width hexadecimal escapes
+`\xNN`, `\uNNNN`, and `\UNNNNNNNN`. As in
+[Python's text literals](https://docs.python.org/3.12/reference/lexical_analysis.html#escape-sequences),
+`"\xE9"` denotes one Unicode character; `b"\xE9"` denotes one byte.
+PSA text is UTF-8 and requires Unicode scalar values, so lone
+surrogates are explicitly refused. Raw text, bytes and f-string
+escape handling are unchanged. Named and octal text escapes,
+backslash-newline continuations and unknown escapes are not covered
+by this subset.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it

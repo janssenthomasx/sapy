@@ -44,6 +44,8 @@ neg lex_radix_nodigits PSA-L003 lex 1:5:offending-token
 neg lex_unterm_triple PSA-L007 lex 1:5:offending-token
 neg lex_unterm_escape PSA-L008 lex 1:5:offending-token
 neg lex_escape_unsupported PSA-L009 lex 1:5:offending-token
+neg lex_text_escape_hex_width PSA-L035 lex 1:7:offending-token
+neg lex_text_escape_scalar PSA-L036 lex 1:6:offending-token
 neg lex_unterm_string PSA-L010 lex 1:5:offending-token
 neg lex_unexpected_char PSA-L013 lex 1:5:offending-token
 neg lex_unterm_fstring PSA-L014 lex 1:6:offending-token

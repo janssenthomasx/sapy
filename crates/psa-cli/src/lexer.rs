@@ -799,12 +799,49 @@ fn scan_str_literal(
                 return Err(err_at(start_line, start_col, src, "unterminated escape"));
             }
             match bytes[*pos] {
+                b'a' => s.push('\x07'),
+                b'b' => s.push('\x08'),
+                b'f' => s.push('\x0c'),
                 b'n' => s.push('\n'),
                 b'r' => s.push('\r'),
                 b't' => s.push('\t'),
+                b'v' => s.push('\x0b'),
                 b'\\' => s.push('\\'),
                 b'"' => s.push('"'),
                 b'\'' => s.push('\''),
+                marker @ (b'x' | b'u' | b'U') => {
+                    // These spellings produce a Unicode scalar in text,
+                    // not a byte. The bytes and f-string scanners are
+                    // intentionally unaffected.
+                    let width = match marker {
+                        b'x' => 2,
+                        b'u' => 4,
+                        _ => 8,
+                    };
+                    let value = bytes[*pos + 1..].get(..width).and_then(|digits| {
+                        digits.iter().try_fold(0u32, |value, &digit| {
+                            (digit as char).to_digit(16).map(|d| value * 16 + d)
+                        })
+                    });
+                    let Some(value) = value else {
+                        return Err(err_at(*line, col_at(src, *pos - 1).0, src,
+                            &format!(
+                                "string escape \\{} requires exactly {} hexadecimal digits",
+                                marker as char, width
+                            )));
+                    };
+                    let Some(scalar) = char::from_u32(value) else {
+                        return Err(err_at(*line, col_at(src, *pos - 1).0, src,
+                            &format!(
+                                "string escape \\{} does not encode a Unicode scalar value",
+                                marker as char
+                            )));
+                    };
+                    s.push(scalar);
+                    // As with other escapes, the common step below
+                    // advances past the last byte of the spelling.
+                    *pos += width;
+                }
                 other => {
                     return Err(err_at(start_line, start_col, src,
                         &format!("unsupported escape \\{} in string", other as char),

@@ -1,0 +1,27 @@
+latin = "\x41\xE9"
+print(latin)
+print(len(latin))
+wide = "\u4E2d\U0001f642"
+print(wide)
+print(len(wide))
+combining = "\u0301"
+print("é\u0301".find(combining))
+print("\u4E2D" == "中")
+
+controls = "\a\b\f\v"
+print(len(controls))
+print(controls == "\x07\x08\x0c\x0b")
+nul = "\x00"
+print(len(nul))
+print(len(nul + "z"))
+print(int("\u00a0+0_42\u3000"))
+
+paragraph = """X\t\u00e9
+\U0001F642"""
+print(paragraph)
+print(r"\u00e9\x41\U0001f642")
+octets = b"\xE9"
+print(len(octets))
+print(octets[0])
+print("\x414\u00E9f")
+print("\x22Z\u0027")
