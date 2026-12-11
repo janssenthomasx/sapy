@@ -1,0 +1,4 @@
+def range(a, b, c):
+    return [4, 5]
+for i in range(0, 3, 2):
+    print(i)

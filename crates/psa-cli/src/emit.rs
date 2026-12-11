@@ -2060,6 +2060,19 @@ fn collect_names(e: &Expr, out: &mut Vec<String>) {
 /// registered divergences are listed in
 /// staging-closure/REPORT.md.
 fn desugar_program(prog: &mut Program) -> Result<(), Diagnostic> {
+    // The specialised range-loop spelling does not emit a Call node.
+    // For its newly supported forms, require the builtin instead of
+    // silently treating a visible function, class or import as range.
+    // Dotted definitions/attributes cover bindings in merged modules.
+    let module_range_conflict = prog.funcs.iter().any(|f| f.name.rsplit('.').next() == Some("range"))
+        || prog.classes.iter().any(|c| c.name == "range")
+        || prog.const_names.iter().any(|(n, _)| n == "range")
+        || prog.mod_attrs.iter().any(|(n, _)| n.rsplit('.').next() == Some("range"))
+        || prog.modules.iter().chain(&prog.std_imports).any(|m| m.split('.').next() == Some("range"))
+        || prog.imports.iter().any(|i| match &i.names {
+            Some(names) => names.iter().any(|(n, a)| a.as_deref().unwrap_or(n) == "range"),
+            None => i.module.split('.').next() == Some("range"),
+        });
     let mut conv = Conv {
         lambda_counter: 0,
         nested_counter: 0,
@@ -2067,6 +2080,7 @@ fn desugar_program(prog: &mut Program) -> Result<(), Diagnostic> {
         new_funcs: Vec::new(),
         modenv_slots: HashMap::new(),
         modenv_names: Vec::new(),
+        module_range_conflict,
     };
     // The module scope's bound names: everything the top
     // level binds, plus every name declared `global`
@@ -2105,6 +2119,7 @@ fn desugar_program(prog: &mut Program) -> Result<(), Diagnostic> {
             new_funcs: Vec::new(),
             modenv_slots: HashMap::new(),
             modenv_names: Vec::new(),
+            module_range_conflict,
         };
         let mut g: std::collections::HashSet<String> = HashSet::new();
         for f in &prog.funcs {
@@ -2173,6 +2188,7 @@ struct Conv {
     new_funcs: Vec<Func>,
     modenv_slots: HashMap<String, usize>,
     modenv_names: Vec<String>,
+    module_range_conflict: bool,
 }
 
 impl Conv {
@@ -3846,7 +3862,19 @@ impl<'a> Rw<'a> {
                 };
                 main.push(Stmt::While { cond: c, body: b, els, line, anchor});
             }
-            Stmt::ForRange { var, start, stop, body, els, line, anchor} => {
+            Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor} => {
+                if requires_builtin_range
+                    && (self.conv.module_range_conflict
+                        || self.bound.contains("range")
+                        || self.dglobal.contains("range")
+                        || self.dnonlocal.contains("range")
+                        || self.module_bound.contains("range")
+                        || self.chain.iter().any(|scope| scope.contains("range")))
+                {
+                    return Err(eerr_at(Some(anchor),
+                        "extended for-range syntax requires the unshadowed builtin range",
+                    ));
+                }
                 let start = match start {
                     Some(x) => Some(self.rewrite_expr(x, &mut pre)?),
                     None => None,
@@ -3859,7 +3887,7 @@ impl<'a> Rw<'a> {
                 match self.classify(&var) {
                     Cl::Plain => {
                         let b = self.rewrite_stmts(body)?;
-                        main.push(Stmt::ForRange { var, start, stop, body: b, els, line, anchor});
+                        main.push(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body: b, els, line, anchor});
                     }
                     cl => {
                         let tmp = self.conv.fresh("fv");
@@ -3871,7 +3899,7 @@ impl<'a> Rw<'a> {
                             line, anchor,
                         }];
                         b.extend(self.rewrite_stmts(body)?);
-                        main.push(Stmt::ForRange { var: tmp, start, stop, body: b, els, line, anchor});
+                        main.push(Stmt::ForRange { var: tmp, start, stop, step, requires_builtin_range, body: b, els, line, anchor});
                     }
                 }
             }
@@ -8876,7 +8904,7 @@ impl Emitter {
                 }
                 Ok(())
             }
-            Stmt::ForRange { var, start, stop, body, els, line, anchor: _} => {
+            Stmt::ForRange { var, start, stop, step, body, els, line, .. } => {
                 // Evaluate the start before even emitting the stop's setup
                 // lines. The start's expression code can itself call a
                 // function, and a conditional stop can emit statements.
@@ -8938,15 +8966,42 @@ impl Emitter {
                 let ctr = format!("__psa_ctr_{}_{}", line, ctx.tmp);
                 ctx.line(&format!("let {}: i64 = {};", ctr, sanitize_ident(var)));
                 let flag = self.loop_else_begin(ctx, els);
-                ctx.line(&format!("while {} < {} {{", ctr, stop_var));
+                let cmp = if *step > 0 { "<" } else { ">" };
+                ctx.line(&format!("while {} {} {} {{", ctr, cmp, stop_var));
                 ctx.indent += 1;
                 ctx.line(&format!("{} = {};", sanitize_ident(var), ctr));
                 // As in ForEach, advance the hidden counter before the
                 // source body so a terminal break has no generated code
                 // after it (which SA rejects with FallthroughForbidden).
-                // The visible value is already bound, and ctr < stop
-                // guarantees this increment fits in i64.
-                ctx.line(&format!("{} = {} + 1;", ctr, ctr));
+                // For unit steps, the loop condition guarantees the next
+                // counter fits in i64. For longer steps, an unrepresentable
+                // next value would be outside the half-open range anyway:
+                // set the hidden counter to stop to model exhaustion.
+                match *step {
+                    1 => ctx.line(&format!("{} = {} + 1;", ctr, ctr)),
+                    -1 => ctx.line(&format!("{} = {} - 1;", ctr, ctr)),
+                    step => {
+                        let (overflow_cmp, threshold) = if step > 0 {
+                            (">", i64::MAX - step)
+                        } else {
+                            ("<", i64::MIN - step)
+                        };
+                        let step_code = if step == i64::MIN {
+                            "(-9223372036854775807 - 1)".to_string()
+                        } else {
+                            format!("({})", step)
+                        };
+                        ctx.line(&format!("if {} {} {} {{", ctr, overflow_cmp, threshold));
+                        ctx.indent += 1;
+                        ctx.line(&format!("{} = {};", ctr, stop_var));
+                        ctx.indent -= 1;
+                        ctx.line("} else {");
+                        ctx.indent += 1;
+                        ctx.line(&format!("{} = {} + {};", ctr, ctr, step_code));
+                        ctx.indent -= 1;
+                        ctx.line("};");
+                    }
+                }
                 // Body statements share the loop scope (the loop variable
                 // stays visible); nested blocks scope themselves.
                 ctx.loop_depth += 1;

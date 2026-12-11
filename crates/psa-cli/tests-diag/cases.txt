@@ -340,7 +340,8 @@ neg import_nested                 PSA-P017       parse          2:5:found-token
 neg loop_var_number               PSA-P018       parse          1:5:found-token
 neg continue_foreach              PSA-P019       parse          2:1:found-token
 neg multi_target_range            PSA-P020       parse          1:1:found-token
-neg range_step                    PSA-P022       parse          1:21:found-token
+neg range_step                    PSA-P022       parse          2:23:found-token
+neg zero_for_range_step           PSA-P022       parse          1:23:found-token
 neg continue_for_range            PSA-P023       parse          1:1:found-token
 neg import_alias                  PSA-P024       parse          1:11:found-token
 neg star_import                   PSA-P025       parse          1:16:found-token

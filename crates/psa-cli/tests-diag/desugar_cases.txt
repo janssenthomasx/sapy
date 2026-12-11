@@ -21,3 +21,4 @@ neg|bytes_of_int|PSA-E5088|emit|1:5:error
 neg|walrus_rebinds_comprehension|PSA-E5089|emit|1:1:error
 neg|fstring_list_formatted|PSA-E5090|emit|2:1:error
 neg|function_value_defaults|PSA-E5003|emit|2:error
+neg|shadowed_for_range|PSA-E2075|emit|3:1:error

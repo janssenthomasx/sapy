@@ -693,17 +693,34 @@ impl Parser {
             }
         }
         self.expect(&Tok::LParen)?;
-        let first = self.parse_expr()?;
-        let (start, stop) = if matches!(self.peek(), Tok::Comma) {
+        let mut stop = self.parse_expr()?;
+        let mut start = None;
+        let mut literal_step = None;
+        let mut trailing_comma = false;
+        if matches!(self.peek(), Tok::Comma) {
             self.bump();
-            let stop = self.parse_expr()?;
-            if matches!(self.peek(), Tok::Comma) {
-                return Err(perr_at(line, self.anchor(), "range() with a step is not supported in v0.1"));
+            if matches!(self.peek(), Tok::RParen) {
+                trailing_comma = true;
+            } else {
+                start = Some(stop);
+                stop = self.parse_expr()?;
+                if matches!(self.peek(), Tok::Comma) {
+                    self.bump();
+                    if matches!(self.peek(), Tok::RParen) {
+                        trailing_comma = true;
+                    } else {
+                        let step_anchor = self.anchor();
+                        let expr = self.parse_expr()?;
+                        literal_step = Some(range_step_literal(&expr).filter(|n| *n != 0).ok_or_else(|| {
+                            perr_at(step_anchor.line, step_anchor, "for-range step must be a nonzero i64 integer literal")
+                        })?);
+                        if matches!(self.peek(), Tok::Comma) {
+                            self.bump();
+                        }
+                    }
+                }
             }
-            (Some(first), stop)
-        } else {
-            (None, first)
-        };
+        }
         self.expect(&Tok::RParen)?;
         self.expect(&Tok::Colon)?;
         let body = self.parse_block()?;
@@ -715,8 +732,10 @@ impl Parser {
                 "continue across a try or with inside a for-range loop is not supported",
             ));
         }
+        let requires_builtin_range = literal_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
+        let step = literal_step.unwrap_or(1);
         let els = self.parse_loop_else()?;
-        Ok(Stmt::ForRange { var, start, stop, body, els, line, anchor })
+        Ok(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor })
     }
 
     /// `import a[.b]` / `from a[.b] import x [as y], ...` at
@@ -2441,6 +2460,18 @@ fn parse_fstr_part(p: crate::lexer::FPart, line: u32, depth: usize) -> Result<FS
                 spec,
             })
         }
+    }
+}
+
+fn range_step_literal(expr: &Expr) -> Option<i64> {
+    match expr {
+        Expr::Int(n) => Some(*n),
+        Expr::Unary(UnOp::Neg, inner) => match &**inner {
+            Expr::Int(n) => n.checked_neg(),
+            Expr::BigInt(digits) if digits == "9223372036854775808" => Some(i64::MIN),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
