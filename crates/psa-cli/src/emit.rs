@@ -5510,23 +5510,22 @@ impl Emitter {
                     return match s.trim().parse::<i64>() {
                         Ok(v) => Ok(Some((v.to_string(), Ty::Int))),
                         Err(_) => {
-                            // A valid integer literal past i64
-                            // promotes to a dynamic bigint instead of
-                            // failing (CPython parses it fine);
-                            // anything else keeps the loud refusal.
-                            let t = s.trim().replace('_', "");
-                            let digits = t.strip_prefix(['+', '-']).unwrap_or(&t);
-                            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                            // Validate the original ASCII text before
+                            // removing separators. Valid grouped or large
+                            // integers keep the existing dynamic route.
+                            let t = s.trim();
+                            let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+                            if !digits.is_empty()
+                                && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+                                && crate::lexer::bad_digit_separator(digits.as_bytes(), 10, false).is_none()
+                            {
                                 self.used_dyn = true;
-                                let tmp = self.emit_str_temp(ctx, &t, line)?;
+                                let tmp = self.emit_str_temp(ctx, &t.replace('_', ""), line)?;
                                 return Ok(Some((format!("__psa_big_from_psastr({})", tmp), Ty::Dyn)));
                             }
-                            Err(eerr_ctx(ctx, 
+                            Err(eerr_ctx(ctx,
                                 line,
-                                &format!(
-                                    "int() cannot parse the literal {:?} (CPython raises ValueError)",
-                                    s
-                                ),
+                                &format!("int() cannot parse the literal {:?}", s),
                             ))
                         }
                     };

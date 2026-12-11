@@ -206,6 +206,47 @@ fn err_at(line: u32, col: u32, src: &str, msg: &str) -> Diagnostic {
     }
 }
 
+/// Find the first underscore not surrounded by digits of the appropriate
+/// base. A radix literal may have one underscore immediately after its
+/// prefix; the next byte must still be a valid digit. Also used before
+/// folding a literal string passed to int(), which has no prefix exception.
+pub(crate) fn bad_digit_separator(part: &[u8], radix: u32, after_prefix: bool) -> Option<usize> {
+    let is_digit = |b: &u8| char::from(*b).is_digit(radix);
+    part.iter().enumerate().find_map(|(i, &b)| {
+        if b != b'_' {
+            return None;
+        }
+        let left = if i == 0 { after_prefix } else { is_digit(&part[i - 1]) };
+        let right = part.get(i + 1).is_some_and(is_digit);
+        (!(left && right)).then_some(i)
+    })
+}
+
+fn check_digit_separators(
+    src: &str,
+    line: u32,
+    part: std::ops::Range<usize>,
+    radix: u32,
+    after_prefix: bool,
+) -> Result<(), Diagnostic> {
+    let start = part.start;
+    if let Some(i) = bad_digit_separator(&src.as_bytes()[part], radix, after_prefix) {
+        return Err(err_at(line, col_at(src, start + i).0, src, "misplaced underscore in numeric literal"));
+    }
+    Ok(())
+}
+
+fn decimal_part_byte(b: Option<&u8>) -> bool {
+    matches!(b, Some(b'0'..=b'9' | b'_'))
+}
+
+fn decimal_part_end(bytes: &[u8], mut pos: usize) -> usize {
+    while decimal_part_byte(bytes.get(pos)) {
+        pos += 1;
+    }
+    pos
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut out: Vec<Token> = Vec::new();
     let mut indents: Vec<usize> = vec![0];
@@ -314,7 +355,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
             match c {
                 b'0'..=b'9' => {
                     let start = pos;
-                    // Radix literals: 0x../0o../0b.. (underscores allowed).
+                    // Radix literals: 0x../0o../0b... Validate separators
+                    // before stripping them and considering bigint promotion.
                     if bytes[pos] == b'0'
                         && pos + 1 < n
                         && matches!(bytes[pos + 1], b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
@@ -331,11 +373,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                         {
                             pos += 1;
                         }
-                        let digits: String =
-                            src[dstart..pos].chars().filter(|&ch| ch != '_').collect();
-                        if digits.is_empty() {
+                        if dstart == pos {
                             return Err(err_at(tok_line, tok_col, src, "radix literal with no digits"));
                         }
+                        check_digit_separators(src, tok_line, dstart..pos, radix, true)?;
+                        let digits: String =
+                            src[dstart..pos].chars().filter(|&ch| ch != '_').collect();
                         let v = match i64::from_str_radix(&digits, radix) {
                             Ok(v) => v,
                             Err(_) => {
@@ -352,31 +395,26 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                         continue;
                     }
                     let mut is_float = false;
-                    while pos < n && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
-                        pos += 1;
-                    }
-                    if pos < n && bytes[pos] == b'.' && pos + 1 < n && bytes[pos + 1].is_ascii_digit() {
+                    pos = decimal_part_end(bytes, pos);
+                    check_digit_separators(src, tok_line, start..pos, 10, false)?;
+                    if bytes.get(pos) == Some(&b'.') && decimal_part_byte(bytes.get(pos + 1)) {
                         is_float = true;
-                        pos += 1;
-                        while pos < n && bytes[pos].is_ascii_digit() {
-                            pos += 1;
-                        }
+                        let fstart = pos + 1;
+                        pos = decimal_part_end(bytes, fstart);
+                        check_digit_separators(src, tok_line, fstart..pos, 10, false)?;
                     }
-                    // Optional exponent: [eE][+-]?digits (CPython-style
-                    // scientific notation). Only consumed when at least
-                    // one digit follows the optional sign, so a bare
-                    // 1e / 1.0e keeps the old error behaviour.
+                    // Optional exponent. Consume a digit or an underscore
+                    // after the optional sign so that a misplaced separator
+                    // is diagnosed here; bare 1e keeps the old behaviour.
                     if pos < n && matches!(bytes[pos], b'e' | b'E') {
                         let mut epos = pos + 1;
                         if epos < n && matches!(bytes[epos], b'+' | b'-') {
                             epos += 1;
                         }
-                        if epos < n && bytes[epos].is_ascii_digit() {
+                        if decimal_part_byte(bytes.get(epos)) {
                             is_float = true;
-                            pos = epos;
-                            while pos < n && bytes[pos].is_ascii_digit() {
-                                pos += 1;
-                            }
+                            pos = decimal_part_end(bytes, epos);
+                            check_digit_separators(src, tok_line, epos..pos, 10, false)?;
                         }
                     }
                     let text: String = src[start..pos].chars().filter(|&ch| ch != '_').collect();
@@ -384,6 +422,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                         let v: f64 = text.parse().map_err(|_| err_at(tok_line, tok_col, src, "bad float literal"))?;
                         out.push(Token { tok: Tok::Float(v), line: tok_line, col: tok_col, col_byte: tok_col_byte });
                     } else {
+                        // Decimal zero may be grouped (0_0), but leading
+                        // zeros are not valid in a nonzero decimal integer.
+                        if text.starts_with('0') && text.bytes().any(|b| b != b'0') {
+                            return Err(err_at(tok_line, tok_col, src, "leading zero in nonzero decimal integer literal"));
+                        }
                         match text.parse::<i64>() {
                             Ok(v) => out.push(Token { tok: Tok::Int(v), line: tok_line, col: tok_col, col_byte: tok_col_byte }),
                             // Past i64: arbitrary-precision literal,
