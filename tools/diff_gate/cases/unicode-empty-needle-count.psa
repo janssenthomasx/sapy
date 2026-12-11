@@ -1,0 +1,13 @@
+text = "aé🙂é"
+print(len(text))
+print(text.count(""))
+print(text.count("é"))
+
+combining = "é"
+print(len(combining))
+print(combining.count(""))
+
+ascii = "abc"
+print(ascii.count(""))
+empty = ""
+print(empty.count(""))

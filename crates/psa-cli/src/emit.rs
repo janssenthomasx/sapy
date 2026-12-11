@@ -18670,9 +18670,11 @@ fn __psa_str_sub_bytes(v: PsaVal, lo: i64, hi: i64) -> PsaVal {
 }
 
 fn __psa_str_count_sub(hay: PsaVal, needle: PsaVal) -> i64 {
-    let hn = __psa_bytes_len_h(hay.ipay as ptr);
     let nn = __psa_bytes_len_h(needle.ipay as ptr);
-    if nn == 0 { return hn + 1; };
+    // The empty substring matches at code-point boundaries, not
+    // between UTF-8 continuation bytes. Nonempty matching is bytewise.
+    if nn == 0 { return __psa_str_len(hay) + 1; };
+    let hn = __psa_bytes_len_h(hay.ipay as ptr);
     let c: i64 = 0;
     let i: i64 = 0;
     while i + nn <= hn {
