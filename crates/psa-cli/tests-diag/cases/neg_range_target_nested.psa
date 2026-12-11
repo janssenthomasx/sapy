@@ -1,0 +1,4 @@
+if True:
+    for i in range(2):
+        pass
+    print(i)

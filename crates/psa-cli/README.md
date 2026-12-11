@@ -137,6 +137,17 @@ advances to the next iteration without suppressing `else`. The step
 argument is still unsupported for range values and comprehensions.
 A range-loop `continue` across `try` or `with` remains outside the subset.
 
+A direct range loop in the module or an ordinary function can keep
+its plain i64 target for a following straight-line scalar read
+(`print(i)`, `last = i`, or `return i`). For a fresh target the
+signed literal bounds and proved constant step must guarantee an
+iteration. An established i64 binding is reused for these proved
+ranges and stays unchanged if the range is empty, including a read
+in the loop's `else`. A first read after an empty or unproved range
+does not get a default value. This is not a general binding analysis
+across nested control flow, nonlocal or captured targets, computed
+steps, or exception wrappers.
+
 A direct `continue` is also supported in `for item in values:`
 when `values` is a named static int or bool list and `item` is one
 fresh local target. The private cursor advances before the body,

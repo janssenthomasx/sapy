@@ -436,6 +436,9 @@ pub enum Stmt {
         /// Extended range forms (explicit step, trailing comma, direct
         /// continue) must not reinterpret a shadowing user binding.
         requires_builtin_range: bool,
+        /// Closure conversion has confirmed both the builtin iterator
+        /// and a plain (not captured) scalar loop binding.
+        local_builtin_target: bool,
         body: Vec<Stmt>,
         els: Option<Vec<Stmt>>,
         line: u32,

@@ -1,0 +1,5 @@
+limit = 2
+for i in range(limit):
+    pass
+else:
+    print(i)

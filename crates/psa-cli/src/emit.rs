@@ -68,6 +68,67 @@ enum WhileCondition {
     InlineConditional,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeTargetScope {
+    LoopOnly,
+    NewLocal,
+    ExistingLocal,
+}
+
+fn range_bound_i64(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Int(n) => Some(*n),
+        Expr::Unary(UnOp::Neg, inner) => range_bound_i64(inner)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// Only a simple read in the same straight-line suite can demand a
+/// retained binding. Stop at an intervening binding or unknown flow,
+/// rather than inferring which nested paths execute.
+fn range_target_read(stmts: &[Stmt], target: &str) -> Option<SourceAnchor> {
+    let plain = |e: &Expr| matches!(e,
+        Expr::Name(..) | Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) | Expr::NoneLit);
+    let read = |e: &Expr| match e {
+        Expr::Name(name, span) if name == target => Some(span.start),
+        _ => None,
+    };
+    for stmt in stmts {
+        match stmt {
+            Stmt::Pass { .. } => {}
+            Stmt::Assign { name, value, .. } if plain(value) => {
+                if let Some(at) = read(value) { return Some(at); }
+                if name == target { return None; }
+            }
+            Stmt::ExprStmt { value: Expr::Call(callee, args, kwargs, _), .. }
+                if matches!(&**callee, Expr::Name(name, _) if name == "print") && kwargs.is_empty() =>
+            {
+                match args.as_slice() {
+                    [] => {}
+                    [value] if plain(value) => {
+                        if let Some(at) = read(value) { return Some(at); }
+                    }
+                    _ => return None,
+                }
+            }
+            Stmt::Return { value, .. } => return value.as_ref().and_then(read),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn simple_range_target_body(stmts: &[Stmt]) -> bool {
+    stmts.iter().all(|stmt| match stmt {
+        Stmt::Pass { .. } | Stmt::Break { .. } | Stmt::Continue { .. }
+        | Stmt::ExprStmt { .. } | Stmt::Assign { .. } | Stmt::AugAssign { .. } => true,
+        Stmt::If { arms, els, .. } =>
+            arms.iter().all(|(_, arm)| simple_range_target_body(arm))
+                && els.as_ref().is_none_or(|arm| simple_range_target_body(arm)),
+        _ => false,
+    })
+}
+
 // The Unicode 15.0 White_Space property (PropList.txt). Keep this
 // literal-folding predicate in sync with __psa_int_text_space_width.
 // The ASCII information separators U+001C..U+001F are not in it.
@@ -1174,9 +1235,7 @@ pub fn emit_program_with_map(
         );
         main_ctx.line("__psa_class_attrs_seed();");
     }
-    for s in &prog.top {
-        em.emit_stmt(&mut main_ctx, s)?;
-    }
+    em.emit_linear_body(&mut main_ctx, &prog.top, true)?;
     // P1: main's fallthrough return is psa-added, anchored to the
     // last top-level statement (definition-site precision).
     if let Some(last) = prog.top.last() {
@@ -3992,15 +4051,14 @@ impl<'a> Rw<'a> {
                 };
                 main.push(Stmt::While { cond: c, body: b, els, line, anchor});
             }
-            Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor} => {
-                if requires_builtin_range
-                    && (self.conv.module_range_conflict
+            Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor, .. } => {
+                let shadowed_range = self.conv.module_range_conflict
                         || self.bound.contains("range")
                         || self.dglobal.contains("range")
                         || self.dnonlocal.contains("range")
                         || self.module_bound.contains("range")
-                        || self.chain.iter().any(|scope| scope.contains("range")))
-                {
+                        || self.chain.iter().any(|scope| scope.contains("range"));
+                if requires_builtin_range && shadowed_range {
                     return Err(eerr_at(Some(anchor),
                         "extended for-range syntax requires the unshadowed builtin range",
                     ));
@@ -4036,7 +4094,10 @@ impl<'a> Rw<'a> {
                 match target {
                     Cl::Plain => {
                         let b = self.rewrite_stmts(body)?;
-                        main.push(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body: b, els, line, anchor});
+                        main.push(Stmt::ForRange {
+                            var, start, stop, step, requires_builtin_range,
+                            local_builtin_target: !shadowed_range, body: b, els, line, anchor,
+                        });
                     }
                     cl => {
                         let tmp = self.conv.fresh("fv");
@@ -4048,7 +4109,10 @@ impl<'a> Rw<'a> {
                             line, anchor,
                         }];
                         b.extend(self.rewrite_stmts(body)?);
-                        main.push(Stmt::ForRange { var: tmp, start, stop, step, requires_builtin_range, body: b, els, line, anchor});
+                        main.push(Stmt::ForRange {
+                            var: tmp, start, stop, step, requires_builtin_range,
+                            local_builtin_target: false, body: b, els, line, anchor,
+                        });
                     }
                 }
             }
@@ -6178,6 +6242,8 @@ impl Emitter {
                 return Err(eerr_at(Some(anchor), &format!("call to undefined function `{}`", name)));
             }
         };
+        let plain_body = def.anchor.source == 0 && !def.anchor.is_synthetic()
+            && !def.name.contains('.') && !def.name.starts_with("__psa_") && !def.is_async;
         if def.param_count() != arg_tys.len() {
             return Err(eerr_at(Some(anchor),
                 &format!(
@@ -6271,12 +6337,7 @@ impl Emitter {
                 pending_call: false,
                 pending_call_name: None,
             };
-            let r = (|| {
-                for s in &def.body {
-                    self.emit_stmt(&mut sctx, s)?;
-                }
-                Ok::<(), Diagnostic>(())
-            })();
+            let r = self.emit_linear_body(&mut sctx, &def.body, plain_body);
             match r {
                 Ok(()) => sctx.ret,
                 Err(_) => None,
@@ -6319,12 +6380,7 @@ impl Emitter {
             pending_call: false,
             pending_call_name: None,
         };
-        let body_res = (|| {
-            for s in &def.body {
-                self.emit_stmt(&mut ctx, s)?;
-            }
-            Ok::<(), Diagnostic>(())
-        })();
+        let body_res = self.emit_linear_body(&mut ctx, &def.body, plain_body);
         self.in_progress.pop();
         if let Err(e) = body_res {
             self.sigs.remove(name);
@@ -8085,6 +8141,102 @@ impl Emitter {
         }
     }
 
+    fn range_target_scope(
+        ctx: &Ctx, stmt: &Stmt, rest: &[Stmt], definitely_bound: &HashSet<String>,
+    ) -> Result<RangeTargetScope, Diagnostic> {
+        let Stmt::ForRange {
+            var, start, stop, step: RangeStep::Literal(step), local_builtin_target: true,
+            body, els, anchor, ..
+        } = stmt else { return Ok(RangeTargetScope::LoopOnly); };
+        if anchor.source != 0 || anchor.is_synthetic() || var.starts_with("__psa_")
+            || sanitize_ident(var) != *var
+            || ctx.vars.iter().any(|(n, _, _)| n != var && sanitize_ident(n) == *var)
+            || ctx.deleted.iter().any(|(name, _)| name == var)
+        {
+            return Ok(RangeTargetScope::LoopOnly);
+        }
+        let nonempty = start.as_ref().map_or(Some(0), range_bound_i64)
+            .zip(range_bound_i64(stop))
+            .map(|(start, stop)| if *step > 0 { start < stop } else { start > stop });
+        // Unknown *values* of ordinary i64 bounds can still leave the
+        // target unset. Leave unrelated invalid/dynamic bound checks to
+        // the existing emission path.
+        let scalar_bound = |e: &Expr| range_bound_i64(e).is_some()
+            || matches!(e, Expr::Name(name, _) if ctx.lookup(name) == Some(Ty::Int)
+                && definitely_bound.contains(name) && ctx.moved_at(name).is_none()
+                && !ctx.deleted.iter().any(|(n, _)| n == name));
+        let after = range_target_read(rest, var).is_some();
+        let in_else = els.as_ref().and_then(|stmts| range_target_read(stmts, var));
+        if ((!after || nonempty.is_none()) && in_else.is_none()) || !simple_range_target_body(body)
+            || !els.as_ref().is_none_or(|e| simple_range_target_body(e))
+        {
+            return Ok(RangeTargetScope::LoopOnly);
+        }
+        let mut local_names = HashSet::new();
+        collect_bound(body, &mut local_names);
+        if let Some(els) = els { collect_bound(els, &mut local_names); }
+        if local_names.iter().any(|name| name != var && sanitize_ident(name) == *var) {
+            return Ok(RangeTargetScope::LoopOnly);
+        }
+        // Do not extend flow through binding expressions in the body.
+        // Plain scalar writes and the existing break/continue lowering
+        // assign the loop target where they already did.
+        let mut binds_in_expr = false;
+        walk_stmts_exprs(body, &mut |e| {
+            binds_in_expr |= matches!(e, Expr::Walrus { name, .. } if name == var);
+        });
+        if let Some(els) = els {
+            walk_stmts_exprs(els, &mut |e| {
+                binds_in_expr |= matches!(e, Expr::Walrus { name, .. } if name == var);
+            });
+        }
+        if binds_in_expr { return Ok(RangeTargetScope::LoopOnly); }
+        match ctx.lookup(var) {
+            Some(Ty::Int) if nonempty.is_some() && definitely_bound.contains(var)
+                && ctx.moved_at(var).is_none() =>
+                Ok(RangeTargetScope::ExistingLocal),
+            None if nonempty == Some(true) && after => Ok(RangeTargetScope::NewLocal),
+            None if nonempty != Some(true) && in_else.is_some()
+                && start.as_ref().is_none_or(&scalar_bound) && scalar_bound(stop) =>
+                Err(eerr_at(in_else, &format!("undefined variable `{}`", var))),
+            _ => Ok(RangeTargetScope::LoopOnly),
+        }
+    }
+
+    fn emit_linear_body(
+        &mut self, ctx: &mut Ctx, stmts: &[Stmt], plain_body: bool,
+    ) -> Result<(), Diagnostic> {
+        if !plain_body || self.program_exc || ctx.gen_chan.is_some() || !stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::ForRange {
+                step: RangeStep::Literal(_), local_builtin_target: true, ..
+            })
+        }) {
+            for stmt in stmts { self.emit_stmt(ctx, stmt)?; }
+            return Ok(());
+        }
+        // At a named function's entry, only its supplied parameters
+        // exist; at module entry none exist. Track direct assignments
+        // separately from potentially conditional emitter temporaries.
+        let mut definitely_bound: HashSet<String> = ctx.vars.iter()
+            .filter(|(_, ty, _)| *ty == Ty::Int).map(|(n, _, _)| n.clone()).collect();
+        for (i, stmt) in stmts.iter().enumerate() {
+            let scope = Self::range_target_scope(ctx, stmt, &stmts[i + 1..], &definitely_bound)?;
+            self.emit_stmt_with_range_scope(ctx, stmt, scope)?;
+            match stmt {
+                Stmt::Assign { name, .. } if ctx.lookup(name) == Some(Ty::Int) => {
+                    definitely_bound.insert(name.clone());
+                }
+                Stmt::Assign { .. } | Stmt::AugAssign { .. } | Stmt::Pass { .. }
+                | Stmt::ExprStmt { .. } => {}
+                Stmt::ForRange { var, .. } if scope != RangeTargetScope::LoopOnly => {
+                    definitely_bound.insert(var.clone());
+                }
+                _ => definitely_bound.clear(),
+            }
+        }
+        Ok(())
+    }
+
     fn emit_block(&mut self, ctx: &mut Ctx, stmts: &[Stmt]) -> Result<(), Diagnostic> {
         ctx.scopes.push(ctx.vars.len());
         ctx.std_scopes.push(ctx.std_objs.len());
@@ -8109,6 +8261,12 @@ impl Emitter {
     /// inside a finally discards a pending exception (CPython),
     /// and a break/continue is itself the exit.
     fn emit_stmt(&mut self, ctx: &mut Ctx, stmt: &Stmt) -> Result<(), Diagnostic> {
+        self.emit_stmt_with_range_scope(ctx, stmt, RangeTargetScope::LoopOnly)
+    }
+
+    fn emit_stmt_with_range_scope(
+        &mut self, ctx: &mut Ctx, stmt: &Stmt, range_scope: RangeTargetScope,
+    ) -> Result<(), Diagnostic> {
         // P1 source map: anchor every line this statement emits to
         // the statement's psa position (kind Stmt; Exact when the
         // post-rewrite anchor carries a column, else LineOnly).
@@ -8119,7 +8277,7 @@ impl Emitter {
         let stmt_p = if stmt_a.col >= 1 { Precision::Exact } else { Precision::LineOnly };
         ctx.set_anchor(stmt_a, SegKind::Stmt, stmt_p, None);
         ctx.diag_anchor = stmt_a;
-        let r = self.emit_stmt_inner(ctx, stmt);
+        let r = self.emit_stmt_inner(ctx, stmt, range_scope);
         if r.is_ok() && ctx.guard_depth > 0 {
             match stmt {
                 Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
@@ -8171,7 +8329,9 @@ impl Emitter {
         r
     }
 
-    fn emit_stmt_inner(&mut self, ctx: &mut Ctx, stmt: &Stmt) -> Result<(), Diagnostic> {
+    fn emit_stmt_inner(
+        &mut self, ctx: &mut Ctx, stmt: &Stmt, range_scope: RangeTargetScope,
+    ) -> Result<(), Diagnostic> {
         match stmt {
             // D8: nested defs and global/nonlocal declarations
             // are consumed by the closure-conversion pass and
@@ -9271,11 +9431,23 @@ impl Emitter {
                 } else {
                     start_code
                 };
+                let declare_target = |ctx: &mut Ctx| {
+                    ctx.declare(var, Ty::Int).map_err(|m| eerr_ctx(ctx, *line, &m))
+                };
+                if range_scope == RangeTargetScope::NewLocal {
+                    // The literal bounds prove an iteration before any
+                    // observable read. Only that iteration assigns the
+                    // Python target; the private counter starts below.
+                    declare_target(ctx)?;
+                    ctx.line(&format!("let {}: i64 = 0;", sanitize_ident(var)));
+                }
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());
                 ctx.std_scopes.push(ctx.std_objs.len());
-                ctx.declare(var, Ty::Int).map_err(|m| eerr_ctx(ctx, *line, &m))?;
+                if range_scope == RangeTargetScope::LoopOnly {
+                    declare_target(ctx)?;
+                }
                 // Materialise the stop value once (Python evaluates the
                 // range bound once; a bare expression in the while
                 // condition would re-evaluate every iteration).
@@ -9316,7 +9488,16 @@ impl Emitter {
                 } else {
                     None
                 };
-                ctx.line(&format!("let {}: i64 = {};", sanitize_ident(var), start_code));
+                let counter_seed = if range_scope == RangeTargetScope::LoopOnly {
+                    let name = sanitize_ident(var);
+                    ctx.line(&format!("let {}: i64 = {};", name, start_code));
+                    name
+                } else {
+                    // Don't write a pre-bound target unless the range
+                    // actually assigns it. An empty loop's else and
+                    // following statements see the original binding.
+                    start_code
+                };
                 // The range is driven by a separate counter and
                 // the loop variable is (re)bound at the top of
                 // each iteration, as CPython's range iterator
@@ -9327,7 +9508,7 @@ impl Emitter {
                 // current value in place.
                 ctx.tmp += 1;
                 let ctr = format!("__psa_ctr_{}_{}", line, ctx.tmp);
-                ctx.line(&format!("let {}: i64 = {};", ctr, sanitize_ident(var)));
+                ctx.line(&format!("let {}: i64 = {};", ctr, counter_seed));
                 let flag = self.loop_else_begin(ctx, els);
                 let cmp = if known_step > 0 { "<" } else { ">" };
                 ctx.line(&format!("while {} {} {} {{", ctr, cmp, stop_var));

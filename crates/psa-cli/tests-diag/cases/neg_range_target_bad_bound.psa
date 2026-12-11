@@ -1,0 +1,4 @@
+for i in range("x"):
+    pass
+else:
+    print(i)

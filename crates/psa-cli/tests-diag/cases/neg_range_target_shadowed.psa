@@ -1,0 +1,6 @@
+def range(n):
+    return [n]
+
+for i in range(2):
+    pass
+print(i)

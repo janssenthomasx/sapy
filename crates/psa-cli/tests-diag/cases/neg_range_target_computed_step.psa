@@ -1,0 +1,6 @@
+def step(n):
+    return n
+
+for i in range(0, 4, step(2)):
+    pass
+print(i)

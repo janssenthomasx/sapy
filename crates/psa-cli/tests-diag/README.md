@@ -95,6 +95,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   contrasts also pin zero, overflow, name/keyword input, rebinding,
   and an observable loop target in `else`. The established
   literal-step shadowed-builtin contrast still uses E2075.
+  The plain range-target scope contrasts pin E1021 at the actual
+  read when the empty/unproved loop can leave it unbound. They also
+  keep non-top-level lookup and shadowed iterator cases outside the
+  narrow literal-range binding proof.
   Grouped fixed-arity unpack tests distinguish non-flat targets
   (P068), an unproved RHS shape (P069), a count mismatch (P070),
   unsupported scopes (E2086), and failures of scalar staging or

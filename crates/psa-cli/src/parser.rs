@@ -846,7 +846,10 @@ impl Parser {
         let requires_builtin_range = explicit_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
         let step = explicit_step.unwrap_or(RangeStep::Literal(1));
         let els = self.parse_loop_else()?;
-        Ok(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor })
+        Ok(Stmt::ForRange {
+            var, start, stop, step, requires_builtin_range,
+            local_builtin_target: false, body, els, line, anchor,
+        })
     }
 
     /// `import a[.b]` / `from a[.b] import x [as y], ...` at
