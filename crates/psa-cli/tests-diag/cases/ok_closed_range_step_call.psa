@@ -1,0 +1,6 @@
+def show(n):
+    print(n)
+    return n
+
+for i in range(show(0), show(4), 1 + 1):
+    print(i)

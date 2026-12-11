@@ -1,0 +1,5 @@
+def range(start, stop, step):
+    return [start, stop]
+
+for i in range(0, 4, 1 + 1):
+    print(i)

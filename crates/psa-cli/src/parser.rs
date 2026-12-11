@@ -733,7 +733,7 @@ impl Parser {
         self.expect(&Tok::LParen)?;
         let mut stop = self.parse_expr()?;
         let mut start = None;
-        let mut literal_step = None;
+        let mut constant_step = None;
         let mut trailing_comma = false;
         if matches!(self.peek(), Tok::Comma) {
             self.bump();
@@ -749,8 +749,8 @@ impl Parser {
                     } else {
                         let step_anchor = self.anchor();
                         let expr = self.parse_expr()?;
-                        literal_step = Some(range_step_literal(&expr).filter(|n| *n != 0).ok_or_else(|| {
-                            perr_at(step_anchor.line, step_anchor, "for-range step must be a nonzero i64 integer literal")
+                        constant_step = Some(fold_range_step(&expr).filter(|n| *n != 0).ok_or_else(|| {
+                            perr_at(step_anchor.line, step_anchor, "for-range step must be a statically proved nonzero signed i64 constant")
                         })?);
                         if matches!(self.peek(), Tok::Comma) {
                             self.bump();
@@ -770,8 +770,8 @@ impl Parser {
                 "continue across a try or with inside a for-range loop is not supported",
             ));
         }
-        let requires_builtin_range = literal_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
-        let step = literal_step.unwrap_or(1);
+        let requires_builtin_range = constant_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
+        let step = constant_step.unwrap_or(1);
         let els = self.parse_loop_else()?;
         Ok(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor })
     }
@@ -2544,14 +2544,20 @@ fn parse_fstr_part(p: crate::lexer::FPart, line: u32, depth: usize) -> Result<FS
     }
 }
 
-fn range_step_literal(expr: &Expr) -> Option<i64> {
+/// Prove a closed arithmetic step before reusing the literal-step
+/// lowerer. This has no name or call evaluation to hoist or erase.
+/// Check every operation, not just the final result. The unsigned
+/// literal spelling of signed MIN under unary minus remains valid.
+fn fold_range_step(expr: &Expr) -> Option<i64> {
     match expr {
         Expr::Int(n) => Some(*n),
         Expr::Unary(UnOp::Neg, inner) => match &**inner {
-            Expr::Int(n) => n.checked_neg(),
             Expr::BigInt(digits) if digits == "9223372036854775808" => Some(i64::MIN),
-            _ => None,
+            other => fold_range_step(other)?.checked_neg(),
         },
+        Expr::Bin(left, BinOp::Add, right) => fold_range_step(left)?.checked_add(fold_range_step(right)?),
+        Expr::Bin(left, BinOp::Sub, right) => fold_range_step(left)?.checked_sub(fold_range_step(right)?),
+        Expr::Bin(left, BinOp::Mul, right) => fold_range_step(left)?.checked_mul(fold_range_step(right)?),
         _ => None,
     }
 }
@@ -2704,6 +2710,27 @@ mod tests {
             if matches!(args.as_slice(), [Expr::Int(2)])));
         assert_eq!(ops.as_slice(), &[BinOp::Lt, BinOp::LtEq, BinOp::NotEq]);
         assert_eq!((anchor.line, anchor.col), (1, 9));
+    }
+
+    #[test]
+    fn closed_range_step_folds_only_checked_nonzero_integer_arithmetic() {
+        let prog = parse_src("for i in range(1, 6, -(2 * 2 - 1),):\n    pass\n").unwrap();
+        assert!(matches!(&prog.top[0], Stmt::ForRange {
+            step: -3, requires_builtin_range: true, ..
+        }));
+
+        let prog = parse_src("for i in range(1, 6, -9223372036854775808 + 1):\n    pass\n").unwrap();
+        let Stmt::ForRange { step, .. } = &prog.top[0] else {
+            panic!("expected for-range after proving the step");
+        };
+        assert_eq!(*step, i64::MIN + 1);
+
+        for step in ["4 - 4", "0 * mark() + 2", "(9223372036854775807 + 1) - 1",
+                     "(-9223372036854775808 - 1) + 1", "2 // 1", "True + 1"] {
+            let source = format!("for i in range(1, 6, {step}):\n    pass\n");
+            let d = parse_src(&source).expect_err("unproved step must not reach the lowerer");
+            assert_eq!(d.code, "PSA-P022");
+        }
     }
 
     #[test]

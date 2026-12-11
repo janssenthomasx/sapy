@@ -1,0 +1,43 @@
+def show(n):
+    print(n)
+    return n
+
+# Positive, negative, and unit steps. Keep side-effecting bounds in order.
+for a in range(show(1), show(6), 2 * 2 - 2):
+    print(a)
+else:
+    print(10)
+
+for b in range(show(7), show(0), -(+(1 + 2)),):
+    if b == 4:
+        continue
+    print(b)
+else:
+    print(20)
+
+for c in range(0, 3, 2 * 2 - 3):
+    print(c)
+for d in range(3, 0, 2 * 2 - 5):
+    print(d)
+
+# The start is snapped before stop can overwrite its source variable.
+bound = 3
+for e in range(bound, (bound := 6), 1 + 1):
+    print(e)
+print(bound)
+
+# A sign-inconsistent interval exhausts normally, not via break.
+for f in range(show(3), show(9), 1 - 3):
+    print(999)
+else:
+    print(30)
+
+# Large proven steps use the unchanged bounded iteration path.
+for max_step in range(1, 9223372036854775807, 9223372036854775806 + 1):
+    print(max_step)
+else:
+    print(40)
+for min_step in range(-1, -9223372036854775807, -9223372036854775807 - 1):
+    print(min_step)
+else:
+    print(50)

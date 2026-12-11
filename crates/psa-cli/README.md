@@ -90,8 +90,14 @@ This adds no docstring reflection or class-body docstrings.
 In a `for name in range(stop)` or `for name in range(start, stop[, step])`
 loop, the bounds are evaluated once before iteration; `start`, if
 present, is evaluated before `stop`. A step may be a nonzero signed i64
-integer literal, including a negative step. A trailing comma is allowed.
-With these newer spellings, and when using `continue`, the loop requires
+integer literal or a closed integer expression using unary signs and
+`+`, `-`, and `*`, such as `2 * 3 - 1`. Every arithmetic operation
+must fit signed i64; `-9223372036854775808` is still a valid signed
+literal. The proof folds only a step that cannot evaluate a name or
+call, so the evaluation order of the actual bounds is unchanged.
+Zero, overflow, names, calls, and other step expressions remain
+explicitly refused. A trailing comma is allowed.
+With these spellings, and when using `continue`, the loop requires
 the unshadowed builtin `range`. A `break` skips that loop's `else`;
 exhaustion (including an empty range) runs it. A direct `continue`
 advances to the next iteration without suppressing `else`. The step

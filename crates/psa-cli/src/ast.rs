@@ -378,9 +378,9 @@ pub enum Stmt {
         var: String,
         start: Option<Expr>,
         stop: Expr,
-        /// A parser-checked nonzero i64 literal, or the default 1.
+        /// A parser-proved nonzero i64 constant, or the default 1.
         step: i64,
-        /// Extended range forms (literal step, trailing comma, direct
+        /// Extended range forms (explicit step, trailing comma, direct
         /// continue) must not reinterpret a shadowing user binding.
         requires_builtin_range: bool,
         body: Vec<Stmt>,

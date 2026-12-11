@@ -60,6 +60,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   loop-target or source-list binding/ownership. The legal twins
   use supported named static lists or guard the body without a
   control transfer.
+  Closed integer range-step tests pin P022 for a zero or unsafe proof
+  (including overflow of an intermediate result), and for names,
+  calls, or operators/types outside the closed arithmetic subset.
+  A shadowed builtin for the new form still uses E2075.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

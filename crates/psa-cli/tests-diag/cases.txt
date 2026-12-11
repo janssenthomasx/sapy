@@ -383,6 +383,14 @@ neg continue_foreach_global_target PSA-E2085     emit           5:5:error
 neg multi_target_range            PSA-P020       parse          1:1:found-token
 neg range_step                    PSA-P022       parse          2:23:found-token
 neg zero_for_range_step           PSA-P022       parse          1:23:found-token
+neg closed_range_step_zero        PSA-P022       parse          1:22:found-token
+neg closed_range_step_intermediate PSA-P022      parse          1:22:found-token
+neg closed_range_step_negation    PSA-P022       parse          1:22:found-token
+neg closed_range_step_product     PSA-P022       parse          1:22:found-token
+neg closed_range_step_operator    PSA-P022       parse          1:22:found-token
+neg closed_range_step_bool        PSA-P022       parse          1:22:found-token
+neg closed_range_step_call        PSA-P022       parse          5:22:found-token
+neg closed_range_step_shadow      PSA-E2075      emit           4:1:error
 neg continue_for_range            PSA-P023       parse          1:1:found-token
 neg import_alias                  PSA-P024       parse          1:11:found-token
 neg star_import                   PSA-P025       parse          1:16:found-token
