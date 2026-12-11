@@ -1,0 +1,20 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def int(value):
+    print("shadow")
+    if value:
+        return 41
+    return 42
+
+def pair(a, b):
+    print(a)
+    print(b)
+
+pair(seen(7), int(flag(8)))
+pair(seen(9), int(flag(0)))

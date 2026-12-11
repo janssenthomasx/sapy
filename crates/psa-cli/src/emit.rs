@@ -43,11 +43,14 @@ enum ConditionSite {
 }
 
 #[derive(Clone, Copy)]
-enum ExprPlacement {
+enum ExprPlacement<'a> {
     Ordinary,
     /// An effectful int left operand must run before the whole
     /// conditional or bool conversion on the right.
     I64ArithmeticRhs,
+    /// Keep an unshadowed bool conversion at its source argument
+    /// position, provided this remains an all-i64 direct signature.
+    I64PositionalArgument { callee: &'a str, arity: usize },
 }
 
 /// Keep the legacy while-test restrictions unless the test itself is a
@@ -5554,7 +5557,7 @@ impl Emitter {
         args: &[Expr],
         kwargs: &[(String, Expr)],
         line: u32,
-        placement: ExprPlacement,
+        placement: ExprPlacement<'_>,
     ) -> Result<Option<(String, Ty)>, Diagnostic> {
         if !matches!(
             fname,
@@ -5695,7 +5698,8 @@ impl Emitter {
                         }
                     };
                 }
-                let before_cast = matches!(placement, ExprPlacement::I64ArithmeticRhs)
+                let before_cast = matches!(placement,
+                    ExprPlacement::I64ArithmeticRhs | ExprPlacement::I64PositionalArgument { .. })
                     .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                 match t {
@@ -5705,9 +5709,15 @@ impl Emitter {
                             ctx.out.text.len() == site.output
                                 && ctx.prologue.text.len() == site.prologue && ctx.vars == vars
                                 && self.direct_scalar_operand_may_call(ctx, &args[0]) == Some(true)
+                                && match placement {
+                                    ExprPlacement::I64PositionalArgument { callee, arity } =>
+                                        self.i64_positional_signature(callee, arity),
+                                    _ => true,
+                                }
                         }) {
-                            // Keep the conversion and its effectful bool
-                            // operand after the arithmetic's left value.
+                            // The bool source stays after earlier operands.
+                            // Its emission can discover a callee signature,
+                            // so recheck the direct positional pin above.
                             return Ok(Some((static_bool_as_i64(&c), Ty::Int)));
                         }
                         ctx.tmp += 1;
@@ -9797,6 +9807,31 @@ impl Emitter {
         }
     }
 
+    fn is_direct_builtin_int(&self, ctx: &Ctx, e: &Expr) -> bool {
+        matches!(e, Expr::Call(callee, args, kwargs, _)
+            if args.len() == 1 && kwargs.is_empty()
+                && matches!(&**callee, Expr::Name(name, _) if name == "int"
+                    && ctx.lookup(name).is_none() && !self.defs.contains_key(name)))
+    }
+
+    fn i64_positional_signature(&self, name: &str, arity: usize) -> bool {
+        if self.in_progress.iter().any(|n| n == name) {
+            return false;
+        }
+        if let Some(sig) = self.sigs.get(name) {
+            return sig.params.len() == arity && sig.params.iter().all(|t| *t == Ty::Int)
+                && sig.ret.is_some_and(|t| t.is_scalar() || t == Ty::Void);
+        }
+        // The first direct call pins its formals to the actuals.
+        // Until a return type is known, only admit flat procedures
+        // that cannot return a value or contain a hidden return.
+        self.defs.get(name).is_some_and(|def| {
+            !def.is_async && def.params.len() == arity
+                && def.body.iter().all(|s| matches!(s,
+                    Stmt::ExprStmt { .. } | Stmt::Pass { .. } | Stmt::Return { value: None, .. }))
+        })
+    }
+
     /// Proof for a plain scalar operand. Some(true) means it contains
     /// an ordinary direct call that can have effects; Some(false)
     /// keeps the existing pure path. None is outside the direct,
@@ -11427,7 +11462,7 @@ impl Emitter {
         ctx: &mut Ctx,
         e: &Expr,
         line: u32,
-        placement: ExprPlacement,
+        placement: ExprPlacement<'_>,
     ) -> Result<(String, Ty), Diagnostic> {
         // P1 source map: lines materialised while evaluating this
         // expression (temps) anchor to the expression's psa line
@@ -11462,7 +11497,7 @@ impl Emitter {
         ctx: &mut Ctx,
         e: &Expr,
         line: u32,
-        placement: ExprPlacement,
+        placement: ExprPlacement<'_>,
     ) -> Result<(String, Ty), Diagnostic> {
         match e {
             Expr::Int(v) => Ok((v.to_string(), Ty::Int)),
@@ -15116,6 +15151,7 @@ impl Emitter {
                 // site, which is indistinguishable from Python's
                 // evaluate-once for immutable literals but NOT for
                 // mutable or computed defaults -- those stay loud.
+                let supplied_positional = args.len();
                 let bound_args: Vec<Expr>;
                 let mut vararg_slot: Option<usize> = None;
                 let mut kwarg_slot: Option<usize> = None;
@@ -15269,6 +15305,12 @@ impl Emitter {
                         eval_slots.push(i);
                     }
                 }
+                let positional_order = (fixed && !ordered && kwargs.is_empty()
+                    && supplied_positional == args.len()
+                    && ctx.while_condition == WhileCondition::Outside
+                    && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
+                    && args.iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a)))
+                    .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let saved_out = ordered.then(|| std::mem::take(&mut ctx.out));
                 let root_capture = ordered && ctx.ordered_args.is_none();
                 if root_capture {
@@ -15285,6 +15327,25 @@ impl Emitter {
                             (self.emit_container_temp(ctx, a, line)?, Ty::Dyn)
                         } else if let Expr::Str(s) = a {
                             (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
+                        } else if positional_order.as_ref().is_some_and(|(site, vars)| {
+                            ai > 0 && self.is_direct_builtin_int(ctx, a)
+                                && ctx.out.text.len() == site.output
+                                && ctx.prologue.text.len() == site.prologue && ctx.vars == *vars
+                                && arg_tys[..ai].iter().all(|t| *t == Ty::Int)
+                                && self.i64_positional_signature(&fname, args.len())
+                                && args[..ai].iter().try_fold(false, |has_call, earlier| {
+                                    self.direct_scalar_operand_may_call(ctx, earlier)
+                                        .map(|called| has_call || called)
+                                }) == Some(true)
+                                // The remaining actuals must add no setup
+                                // and must not force a non-i64 formal.
+                                && args[ai + 1..].iter().all(|later|
+                                    matches!(later, Expr::Int(_))
+                                        || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int)))
+                        }) {
+                            self.emit_expr_at(ctx, a, line, ExprPlacement::I64PositionalArgument {
+                                callee: &fname, arity: args.len(),
+                            })?
                         } else {
                             self.emit_expr(ctx, a, line)?
                         };
@@ -15558,10 +15619,7 @@ impl Emitter {
                     return self.emit_dyn_logic(ctx, lc, lt, *op, rc, rt, r_lines, line);
                 }
                 let ordered_rhs_shape = matches!(&**r, Expr::IfExp { .. })
-                    || matches!(&**r, Expr::Call(callee, args, kwargs, _)
-                        if args.len() == 1 && kwargs.is_empty()
-                            && matches!(&**callee, Expr::Name(name, _) if name == "int"
-                                && ctx.lookup(name).is_none() && !self.defs.contains_key(name)));
+                    || self.is_direct_builtin_int(ctx, r);
                 let check_rhs_order = (matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
                     && ordered_rhs_shape
                     && ctx.while_condition == WhileCondition::Outside
