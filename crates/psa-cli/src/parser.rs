@@ -1,6 +1,7 @@
 //! Recursive-descent parser for the .psa v0.1 subset.
 //! Unsupported Python constructs fail loudly here or in the emitter.
 
+use crate::annotation_profile;
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::lexer::{Tok, Token};
@@ -48,6 +49,9 @@ pub struct Parser {
     /// columns; a depth error from a sub-parser is line-only
     /// (the f-string convention).
     fstr_line: Option<u32>,
+    /// Only the independent program entry may erase primitive annotations.
+    standalone_entry: bool,
+    annotations_seen: bool,
 }
 
 fn perr(line: u32, msg: &str) -> Diagnostic {
@@ -78,6 +82,10 @@ fn perr_at(line: u32, anchor: SourceAnchor, msg: &str) -> Diagnostic {
     } else {
         perr(line, msg)
     }
+}
+
+fn annotation_not_closed(at: SourceAnchor) -> Diagnostic {
+    perr_at(at.line, at, "primitive annotations require a standalone direct program without shadowing or introspection")
 }
 
 /// Human wording for a token, for `expected X, found Y` messages:
@@ -135,6 +143,7 @@ fn tok_word(t: &Tok) -> String {
         Tok::Dot => "`.`",
         Tok::Plus => "`+`",
         Tok::Minus => "`-`",
+        Tok::Arrow => "`->`",
         Tok::Star => "`*`",
         Tok::Slash => "`/`",
         Tok::FloorDiv => "`//`",
@@ -175,7 +184,11 @@ fn tok_word(t: &Tok) -> String {
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, pos: 0, depth: 0, fstr_line: None }
+        Parser { toks, pos: 0, depth: 0, fstr_line: None, standalone_entry: false, annotations_seen: false }
+    }
+
+    pub fn standalone_entry(toks: Vec<Token>) -> Self {
+        Self { standalone_entry: true, ..Self::new(toks) }
     }
 
     /// G-26: a sub-parser that inherits the enclosing depth
@@ -184,7 +197,7 @@ impl Parser {
     /// f-string could still overflow the stack. `line` is the
     /// .psa line of the field (see `fstr_line`).
     pub fn new_with_depth(toks: Vec<Token>, depth: usize, line: u32) -> Self {
-        Parser { toks, pos: 0, depth, fstr_line: Some(line) }
+        Parser { toks, pos: 0, depth, fstr_line: Some(line), standalone_entry: false, annotations_seen: false }
     }
 
     /// G-26: enter one more nesting level; fail loudly with the
@@ -320,10 +333,10 @@ impl Parser {
         self.skip_newlines();
         while !matches!(self.peek(), Tok::Eof) {
             if matches!(self.peek(), Tok::Def) {
-                let f = self.parse_func(false)?;
+                let f = self.parse_func(false, true)?;
                 prog.funcs.push(f);
             } else if matches!(self.peek(), Tok::Async) {
-                let f = self.parse_func(true)?;
+                let f = self.parse_func(true, false)?;
                 prog.funcs.push(f);
             } else if matches!(self.peek(), Tok::Class) {
                 let c = self.parse_class()?;
@@ -331,12 +344,42 @@ impl Parser {
             } else if matches!(self.peek(), Tok::Import | Tok::From) {
                 let imp = self.parse_import()?;
                 prog.imports.push(imp);
+            } else if self.standalone_entry && matches!(self.peek(), Tok::Ident(_))
+                && matches!(self.peek2(), Tok::Colon)
+            {
+                prog.top.push(self.parse_annotated_module_binding()?);
             } else {
                 self.parse_stmt_line(&mut prog.top)?;
             }
             self.skip_newlines();
         }
+        if self.annotations_seen {
+            annotation_profile::check(&prog).map_err(annotation_not_closed)?;
+        }
         Ok(prog)
+    }
+
+    /// Read, but do not lower or use a type object as a type constraint.
+    fn parse_primitive_annotation(&mut self, followers: &[Tok]) -> Result<(), Diagnostic> {
+        let at = self.anchor();
+        if !matches!(self.bump(), Tok::Ident(ref n) if annotation_profile::primitive(n))
+            || !followers.contains(self.peek())
+        {
+            return Err(perr_at(at.line, at, "annotation must be a bare builtin primitive name"));
+        }
+        self.annotations_seen = true;
+        Ok(())
+    }
+
+    fn parse_annotated_module_binding(&mut self) -> Result<Stmt, Diagnostic> {
+        let anchor = self.anchor();
+        let Tok::Ident(name) = self.bump() else { unreachable!() };
+        self.expect(&Tok::Colon)?;
+        self.parse_primitive_annotation(&[Tok::Assign, Tok::Newline])?;
+        self.expect(&Tok::Assign)?;
+        let value = self.parse_expr()?;
+        self.expect(&Tok::Newline)?;
+        Ok(Stmt::Assign { name, value, line: anchor.line, anchor })
     }
 
     /// `class Name:` / `class Name(Base):` at top level (D4). The
@@ -391,7 +434,7 @@ impl Parser {
                 continue;
             }
             if matches!(self.peek(), Tok::Def) {
-                methods.push(self.parse_func(false)?);
+                methods.push(self.parse_func(false, false)?);
                 continue;
             }
             if matches!(self.peek(), Tok::Pass) {
@@ -426,7 +469,7 @@ impl Parser {
         Ok(ClassDef { name, base, methods, attrs, line, anchor })
     }
 
-    fn parse_func(&mut self, is_async: bool) -> Result<Func, Diagnostic> {
+    fn parse_func(&mut self, is_async: bool, module_def: bool) -> Result<Func, Diagnostic> {
         let line = self.line();
         let anchor = self.anchor();
         if is_async {
@@ -491,6 +534,13 @@ impl Parser {
                             ))
                         }
                     };
+                    if self.standalone_entry && matches!(self.peek(), Tok::Colon) {
+                        if !module_def {
+                            return Err(annotation_not_closed(self.anchor()));
+                        }
+                        self.bump();
+                        self.parse_primitive_annotation(&[Tok::Assign, Tok::Comma, Tok::RParen])?;
+                    }
                     let default = if matches!(self.peek(), Tok::Assign) {
                         self.bump();
                         seen_default = true;
@@ -521,6 +571,13 @@ impl Parser {
             }
         }
         self.expect(&Tok::RParen)?;
+        if self.standalone_entry && matches!(self.peek(), Tok::Arrow) {
+            if !module_def {
+                return Err(annotation_not_closed(self.anchor()));
+            }
+            self.bump();
+            self.parse_primitive_annotation(&[Tok::Colon])?;
+        }
         self.expect(&Tok::Colon)?;
         let body = self.parse_block()?;
         Ok(Func { name, params, vararg, kwarg, is_async, body, line, anchor })
@@ -587,8 +644,8 @@ impl Parser {
             // closure-conversion pass lifts it to a synthetic
             // top-level def; `async def` parses the same way
             // and is refused there (D8 v1).
-            Tok::Def => Stmt::Def(self.parse_func(false)?),
-            Tok::Async => Stmt::Def(self.parse_func(true)?),
+            Tok::Def => Stmt::Def(self.parse_func(false, false)?),
+            Tok::Async => Stmt::Def(self.parse_func(true, false)?),
             Tok::Import | Tok::From => {
                 return Err(perr_at(self.line(), self.anchor(),
                     "import is only allowed at the top level of a module in v1 (D6)",

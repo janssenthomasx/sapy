@@ -1,0 +1,24 @@
+def identity(x: int) -> str:
+    return x
+
+def default_bool(x: float = False) -> int:
+    return x
+
+def seen(x: str) -> bool:
+    print(x)
+    return x
+
+def pack(tens: float = 0, ones: bool = 0,) -> str:
+    return tens * 10 + ones
+
+def literal_numeric() -> str:
+    return 3.5
+
+print(identity(True))
+answer: str = identity(False)
+print(answer)
+print(default_bool())
+print(pack(ones=seen(2), tens=seen(1)))
+print(pack(ones=3))
+print(literal_numeric())
+print("__annotations__")

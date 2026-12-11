@@ -1,0 +1,7 @@
+def label():
+    print(3)
+    return 1
+
+def f(x: label()):
+    return x
+print(f(2))

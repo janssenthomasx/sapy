@@ -144,8 +144,10 @@ emitted with all-dynamic parameters (the closure machinery pins the
 signature before any call is emitted), direct calls with typed
 arguments adapt to an all-dynamic signature
 (`sig_param_compatible`: a dynamic parameter accepts any scalar
-argument), and psa has no parameter annotations (`def f(x: int)`
-is a parse error, PSA-P001). A module-level function in the same
+argument). P39 only admits primitive annotation spellings for
+standalone first-order programs; a capturing nested def or escaping
+function value is still outside that profile and no annotation pins
+a type. A module-level function in the same
 situation is rejected earlier by PSA-E5004 (`fn_val_code`).
 Probes (2026-12-05, head e4a68bd): call-then-value at module level
 lands on PSA-E5004; the same shape inside a nested function also

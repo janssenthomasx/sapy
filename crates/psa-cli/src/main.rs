@@ -5,6 +5,7 @@
 //! the `sa` toolchain (build-exe). The psa layer never claims a feature
 //! it cannot carry through that whole chain.
 
+mod annotation_profile;
 mod ast;
 mod diag;
 mod diag_registry;
@@ -454,7 +455,7 @@ fn run(
     // std "stream did not contain valid UTF-8" text.
     let src = read_psa_source(file, "cannot-read-file", format!("cannot read {}", file.display()))?;
     let toks = lexer::lex(&src)?;
-    let mut p = parser::Parser::new(toks);
+    let mut p = parser::Parser::standalone_entry(toks);
     let mut prog = p.parse_program()?;
     // sources[0] is always the main file (P0b); merge_imports
     // appends each imported module file in first-load order.

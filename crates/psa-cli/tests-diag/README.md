@@ -74,6 +74,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   and expected result after normal inference as well. E6014 is a
   compiler-invariant failure, not a new refusal for an ordinary source
   outside the closed-return proof.
+  Standalone primitive annotations are metadata-only within a closed
+  direct program. P071 pins forward, quoted, union and effectful
+  annotation expressions; P072 pins rebinding, import, nested scope,
+  callable escape and both function and module reflection.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

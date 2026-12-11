@@ -1,0 +1,2 @@
+value: int = 2
+print(__annotations__)

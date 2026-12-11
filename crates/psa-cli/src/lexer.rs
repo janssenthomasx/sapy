@@ -91,6 +91,7 @@ pub enum Tok {
     Dot,
     Plus,
     Minus,
+    Arrow,
     Star,
     Slash,
     FloorDiv,
@@ -582,6 +583,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
                     if peek(bytes, pos, b'=') {
                         pos += 2;
                         out.push(Token { tok: Tok::MinusEq, line: tok_line, col: tok_col, col_byte: tok_col_byte });
+                    } else if peek(bytes, pos, b'>') {
+                        pos += 2;
+                        out.push(Token { tok: Tok::Arrow, line: tok_line, col: tok_col, col_byte: tok_col_byte });
                     } else {
                         pos += 1;
                         out.push(Token { tok: Tok::Minus, line: tok_line, col: tok_col, col_byte: tok_col_byte });

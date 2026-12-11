@@ -1,0 +1,7 @@
+def f(x: Later):
+    return x
+
+def Later(x):
+    return x
+
+print(f(2))

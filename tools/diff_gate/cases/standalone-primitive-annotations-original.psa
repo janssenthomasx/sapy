@@ -1,0 +1,8 @@
+def score(a: int, b: int) -> int:
+    return a + b
+
+total: int = score(4, 3)
+if total > 5:
+    print(total)
+else:
+    print(0)

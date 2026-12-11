@@ -1,0 +1,4 @@
+def f(x: int):
+    return x
+saved = f
+print(saved(2))

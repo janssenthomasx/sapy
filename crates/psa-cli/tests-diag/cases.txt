@@ -489,3 +489,15 @@ neg comprehension_target_tuple    PSA-P059       parse          2:13:found-token
 neg comprehension_no_in           PSA-P060       parse          2:15:found-token
 neg unexpected_token_op           PSA-P062       parse          1:8:found-token
 neg fstring_trailing              PSA-P063       parse          2:found-token
+neg annot_callable_escape        PSA-P072     parse          3:1:found-token
+neg annot_expression             PSA-P071     parse          5:10:found-token
+neg annot_forward                PSA-P071     parse          1:10:found-token
+neg annot_function_reflection    PSA-P072     parse          3:1:found-token
+neg annot_import                 PSA-P072     parse          1:1:found-token
+neg annot_lazy_future            PSA-P072     parse          1:1:found-token
+neg annot_module_reflection      PSA-P072     parse          2:1:found-token
+neg annot_nested                 PSA-P072     parse          2:12:found-token
+neg annot_param_shadow           PSA-P072     parse          1:1:found-token
+neg annot_quoted                 PSA-P071     parse          1:13:found-token
+neg annot_rebound                PSA-P072     parse          3:1:found-token
+neg annot_union                  PSA-P071     parse          1:10:found-token
