@@ -1,0 +1,10 @@
+def seen(n):
+    print(n)
+    return n
+
+def keep(first, second):
+    return first
+
+first = seen(1)
+second = (seen(2) if True else None)
+print(keep(first, second))

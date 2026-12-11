@@ -11116,7 +11116,7 @@ impl Emitter {
                     eerr_ctx(ctx, line, "internal error: walrus target unbound after binding")
                 })?;
                 if ctx.ordered_args.is_some() && !ty.is_scalar() {
-                    return Err(eerr_ctx(ctx, line, "a walrus in an ordered keyword call must have a scalar value"));
+                    return Err(eerr_ctx(ctx, line, "a walrus in an ordered direct call must have a scalar value"));
                 }
                 Ok((name.clone(), ty))
             }
@@ -14722,6 +14722,9 @@ impl Emitter {
                         })
                         .unwrap_or(true)
                 {
+                    if args.iter().skip(1).any(direct_arg_has_setup) {
+                        explicit_slots.extend(0..args.len());
+                    }
                     args
                 } else if let Some(def) = self.defs.get(&fname) {
                     let fixed = def.params.len();
@@ -14834,18 +14837,21 @@ impl Emitter {
                     args
                 };
                 // Binding selects each destination slot, not when that
-                // operand runs. Atoms cannot affect one another, so
-                // keep their original fast path (including named
-                // container borrows). For reordered non-atomic fixed
-                // arguments, capture scalar operands in source order.
-                let ordered = vararg_slot.is_none() && kwarg_slot.is_none()
-                    && explicit_slots.windows(2).any(|i| i[0] > i[1])
+                // operand runs. Moreover, a later operand's setup can
+                // run ahead of an earlier operand even when the slots
+                // are in order. Capture both kinds at the call site.
+                let fixed = ctx.lookup(&fname).is_none()
+                    && vararg_slot.is_none() && kwarg_slot.is_none()
+                    && self.defs.get(&fname).is_some_and(|d| d.params.len() == args.len());
+                let reordered = explicit_slots.windows(2).any(|i| i[0] > i[1])
                     && explicit_slots.iter().any(|&i| !matches!(args[i],
                         Expr::Name(..) | Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_)
                         | Expr::Bool(_) | Expr::Str(_) | Expr::NoneLit
                     ));
+                let later_setup = explicit_slots.iter().skip(1).any(|&i| direct_arg_has_setup(&args[i]));
+                let ordered = fixed && (reordered || later_setup);
                 if ordered && (!ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0) {
-                    return Err(eerr_ctx(ctx, line, "ordered keyword calls inside exception wrappers are not supported"));
+                    return Err(eerr_ctx(ctx, line, "ordered direct calls inside exception wrappers are not supported"));
                 }
                 let mut eval_slots = if ordered { explicit_slots } else { Vec::new() };
                 let explicit_count = eval_slots.len();
@@ -14881,7 +14887,7 @@ impl Emitter {
                                 ctx.line(&format!("{} = {};", slot, c));
                                 c = slot;
                             } else if !(t.is_list() && matches!(a, Expr::Name(..))) {
-                                return Err(eerr_ctx(ctx, line, "ordered keyword calls require scalar arguments or named list borrows"));
+                                return Err(eerr_ctx(ctx, line, "ordered direct calls require scalar arguments or named list borrows"));
                             }
                             // Do not stage a list through a value temp:
                             // the ownership check below keeps the actual
@@ -14939,7 +14945,7 @@ impl Emitter {
                     }
                     let borrow = sig.param_borrow.get(i).copied().unwrap_or(false);
                     if ordered && !borrow {
-                        return Err(eerr_ctx(ctx, line, "ordered keyword calls cannot move list arguments"));
+                        return Err(eerr_ctx(ctx, line, "ordered direct calls cannot move list arguments"));
                     }
                     match a {
                         Expr::Name(n, span) => {
@@ -14985,7 +14991,7 @@ impl Emitter {
                         Ty::Void => format!("(if true {{ {} {}; }} else {{}})", setup, call),
                         Ty::Int => format!("(if true {{ {} {} }} else {{ 0i64 }})", setup, call),
                         Ty::Float | Ty::Bool => format!("(if true {{ {} {} }} else {{ {} }})", setup, call, ret.default_lit()),
-                        _ => return Err(eerr_ctx(ctx, line, "ordered keyword calls require a scalar or void return")),
+                        _ => return Err(eerr_ctx(ctx, line, "ordered direct calls require a scalar or void return")),
                     };
                     ctx.note_call(Some(callee_name));
                     Ok((code, ret))
@@ -16289,6 +16295,13 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
 /// `+`, `-`, `*` lower to (float operands keep the bare operator,
 /// so counting those ops unconditionally stays a harmless
 /// over-approximation, as stmt_may_call's contract allows)?
+/// These direct argument forms emit statements before their result
+/// code. This test does not claim to classify setup hidden inside an
+/// arbitrary compound argument expression.
+fn direct_arg_has_setup(e: &Expr) -> bool {
+    matches!(e, Expr::IfExp { .. } | Expr::Walrus { .. })
+}
+
 fn expr_has_call(e: &Expr) -> bool {
     match e {
         Expr::Call(..) | Expr::MethodCall { .. } => true,

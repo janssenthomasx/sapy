@@ -100,7 +100,11 @@ named static list borrows, which are not copied or moved, and the
 existing literal defaults. Reordered effectful calls that need a list
 move, other non-scalar arguments or results, or an exception wrapper
 are outside this lowering. Variable argument collections and computed
-callables use their existing rules.
+callables use their existing rules. For the same fixed direct calls, a
+later argument that is itself a conditional expression or a walrus is
+also kept in source order, whether passed positionally or by a keyword
+already in parameter order. This is not a general ordering pass for
+compound expressions and does not change the while-condition rules.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
