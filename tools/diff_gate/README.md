@@ -63,8 +63,8 @@ python3 -B tools/diff_gate/test_run_cases.py
 本仓覆盖 **valid-integer-separator**、**dynamic-numeric-comparison**、
 **dynamic-numeric-boundaries**、**unicode-empty-needle-count**、
 **dynamic-decimal-text**、**unicode-rfind**、**unicode-rfind-bounds**、
-**stdlib-bisect-readonly**、**static-bool-abs**、**plain-text-escapes** 和
-**range-bound-order**。动态比较语料
+**stdlib-bisect-readonly**、**static-bool-abs**、**plain-text-escapes**、
+**range-bound-order** 和 **range-terminal-break**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
@@ -82,6 +82,8 @@ ASCII、接收者先于参数且各只求值一次，以及类自有方法。
 三引号、原始字符串及字节串对照；不宣称 f-string 或 Unicode 名称转义支持。
 `for ... in range(...)` 对照单/双参数、空区间和 `else`，验证起点先于终点、
 每个参数只求值一次，包括条件表达式、赋值表达式，以及嵌套循环中的动态整数。
+末尾 `break` 样例另外验证空/正常耗尽与中断时不同的 `else` 路径、
+嵌套循环各自的控制转移、循环后语句、修改循环变量不影响迭代，以及 i64 末端。
 十进制文本语料对照变量、函数返回和字面量，覆盖符号、首尾 Unicode 15.0
 White_Space、单下划线、前导零和 i64/bigint 边界。非 ASCII 数字仍不在
 字面量折叠或运行时转换范围内，并非 CPython 拒绝。

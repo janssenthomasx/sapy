@@ -8933,9 +8933,7 @@ impl Emitter {
                 // last iterated value (le05's else clause reads
                 // it), a body write to the variable cannot
                 // perturb the iteration, and a break leaves the
-                // current value in place. (continue is refused
-                // in for-range loops, PSA-P023, so the counter
-                // increment at the body end cannot be skipped.)
+                // current value in place.
                 ctx.tmp += 1;
                 let ctr = format!("__psa_ctr_{}_{}", line, ctx.tmp);
                 ctx.line(&format!("let {}: i64 = {};", ctr, sanitize_ident(var)));
@@ -8943,6 +8941,12 @@ impl Emitter {
                 ctx.line(&format!("while {} < {} {{", ctr, stop_var));
                 ctx.indent += 1;
                 ctx.line(&format!("{} = {};", sanitize_ident(var), ctr));
+                // As in ForEach, advance the hidden counter before the
+                // source body so a terminal break has no generated code
+                // after it (which SA rejects with FallthroughForbidden).
+                // The visible value is already bound, and ctr < stop
+                // guarantees this increment fits in i64.
+                ctx.line(&format!("{} = {} + 1;", ctr, ctr));
                 // Body statements share the loop scope (the loop variable
                 // stays visible); nested blocks scope themselves.
                 ctx.loop_depth += 1;
@@ -8950,7 +8954,6 @@ impl Emitter {
                     self.emit_stmt(ctx, s)?;
                 }
                 ctx.loop_depth -= 1;
-                ctx.line(&format!("{} = {} + 1;", ctr, ctr));
                 ctx.indent -= 1;
                 ctx.line("}");
                 self.loop_else_stack.pop();

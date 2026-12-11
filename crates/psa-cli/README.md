@@ -81,10 +81,11 @@ by this subset.
 
 In a `for name in range(stop)` or `for name in range(start, stop)`
 loop, the bounds are evaluated once before iteration; with two bounds,
-`start` is evaluated before `stop`. This does not add a step argument
-or change which types are accepted as bounds. Parameter and return
-annotations (`x: int`, `-> int`) remain outside the subset; types and
-ownership are inferred, not taken from annotations.
+`start` is evaluated before `stop`. A `break` skips that loop's `else`;
+exhaustion (including an empty range) runs it. A step argument and a
+`continue` targeting the range loop remain outside the subset.
+Function parameter and return annotations (`x: int`, `-> int`) also
+remain outside the subset; PSA infers types and ownership.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 

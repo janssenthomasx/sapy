@@ -1,0 +1,69 @@
+def report(mark, bound):
+    print(mark)
+    return bound
+
+for i in range(3):
+    print(i)
+    break
+print(100)
+
+for j in range(report(201, 1), report(202, 4)):
+    print(j)
+    break
+else:
+    print(299)
+print(203)
+
+for k in range(report(301, 4), report(302, 1)):
+    print(k)
+    break
+else:
+    print(303)
+print(304)
+
+# The inner break does not suppress the outer loop's iterations or else.
+for outer in range(2):
+    print(400 + outer)
+    for inner in range(3):
+        print(inner)
+        break
+    else:
+        print(499)
+    print(410 + outer)
+else:
+    print(420)
+print(421)
+
+# A body assignment does not change the next iteration's range value.
+for i in range(1, 4):
+    print(i)
+    i = 7
+else:
+    print(i)
+print(100)
+
+# Only the taken conditional break skips else, not earlier fallthrough.
+for j in range(4):
+    if j == 2:
+        break
+    print(j)
+else:
+    print(999)
+print(200)
+
+# Continue in the nested while still goes to that while's next test.
+for outer in range(2):
+    cursor = 0
+    while cursor < 3:
+        cursor += 1
+        if cursor == 2:
+            continue
+        print(cursor)
+    print(outer)
+else:
+    print(300)
+
+for last in range(9223372036854775806, 9223372036854775807):
+    print(last)
+else:
+    print(400)
