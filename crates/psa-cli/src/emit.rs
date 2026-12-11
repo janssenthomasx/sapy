@@ -9949,8 +9949,8 @@ impl Emitter {
             return sig.ret.filter(|t| t.is_scalar() || *t == Ty::Void);
         }
         // The first direct call pins its formals to the actuals. A
-        // flat procedure or a single closed i64 return is enough
-        // evidence, but we don't pre-pin or loosen normal inference.
+        // flat procedure or a closed i64 return is enough evidence;
+        // we don't pre-pin or loosen normal inference.
         let def = self.defs.get(name)?;
         if def.is_async || def.params.len() != arity {
             return None;
@@ -9958,11 +9958,30 @@ impl Emitter {
         if flat_void_body(&def.body) {
             return Some(Ty::Void);
         }
-        match def.body.as_slice() {
-            [Stmt::Return { value: Some(value), .. }] if closed_positional_i64_return(value, def) =>
-                Some(Ty::Int),
-            _ => None,
-        }
+        let value = match def.body.as_slice() {
+            [Stmt::Return { value: Some(value), .. }] => value,
+            [prefix, Stmt::Return { value: Some(value), .. }]
+                if self.literal_print_before_positional_return(def, prefix) => value,
+            _ => return None,
+        };
+        closed_positional_i64_return(value, def).then_some(Ty::Int)
+    }
+
+    /// One literal print neither binds or moves a value nor changes the
+    /// return path. Inspect the post-closure AST: a captured/shadowed
+    /// read is not this ordinary builtin name. The statement itself is
+    /// still emitted in the callee and runs only after all actuals.
+    fn literal_print_before_positional_return(&self, def: &Func, prefix: &Stmt) -> bool {
+        def.anchor.source == 0 && !def.anchor.is_synthetic()
+            && !def.name.contains('.') && !def.name.starts_with("__psa_")
+            && def.vararg.is_none() && def.kwarg.is_none()
+            && def.params.iter().all(|(name, default)| name != "print" && default.is_none())
+            && !self.defs.contains_key("print") && !self.class_ids.contains_key("print")
+            && !self.const_names.contains_key("print")
+            && !self.modules.iter().any(|key| key.split('.').next() == Some("print"))
+            && matches!(prefix, Stmt::ExprStmt { value: Expr::Call(callee, args, kwargs, _), .. }
+                if matches!(&**callee, Expr::Name(name, _) if name == "print")
+                    && matches!(args.as_slice(), [Expr::Str(_)]) && kwargs.is_empty())
     }
 
     /// Proof for a plain scalar operand. Some(true) means it contains
@@ -23191,6 +23210,41 @@ fn escape_sla_str(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod positional_projection_tests {
+    use super::emit_program;
+
+    #[test]
+    fn first_i64_return_allows_only_the_literal_print_prefix() {
+        // Use the ordinary CLI stack for compiling the two called defs.
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = concat!(
+                "def seen(n):\n    print(n)\n    return n\n\n",
+                "def flag(n):\n    print(n)\n    return n > 0\n\n",
+                "def total(a, b):\n    print(\"body\")\n    return a + b\n\n",
+                "print(total(seen(7), int(flag(8))))\n",
+            );
+            let emit = |src: &str| {
+                let tokens = crate::lexer::lex(src).unwrap();
+                let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+                emit_program(&program).unwrap().0
+            };
+            assert!(emit(source).contains("__py_total(__py_seen(7), (if (__py_flag(8))"));
+            for prefix in [
+                "print(a)",
+                "print(\"body\", end=\"!\")",
+                "print(\"body\")\n    print(\"second\")",
+                "local = 1",
+            ] {
+                let other = source.replace("print(\"body\")", prefix);
+                assert!(emit(&other).contains("__psa_cv_"), "{prefix}");
+            }
+            let default = source.replace("def total(a, b)", "def total(a, b=1)");
+            assert!(emit(&default).contains("__psa_cv_"));
+        }).unwrap().join().unwrap();
+    }
 }
 
 #[cfg(test)]

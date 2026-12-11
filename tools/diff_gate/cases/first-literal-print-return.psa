@@ -1,0 +1,13 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b):
+    print("body")
+    return a + b
+
+print(total(seen(7), int(flag(8))))

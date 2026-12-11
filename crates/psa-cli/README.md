@@ -209,6 +209,15 @@ also kept in source order, whether passed positionally or by a keyword
 already in parameter order. This is not a general ordering pass for
 compound expressions and does not change the while-condition rules.
 
+In the existing direct positional i64 lowering for a later
+`int(bool_expression)`, the first call to a top-level definition
+can also prove a closed i64 return preceded by one unshadowed
+builtin `print("literal")`.
+The print remains in the called function, after the arguments;
+ordinary type inference still verifies the all-i64 signature.
+This proof does not cover other prefixes, bindings, defaulted
+parameters, or dynamic calls.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it

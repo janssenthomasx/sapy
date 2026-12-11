@@ -1,0 +1,28 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def wide(a, b, c, d):
+    print("wide")
+    return a - b + c + d
+
+def reverse(a, b):
+    print("reverse")
+    return -(a * 2) + b
+
+def unused(a, b):
+    print("must not print")
+    return a + b
+
+# Two effectful earlier actuals, a false bool, and a pure fourth actual.
+print(wide(seen(4), seen(7), int(flag(-2)), 5))
+
+# New first call at a selected expression site, not the unused branch.
+print(unused(seen(99), int(flag(99))) if False else reverse(seen(6), int(flag(0))))
+
+# A now-pinned signature keeps the established direct call path.
+print(wide(seen(5), seen(8), int(flag(3)), 1))
