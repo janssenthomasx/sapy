@@ -64,10 +64,11 @@ python3 -B tools/diff_gate/test_run_cases.py
 **dynamic-numeric-boundaries**、**unicode-empty-needle-count**、
 **dynamic-decimal-text**、**unicode-rfind**、**unicode-rfind-bounds**、
 **stdlib-bisect-readonly**、**static-bool-abs**、**plain-text-escapes**、
-**range-bound-order**、**range-terminal-break**、**range-continue** 和
-**range-literal-step**、**reordered-keyword-call** 和
-**keyword-ordered-list-borrow**、**direct-call-staged-order** 和
-**adjacent-text-literals** 和 **trailing-fixed-calls**。动态比较语料
+**range-bound-order**、**range-terminal-break**、**range-continue**、
+**range-literal-step**、**reordered-keyword-call**、
+**keyword-ordered-list-borrow**、**direct-call-staged-order**、
+**adjacent-text-literals**、**trailing-fixed-calls** 和
+**static-int-statement-conditions**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
@@ -101,6 +102,8 @@ ASCII、接收者先于参数且各只求值一次，以及类自有方法。
 覆盖任意复合实参或改变 while 条件的限制。
 固定参数定义和普通名称调用的尾逗号对照缺省值、位置/关键字、跨行和嵌套调用，
 并保留关键字重排和条件实参的已验求值顺序。它不新增实参数量或改变方法调用语法。
+语句整数条件对照零与负数、`elif` 的跳过、`while` 逐轮再求值、`break`/`continue`
+和 `else`，以及既有整条件海象和外部变量更新。不扩大其他条件位点或真值协议。
 十进制文本语料对照变量、函数返回和字面量，覆盖符号、首尾 Unicode 15.0
 White_Space、单下划线、前导零和 i64/bigint 边界。非 ASCII 数字仍不在
 字面量折叠或运行时转换范围内，并非 CPython 拒绝。

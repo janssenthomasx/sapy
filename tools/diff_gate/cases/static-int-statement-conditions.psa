@@ -1,0 +1,66 @@
+def seen(mark, value):
+    print(mark)
+    return value
+
+if 0:
+    print(999)
+else:
+    print(100)
+if -3:
+    print(101)
+elif seen(999, 1):
+    print(999)
+
+if seen(201, 0):
+    print(999)
+elif seen(202, -2):
+    print(203)
+elif seen(999, 1):
+    print(999)
+else:
+    print(999)
+
+def tick(n):
+    print(n)
+    return n
+
+n = 3
+while tick(n):
+    if n == 2:
+        n -= 1
+        continue
+    print(100 + n)
+    n -= 1
+else:
+    print(111)
+
+while seen(210, -1):
+    print(211)
+    break
+else:
+    print(999)
+print(212)
+while 0:
+    print(999)
+else:
+    print(213)
+
+if (fresh := seen(301, 5)):
+    print(fresh)
+print(fresh)
+
+slot = 0
+n = 2
+while (slot := seen(310 + n, n)):
+    print(slot)
+    n -= 1
+else:
+    print(slot)
+print(slot)
+
+def size():
+    return len("x")
+
+while size():
+    print(801)
+    break

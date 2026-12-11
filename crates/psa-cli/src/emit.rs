@@ -33,7 +33,7 @@ pub enum Ty {
     Dyn,
 }
 
-/// Source position that requires a bool or receives dynamic truthiness.
+/// Source position for condition typing and diagnostics.
 enum ConditionSite {
     MatchGuard,
     Comprehension,
@@ -7037,9 +7037,9 @@ impl Emitter {
         }
     }
 
-    /// A condition position: bools pass through and dynamic values go
-    /// through truthiness. Reject other types at the operand's actual
-    /// span, or use the same fallback as eerr_ctx for span-less syntax.
+    /// Bools pass through and dynamic values use existing truthiness.
+    /// Statement conditions also accept a statically known i64 by
+    /// comparing it with zero at that condition's original site.
     fn emit_condition(
         &mut self,
         ctx: &mut Ctx,
@@ -7047,31 +7047,46 @@ impl Emitter {
         line: u32,
         site: ConditionSite,
     ) -> Result<String, Diagnostic> {
+        let setup_start = ctx.out.text.len();
         let (code, ty) = self.emit_expr(ctx, expr, line)?;
+        let anchor = || {
+            Some(
+                expr_span_start(expr)
+                    .filter(|a| !a.is_synthetic() && a.col >= 1)
+                    .unwrap_or_else(|| {
+                        let a = ctx.diag_anchor;
+                        if !a.is_synthetic() && a.line == line && a.col >= 1 {
+                            a
+                        } else {
+                            SourceAnchor::at(line, 0, None)
+                        }
+                    }),
+            )
+        };
         match ty {
             Ty::Bool => Ok(code),
+            Ty::Int if matches!(&site, ConditionSite::If | ConditionSite::While) => {
+                // Only the plain while path emits its setup above the
+                // loop; a whole-condition walrus is already lowered
+                // inside the loop and is re-evaluated each iteration.
+                if matches!(&site, ConditionSite::While) && ctx.in_while_cond
+                    && ctx.out.text.len() != setup_start
+                {
+                    return Err(eerr_at(anchor(), "integer while condition needs setup that would run before the loop"));
+                }
+                Ok(format!("({}) != 0i64", code))
+            }
             Ty::Dyn => {
                 self.used_dyn = true;
                 Ok(format!("__psa_dyn_truthy({})", code))
             }
             _ => {
-                let anchor = Some(
-                    expr_span_start(expr)
-                        .filter(|a| !a.is_synthetic() && a.col >= 1)
-                        .unwrap_or_else(|| {
-                            let a = ctx.diag_anchor;
-                            if !a.is_synthetic() && a.line == line && a.col >= 1 {
-                                a
-                            } else {
-                                SourceAnchor::at(line, 0, None)
-                            }
-                        }),
-                );
+                let anchor = anchor();
                 Err(match site {
                     ConditionSite::MatchGuard => eerr_at(anchor, "match guard must be bool"),
                     ConditionSite::Comprehension => eerr_at(anchor, "comprehension condition"),
-                    ConditionSite::If => eerr_at(anchor, "if condition must be bool"),
-                    ConditionSite::While => eerr_at(anchor, "while condition must be bool"),
+                    ConditionSite::If => eerr_at(anchor, "if condition must be bool, int, or dynamic"),
+                    ConditionSite::While => eerr_at(anchor, "while condition must be bool, int, or dynamic"),
                     ConditionSite::IfExpression => {
                         eerr_at(anchor, "if-expression condition must be bool")
                     }

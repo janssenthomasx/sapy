@@ -98,6 +98,14 @@ advances to the next iteration without suppressing `else`. The step
 argument is still unsupported for range values and comprehensions.
 A range-loop `continue` across `try` or `with`, and `continue` targeting
 a general for-each loop, remain outside the subset.
+
+`if`, `elif` and `while` statements accept statically known integer
+conditions: zero is false and a nonzero integer is true. Bools and
+dynamic conditions keep their existing behavior. A `while` integer
+condition that would need setup before the loop is refused; putting
+that setup in a function lets it run at each check. This does not add
+static float or container truthiness, nor change other condition sites.
+
 Function parameter and return annotations (`x: int`, `-> int`) also
 remain outside the subset; PSA infers types and ownership.
 

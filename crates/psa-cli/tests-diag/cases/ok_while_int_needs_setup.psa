@@ -1,0 +1,6 @@
+def size():
+    return len("x")
+
+while size():
+    print(801)
+    break

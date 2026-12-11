@@ -1,4 +1,4 @@
-flag = 1
+flag = 1.5
 while flag:
     print(7)
     break
