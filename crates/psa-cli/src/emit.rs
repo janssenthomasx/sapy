@@ -8877,21 +8877,43 @@ impl Emitter {
                 Ok(())
             }
             Stmt::ForRange { var, start, stop, body, els, line, anchor: _} => {
+                // Evaluate the start before even emitting the stop's setup
+                // lines. The start's expression code can itself call a
+                // function, and a conditional stop can emit statements.
+                // Save the original value so both arguments have been
+                // evaluated before a dynamic-to-int check runs.
+                let (start_code, start_ty) = if let Some(expr) = start {
+                    let (code, ty) = self.emit_expr(ctx, expr, *line)?;
+                    if !matches!(ty, Ty::Int | Ty::Dyn) {
+                        return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
+                    }
+                    ctx.tmp += 1;
+                    let name = format!("__psa_start_{}_{}", line, ctx.tmp);
+                    if ty == Ty::Dyn {
+                        // Reuse the staged binding path, including when
+                        // this range is nested in a block.
+                        self.emit_bind_dyn_code(ctx, &name, &code, *line)?;
+                    } else {
+                        // An assignment copies a named scalar; a `let`
+                        // directly from another name can consume it.
+                        ctx.line(&format!("let {}: i64 = 0;", name));
+                        ctx.line(&format!("{} = {};", name, code));
+                    }
+                    (name, ty)
+                } else {
+                    ("0".to_string(), Ty::Int)
+                };
                 let (mut stop_code, stop_ty) = self.emit_expr(ctx, stop, *line)?;
                 if stop_ty == Ty::Dyn {
                     stop_code = self.unbox_code(ctx, stop_code, Ty::Int, *line)?;
                 } else if stop_ty != Ty::Int {
                     return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                 }
-                let (mut start_code, start_ty) = match start {
-                    Some(e) => self.emit_expr(ctx, e, *line)?,
-                    None => ("0".to_string(), Ty::Int),
+                let start_code = if start_ty == Ty::Dyn {
+                    self.unbox_code(ctx, start_code, Ty::Int, *line)?
+                } else {
+                    start_code
                 };
-                if start_ty == Ty::Dyn {
-                    start_code = self.unbox_code(ctx, start_code, Ty::Int, *line)?;
-                } else if start_ty != Ty::Int {
-                    return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
-                }
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());

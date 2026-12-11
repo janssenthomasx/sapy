@@ -1,0 +1,44 @@
+def report(mark, bound):
+    print(mark)
+    return bound
+
+for i in range(report(101, 1), report(102, 4)):
+    print(i)
+else:
+    print(103)
+
+for j in range(report(201, 4), report(202, 1)):
+    print(j)
+else:
+    print(203)
+
+for k in range(report(301, 2)):
+    print(k)
+else:
+    print(302)
+
+for s in range(report(401, 1), (report(402, 4) if True else report(499, 6))):
+    print(s)
+
+for t in range((report(501, 1) if True else report(599, 6)), report(502, 4)):
+    print(t)
+
+# The value of the first argument is captured before a later assignment.
+saved_start = 1
+for snap in range(saved_start, (saved_start := 3)):
+    print(snap)
+print(saved_start)
+
+def dynamic_bound(mark, value, okay):
+    print(mark)
+    if okay:
+        return value
+    return None
+
+for u in range(dynamic_bound(701, 1, True), dynamic_bound(702, 3, True)):
+    print(u)
+
+# Re-evaluate an inner range's bounds for each outer iteration.
+for outer in range(2):
+    for repeat in range(dynamic_bound(801, outer, True), report(802, 2)):
+        print(repeat)

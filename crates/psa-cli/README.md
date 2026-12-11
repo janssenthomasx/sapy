@@ -79,6 +79,13 @@ escape handling are unchanged. Named and octal text escapes,
 backslash-newline continuations and unknown escapes are not covered
 by this subset.
 
+In a `for name in range(stop)` or `for name in range(start, stop)`
+loop, the bounds are evaluated once before iteration; with two bounds,
+`start` is evaluated before `stop`. This does not add a step argument
+or change which types are accepted as bounds. Parameter and return
+annotations (`x: int`, `-> int`) remain outside the subset; types and
+ownership are inferred, not taken from annotations.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it
