@@ -1,0 +1,62 @@
+def from_start(text, needle, start):
+    return text.rfind(needle, start)
+
+def bounded(text, needle, start, end):
+    return text.rfind(needle, start, end)
+
+# Preserve the exact two calls previously enrolled as profile refusals.
+print("abca".rfind("a", 2))
+print("abca".rfind("a", 0, 2))
+
+# Positions in this text are code points, and end is exclusive.
+s = "aé🙂áé🙂Z"
+print(from_start(s, "é🙂", 1))
+print(bounded(s, "é🙂", 1, 6))
+print(bounded(s, "é🙂", 2, 6))
+print(bounded(s, "🙂", 2, -1))
+print(bounded(s, "🙂", -6, -3))
+print(bounded(s, "Z", -100, 100))
+print(bounded(s, "́", 3, 5))
+print(bounded("aaaaa", "aa", 0, 4))
+print(bounded(s, "Z", 8, 8))
+
+# A start past the string is not clamped, even for an empty needle.
+print(bounded(s, "", 0, -2))
+print(bounded(s, "", 6, 6))
+print(bounded(s, "", 8, 8))
+print(bounded(s, "", 9, 50))
+print(bounded(s, "", 6, 3))
+print(bounded(s, "", -100, -100))
+print(bounded("", "", 0, 0))
+print(bounded("", "", 1, 20))
+print(bounded("", "é", 0, 3))
+print(from_start(s, "", -2))
+print(from_start(s, "", 9))
+
+# bool and arbitrary-precision ints retain integer index semantics.
+print(s.rfind("a", False, True))
+print(s.rfind("a", True))
+hi = 9223372036854775808
+lo = -9223372036854775809
+print(s.rfind("é", lo, hi))
+print(s.rfind("", hi, hi))
+print(s.rfind("", lo, lo))
+print(s.rfind("Z", -9223372036854775808, 9223372036854775807))
+
+def text_value():
+    print("receiver")
+    return "🙂x🙂"
+
+def needle_value():
+    print("needle")
+    return "🙂"
+
+def start_value():
+    print("start")
+    return 0
+
+def end_value():
+    print("end")
+    return 2
+
+print(text_value().rfind(needle_value(), start_value(), end_value()))

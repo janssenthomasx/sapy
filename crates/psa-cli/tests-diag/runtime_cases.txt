@@ -11,8 +11,9 @@ rt|examples/exc2_uncaught.psa|77100|uncaught-exception|panic:77100
 rt|psa-std/e2e/t_argparse_bad.psa|77161|argparse-parse-error|
 rt|crates/psa-cli/tests-diag/cases/rt_argparse_noargs.psa|77161|argparse-parse-error|panic:77161
 rt|crates/psa-cli/tests-diag/cases/rt_static_overflow.psa|77080|int-overflow|panic:77080
-rt|crates/psa-cli/tests-diag/cases/rt_rfind_start.psa|77068|call-arity|panic:77068
-rt|crates/psa-cli/tests-diag/cases/rt_rfind_bounds.psa|77068|call-arity|panic:77068
+rt|crates/psa-cli/tests-diag/cases/rt_rfind_arity.psa|77068|call-arity|panic:77068
+rt|crates/psa-cli/tests-diag/cases/rt_rfind_nonindex.psa|77075|method-wrong-type|panic:77075
+rt|crates/psa-cli/tests-diag/cases/rt_rfind_none.psa|77075|method-wrong-type|panic:77075
 rt|examples/overflow1.psa|-|-|ok:9223372036854775808
 # Notes on two rows:
 # - t_argparse_bad never calls parse_args, so at runtime it is

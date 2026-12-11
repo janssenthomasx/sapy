@@ -67,10 +67,17 @@ base calls (Call of Attr) share the dispatch.
   replace (optional count), startswith, endswith, find, rfind,
   count, isdigit, isalpha. On valid UTF-8 strings, find and rfind
   report code-point indices and return -1 if no match exists.
-  For an empty needle, find returns 0 and rfind returns the
-  string's code-point length. Both take exactly one positional
-  string needle; Python's optional start and end bounds are
-  not supported (arity refusal 77068). Case mapping and
+  For an empty needle, find returns 0 and an unbounded rfind
+  returns the string's code-point length. Find takes just a
+  positional string needle; rfind accepts optional positional
+  integer start and exclusive end bounds in code points (bool
+  and arbitrary-precision int included). Negative bounds count
+  from the end, a high end clamps to the length, and a start
+  past the length or after the end returns -1 even for an empty
+  needle. Otherwise an empty needle returns the normalized end.
+  Explicit None and arbitrary __index__ objects are outside the
+  integer-bound profile (type refusal 77075); keyword bounds
+  are not supported. Case mapping and
   classification are ASCII-only in v1 (bytes >= 0x80 pass
   through) -- a registered partial, Unicode tables are a follow-up.
 - set: add, remove (missing -> 77076), discard, clear, copy,

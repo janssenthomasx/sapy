@@ -62,12 +62,14 @@ python3 -B tools/diff_gate/test_run_cases.py
 工具命令需要在 PATH 上，或以 suite 中的 `@env:变量:默认命令` 指定绝对路径。
 本仓覆盖 **valid-integer-separator**、**dynamic-numeric-comparison**、
 **dynamic-numeric-boundaries**、**unicode-empty-needle-count**、
-**dynamic-decimal-text** 和 **unicode-rfind**。动态比较语料
+**dynamic-decimal-text**、**unicode-rfind** 和 **unicode-rfind-bounds**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
 ASCII、接收者先于参数且各只求值一次，以及类自有方法。
-只支持 `str.rfind(needle)`；可选查找边界用运行时诊断 77068 明确拒绝。
+边界语料还对照位置参数 `str.rfind(needle, start[, end])`，覆盖负数、
+裁剪后的末端、越界起点、空区间和 bool/i64/bigint。显式 None、自定义
+`__index__` 等非内建整数边界仍在支持范围之外，明确拒绝，不转换为默认值。
 十进制文本语料对照变量、函数返回和字面量，覆盖符号、ASCII 空白、单下划线、
 前导零和 i64/bigint 边界。Unicode 数字不在该运行时转换范围内，并非 CPython 拒绝。
 无效 ASCII 文本与上述 Unicode 边界的原生诊断，可用同一工具配置单独核验：

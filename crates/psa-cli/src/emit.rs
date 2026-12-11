@@ -18953,19 +18953,50 @@ fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     return __psa_box_int(__psa_str_cp_of_byte(v, at));
 }
 
+fn __psa_str_rfind_bound(x: PsaVal, n: i64, is_end: bool) -> i64 {
+    // Bigints are canonical: their values are outside the i64 range.
+    if x.tag == 17 {
+        if __psa_big_sign(x) < 0 { return 0; };
+    } else {
+        if x.tag != 0 && x.tag != 2 { panic(77075); };
+        let i = x.ipay;
+        if i < 0 { i = i + n; };
+        if i < 0 { return 0; };
+        if i <= n { return i; };
+    };
+    // Clamp end, but signal a start past the haystack as a miss even
+    // for an empty needle. A normalized in-range index is nonnegative.
+    if is_end { return n; };
+    return -1;
+}
+
 fn __psa_m_rfind(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
     if v.tag != 6 { panic(77069); };
-    // As with find(), this PSA method accepts only the needle.
-    __psa_m_argc(args, 1, 1);
+    let argc = __psa_list_len(args);
+    if argc < 1 || argc > 3 { panic(77068); };
     let p = __psa_m_arg(args, 0);
     if p.tag != 6 { panic(77075); };
     let nn = __psa_str_bytes_len(p);
-    if nn == 0 { return __psa_box_int(__psa_str_len(v)); };
-    let at = __psa_str_bytes_len(v) - nn;
+    if argc == 1 && nn == 0 { return __psa_box_int(__psa_str_len(v)); };
+    let lo_byte: i64 = 0;
+    let hi_byte = __psa_str_bytes_len(v);
+    if argc > 1 {
+        let n = __psa_str_len(v);
+        let lo = __psa_str_rfind_bound(__psa_m_arg(args, 1), n, false);
+        let hi = n;
+        if argc == 3 { hi = __psa_str_rfind_bound(__psa_m_arg(args, 2), n, true); };
+        if lo < 0 || lo > hi { return __psa_box_int(-1); };
+        if nn == 0 { return __psa_box_int(hi); };
+        if lo == hi { return __psa_box_int(-1); };
+        // Here 0 <= lo < hi <= n. cp_start takes a code point, not n.
+        if lo > 0 { lo_byte = __psa_str_cp_start(v, lo); };
+        if hi < n { hi_byte = __psa_str_cp_start(v, hi); };
+    };
+    let at = hi_byte - nn;
     // Only inspect offsets where the whole needle fits. A valid nonempty
     // UTF-8 needle cannot match starting at a continuation byte.
-    while at >= 0 {
+    while at >= lo_byte {
         if __psa_str_match_at(v, p, at) {
             return __psa_box_int(__psa_str_cp_of_byte(v, at));
         };
