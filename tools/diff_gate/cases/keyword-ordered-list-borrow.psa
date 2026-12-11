@@ -1,0 +1,10 @@
+def seen(n):
+    print(n)
+    return n
+
+def add(xs, tens, ones):
+    return xs[0] * 100 + tens * 10 + ones
+
+xs = [3, 4]
+print(add(ones=seen(2), xs=xs, tens=seen(1)))
+print(xs[1])

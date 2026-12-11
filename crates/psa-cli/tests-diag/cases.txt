@@ -6,6 +6,9 @@ neg expected_colon     PSA-P001       parse          1:found-token
 neg missing_arg        PSA-E3018      emit           4:7:error
 neg missing_arg_positional PSA-E3010  emit           4:error
 neg unknown_kwarg      PSA-E3016      emit           4:7:error
+neg kw_order_moving_list     PSA-E2076 emit          7:7:error
+neg kw_order_try             PSA-E2077 emit          6:11:error
+neg kw_order_dynamic_return  PSA-E2078 emit          7:7:error
 neg multi_value        PSA-E3017      emit           4:7:error
 neg nonliteral_default PSA-E2053      emit           7:7:error
 neg undefined_var      PSA-E1021      emit           1:7:error

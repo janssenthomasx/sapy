@@ -342,6 +342,7 @@ struct Ctx {
     /// a block has its `let` hoisted here, to function scope, and is
     /// filled in place via the stage pattern (see emit_dyn_store).
     prologue: SegmentWriter,
+    ordered_args: Option<OrderedArgs>,
     indent: usize,
     tmp: usize,
     borrowed: Vec<String>,
@@ -412,6 +413,15 @@ struct Ctx {
     pending_call_name: Option<String>,
 }
 
+/// Store declarations for fresh scalar walrus targets outside the
+/// synthetic argument expression, while their assignments stay inside.
+/// A nested ordered call shares its enclosing source declaration scope.
+#[derive(Default)]
+struct OrderedArgs {
+    declarations: SegmentWriter,
+    walrus_target: Option<String>,
+}
+
 /// D6: one try statement's flag machinery. The flags and the
 /// return slot live in the function prologue under unique
 /// `__psa_tf<id>_*` names; the *_used fields are emitter-side
@@ -472,6 +482,12 @@ impl Ctx {
             }
         }
         self.out.push_line(&full, &meta);
+    }
+
+    fn ordered_arg_declaration(&mut self, line: &str) {
+        std::mem::swap(&mut self.out, &mut self.ordered_args.as_mut().unwrap().declarations);
+        self.line(line);
+        std::mem::swap(&mut self.out, &mut self.ordered_args.as_mut().unwrap().declarations);
     }
 
     /// Set the anchor under which subsequent lines are recorded.
@@ -1024,6 +1040,7 @@ pub fn emit_program_with_map(
         fname: "main".to_string(),
         out: SegmentWriter::new(),
         prologue: SegmentWriter::new(),
+        ordered_args: None,
         indent: 1,
         tmp: 0,
         borrowed: Vec::new(),
@@ -4946,6 +4963,7 @@ impl Emitter {
             fname: def.name.clone(),
             out: SegmentWriter::new(),
             prologue: SegmentWriter::new(),
+            ordered_args: None,
             indent: 1,
             tmp: 0,
             borrowed: Vec::new(),
@@ -6053,6 +6071,7 @@ impl Emitter {
                 fname: name.to_string(),
                 out: SegmentWriter::new(),
                 prologue: SegmentWriter::new(),
+                ordered_args: None,
                 indent: 1,
                 tmp: 0,
                 borrowed: borrowed_params.clone(),
@@ -6099,6 +6118,7 @@ impl Emitter {
             fname: name.to_string(),
             out: SegmentWriter::new(),
             prologue: SegmentWriter::new(),
+            ordered_args: None,
             indent: 1,
             tmp: 0,
             borrowed: borrowed_params,
@@ -8112,7 +8132,14 @@ impl Emitter {
                         } else {
                             ctx.declare(name, ty)
                                 .map_err(|m| eerr_ctx(ctx, *line, &m))?;
-                            if matches!(value, Expr::Name(_, _))
+                            if ty.is_scalar()
+                                && ctx.ordered_args.as_ref().and_then(|a| a.walrus_target.as_deref())
+                                    == Some(name.as_str())
+                            {
+                                let n = sanitize_ident(name);
+                                ctx.ordered_arg_declaration(&format!("let {}: {} = {};", n, ty.sla(), ty.default_lit()));
+                                ctx.line(&format!("{} = {};", n, code));
+                            } else if matches!(value, Expr::Name(_, _))
                                 && matches!(ty, Ty::Int | Ty::Float | Ty::Bool)
                             {
                                 // A fresh `let q = p;` MOVES p on the
@@ -11078,10 +11105,19 @@ impl Emitter {
                     value: (**value).clone(),
                     line, anchor: SourceAnchor::at(line, 0, None),
                 };
-                self.emit_stmt(ctx, &stmt)?;
+                let prior = ctx.ordered_args.as_mut()
+                    .and_then(|a| a.walrus_target.replace(name.clone()));
+                let emitted = self.emit_stmt(ctx, &stmt);
+                if let Some(a) = &mut ctx.ordered_args {
+                    a.walrus_target = prior;
+                }
+                emitted?;
                 let ty = ctx.lookup(name).ok_or_else(|| {
                     eerr_ctx(ctx, line, "internal error: walrus target unbound after binding")
                 })?;
+                if ctx.ordered_args.is_some() && !ty.is_scalar() {
+                    return Err(eerr_ctx(ctx, line, "a walrus in an ordered keyword call must have a scalar value"));
+                }
                 Ok((name.clone(), ty))
             }
             Expr::Bool(b) => Ok((b.to_string(), Ty::Bool)),
@@ -14674,6 +14710,7 @@ impl Emitter {
                 let bound_args: Vec<Expr>;
                 let mut vararg_slot: Option<usize> = None;
                 let mut kwarg_slot: Option<usize> = None;
+                let mut explicit_slots = Vec::new();
                 let args: &[Expr] = if kwargs.is_empty()
                     && self
                         .defs
@@ -14693,6 +14730,7 @@ impl Emitter {
                     for (i, a) in args.iter().enumerate() {
                         if i < fixed {
                             bound[i] = Some(a.clone());
+                            explicit_slots.push(i);
                         } else if def.vararg.is_some() {
                             surplus_pos.push(a.clone());
                         } else {
@@ -14734,6 +14772,7 @@ impl Emitter {
                                     ));
                                 }
                                 bound[j] = Some(v.clone());
+                                explicit_slots.push(j);
                             }
                         }
                     }
@@ -14794,31 +14833,71 @@ impl Emitter {
                 } else {
                     args
                 };
-                let mut arg_codes = Vec::new();
-                let mut arg_tys = Vec::new();
-                for (ai, a) in args.iter().enumerate() {
-                    // *args/**kwargs collection slots are always
-                    // dynamic containers, built as temps so the
-                    // callee's collection parameters have the
-                    // uniform type Dyn at every call site.
-                    if Some(ai) == vararg_slot || Some(ai) == kwarg_slot {
-                        let tmp = self.emit_container_temp(ctx, a, line)?;
-                        arg_codes.push(tmp);
-                        arg_tys.push(Ty::Dyn);
-                        continue;
-                    }
-                    // A string literal argument becomes a dynamic
-                    // string: the parameter is pinned Dyn, never Str.
-                    if let Expr::Str(s) = a {
-                        let tmp = self.emit_str_temp(ctx, s, line)?;
-                        arg_codes.push(tmp);
-                        arg_tys.push(Ty::Dyn);
-                        continue;
-                    }
-                    let (c, t) = self.emit_expr(ctx, a, line)?;
-                    arg_codes.push(c);
-                    arg_tys.push(t);
+                // Binding selects each destination slot, not when that
+                // operand runs. Atoms cannot affect one another, so
+                // keep their original fast path (including named
+                // container borrows). For reordered non-atomic fixed
+                // arguments, capture scalar operands in source order.
+                let ordered = vararg_slot.is_none() && kwarg_slot.is_none()
+                    && explicit_slots.windows(2).any(|i| i[0] > i[1])
+                    && explicit_slots.iter().any(|&i| !matches!(args[i],
+                        Expr::Name(..) | Expr::Int(_) | Expr::BigInt(_) | Expr::Float(_)
+                        | Expr::Bool(_) | Expr::Str(_) | Expr::NoneLit
+                    ));
+                if ordered && (!ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0) {
+                    return Err(eerr_ctx(ctx, line, "ordered keyword calls inside exception wrappers are not supported"));
                 }
+                let mut eval_slots = if ordered { explicit_slots } else { Vec::new() };
+                let explicit_count = eval_slots.len();
+                for i in 0..args.len() {
+                    if !eval_slots[..explicit_count].contains(&i) {
+                        eval_slots.push(i);
+                    }
+                }
+                let saved_out = ordered.then(|| std::mem::take(&mut ctx.out));
+                let root_capture = ordered && ctx.ordered_args.is_none();
+                if root_capture {
+                    ctx.ordered_args = Some(OrderedArgs::default());
+                }
+                let mut arg_codes = vec![String::new(); args.len()];
+                let mut arg_tys = vec![Ty::Void; args.len()];
+                let evaluated = (|| -> Result<(), Diagnostic> {
+                    for (eval_index, ai) in eval_slots.into_iter().enumerate() {
+                        let a = &args[ai];
+                        // Pack *args/**kwargs as dynamic container slots;
+                        // a string literal also pins its parameter Dyn.
+                        let (mut c, t) = if Some(ai) == vararg_slot || Some(ai) == kwarg_slot {
+                            (self.emit_container_temp(ctx, a, line)?, Ty::Dyn)
+                        } else if let Expr::Str(s) = a {
+                            (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
+                        } else {
+                            self.emit_expr(ctx, a, line)?
+                        };
+                        if ordered && eval_index < explicit_count {
+                            if t.is_scalar() {
+                                ctx.tmp += 1;
+                                let slot = format!("__psa_kwarg_{}", ctx.tmp);
+                                ctx.line(&format!("let {}: {} = {};", slot, t.sla(), t.default_lit()));
+                                ctx.line(&format!("{} = {};", slot, c));
+                                c = slot;
+                            } else if !(t.is_list() && matches!(a, Expr::Name(..))) {
+                                return Err(eerr_ctx(ctx, line, "ordered keyword calls require scalar arguments or named list borrows"));
+                            }
+                            // Do not stage a list through a value temp:
+                            // the ownership check below keeps the actual
+                            // name and requires a borrow for this path.
+                        }
+                        arg_codes[ai] = c;
+                        arg_tys[ai] = t;
+                    }
+                    Ok(())
+                })();
+                let setup = saved_out.map(|saved| std::mem::replace(&mut ctx.out, saved).text);
+                if root_capture {
+                    let capture = ctx.ordered_args.take().unwrap();
+                    ctx.out.append_writer(capture.declarations);
+                }
+                evaluated?;
                 let sig = self.ensure_fn(
                     &fname,
                     &arg_tys,
@@ -14859,10 +14938,16 @@ impl Emitter {
                         continue;
                     }
                     let borrow = sig.param_borrow.get(i).copied().unwrap_or(false);
+                    if ordered && !borrow {
+                        return Err(eerr_ctx(ctx, line, "ordered keyword calls cannot move list arguments"));
+                    }
                     match a {
                         Expr::Name(n, span) => {
                             let caller_borrowed = ctx.borrowed.contains(n);
                             if borrow {
+                                if ordered {
+                                    ctx.check_alive(n, line, Some(span.start))?;
+                                }
                                 if !caller_borrowed {
                                     arg_codes[i] = format!("&{}", arg_codes[i]);
                                 }
@@ -14889,7 +14974,24 @@ impl Emitter {
                         }
                     }
                 }
-                Ok((format!("{}({})", self.sla_name(&fname), arg_codes.join(", ")), ret))
+                let callee_name = self.sla_name(&fname);
+                let call = format!("{}({})", callee_name, arg_codes.join(", "));
+                if let Some(setup) = setup {
+                    // Stay at the call expression site: hoisting the
+                    // effects would reorder sibling expressions and
+                    // evaluate while conditions only once.
+                    let setup = setup.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+                    let code = match ret {
+                        Ty::Void => format!("(if true {{ {} {}; }} else {{}})", setup, call),
+                        Ty::Int => format!("(if true {{ {} {} }} else {{ 0i64 }})", setup, call),
+                        Ty::Float | Ty::Bool => format!("(if true {{ {} {} }} else {{ {} }})", setup, call, ret.default_lit()),
+                        _ => return Err(eerr_ctx(ctx, line, "ordered keyword calls require a scalar or void return")),
+                    };
+                    ctx.note_call(Some(callee_name));
+                    Ok((code, ret))
+                } else {
+                    Ok((call, ret))
+                }
             }
             Expr::Bin(l, op, r) => {
                 if *op == BinOp::Pow {

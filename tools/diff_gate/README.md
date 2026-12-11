@@ -65,7 +65,8 @@ python3 -B tools/diff_gate/test_run_cases.py
 **dynamic-decimal-text**、**unicode-rfind**、**unicode-rfind-bounds**、
 **stdlib-bisect-readonly**、**static-bool-abs**、**plain-text-escapes**、
 **range-bound-order**、**range-terminal-break**、**range-continue** 和
-**range-literal-step**。动态比较语料
+**range-literal-step**、**reordered-keyword-call** 和
+**keyword-ordered-list-borrow**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
@@ -90,6 +91,8 @@ ASCII、接收者先于参数且各只求值一次，以及类自有方法。
 `range` 的字面步长对照升序、降序、尾逗号、半开和空区间、i64 两端、
 起点/终点副作用和 `break`/`continue`。这不包含变量步长、非内建 `range`、
 推导式或独立的 `range` 值。
+固定签名的关键字实参重排对照副作用顺序、单次求值、位置实参、默认值、
+赋值表达式、嵌套调用、短路和循环条件；另对照保留实名静态列表的自动借用。
 十进制文本语料对照变量、函数返回和字面量，覆盖符号、首尾 Unicode 15.0
 White_Space、单下划线、前导零和 i64/bigint 边界。非 ASCII 数字仍不在
 字面量折叠或运行时转换范围内，并非 CPython 拒绝。

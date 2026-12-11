@@ -1,0 +1,10 @@
+def seen(n):
+    return n
+def pack(tens, ones):
+    return tens * 10 + ones
+try:
+    ones = seen(2)
+    tens = seen(1)
+    print(pack(ones=ones, tens=tens))
+finally:
+    pass

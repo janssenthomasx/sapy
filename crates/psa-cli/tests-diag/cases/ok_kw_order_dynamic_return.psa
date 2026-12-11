@@ -1,0 +1,9 @@
+def seen(n):
+    return n
+def pack(tens, ones):
+    if tens == 1:
+        return ones
+    return None
+ones = seen(2)
+tens = seen(1)
+print(pack(ones=ones, tens=tens))

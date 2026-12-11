@@ -1,0 +1,9 @@
+def seen(n):
+    return n
+def take(xs, tens, ones):
+    moved = xs
+    return len(moved) + tens + ones
+xs = [1, 2]
+ones = seen(2)
+tens = seen(1)
+print(take(ones=ones, tens=tens, xs=xs))

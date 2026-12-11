@@ -1,0 +1,47 @@
+def seen(n):
+    print(n)
+    return n
+
+def pack(tens, ones):
+    return tens * 10 + ones
+
+def triple(first, tens, ones):
+    return 100 * first + 10 * tens + ones
+
+def with_defaults(tens, ones, offset=100, ignored=None):
+    return offset + tens * 10 + ones
+
+def display(tens, ones):
+    print(tens * 10 + ones)
+
+def flag(mark, value):
+    print(mark)
+    return value
+
+def choose(first, second):
+    return first and not second
+
+print(pack(ones=seen(2), tens=seen(1)))
+print(triple(seen(6), ones=seen(8), tens=seen(7)))
+print(with_defaults(ones=seen(4), tens=seen(3)))
+print(seen(9) + pack(ones=seen(2), tens=seen(1)))
+print(choose(second=flag(22, False), first=flag(21, True)))
+display(ones=seen(32), tens=seen(31))
+
+x = 10
+print(pack(ones=x, tens=(x := 2)))
+print(x)
+print(pack(ones=(fresh := seen(5)), tens=fresh))
+print(fresh)
+
+def nested():
+    print(pack(ones=pack(ones=(inside := seen(7)), tens=inside), tens=inside))
+    print(inside)
+
+nested()
+
+counter = 0
+while pack(ones=seen(counter), tens=0) < 2:
+    counter += 1
+print(counter)
+print(False and pack(ones=seen(299), tens=seen(298)) > 0)

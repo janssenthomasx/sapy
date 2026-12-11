@@ -93,6 +93,15 @@ a general for-each loop, remain outside the subset.
 Function parameter and return annotations (`x: int`, `-> int`) also
 remain outside the subset; PSA infers types and ownership.
 
+For a direct call to a fixed signature whose supplied keyword arguments
+change parameter order, scalar arguments are evaluated once in source
+order before they are placed in parameter slots. The scope also permits
+named static list borrows, which are not copied or moved, and the
+existing literal defaults. Reordered effectful calls that need a list
+move, other non-scalar arguments or results, or an exception wrapper
+are outside this lowering. Variable argument collections and computed
+callables use their existing rules.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it
