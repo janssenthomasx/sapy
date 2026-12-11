@@ -1,0 +1,22 @@
+values = [0, -2, 2, -9007199254740993, 9223372036854775807,
+          -9223372036854775808, 9223372036854775808,
+          9223372036854775809, -9223372036854775809, None]
+print(values[0] == -0.0)
+print(values[1] > -2.5)
+print(values[2] < 2.5)
+print(values[3] < -9007199254740992.0)
+print(values[4] < 9223372036854775808.0)
+print(values[5] == -9223372036854775808.0)
+print(values[6] == 9223372036854775808.0)
+print(values[7] > 9223372036854775808.0)
+print(values[8] < -9223372036854775808.0)
+print(values[7] < float("inf"))
+print(float("-inf") < values[8])
+print(values[0] == float("nan"))
+print(values[0] != float("nan"))
+print(values[0] >= float("nan"))
+print(float("nan") <= values[7])
+
+keys = {True: "old", 1.0: "new"}
+print(len(keys))
+print(keys[True])

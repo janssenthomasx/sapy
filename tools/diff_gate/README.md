@@ -60,5 +60,8 @@ python3 -B tools/diff_gate/test_run_cases.py
 命令由 argv 数组定义，不经过 shell。
 
 工具命令需要在 PATH 上，或以 suite 中的 `@env:变量:默认命令` 指定绝对路径。
-本仓用例为 **valid-integer-separator**。应锁定实际的源语言版本、被测前端、SLA、SA 与 sa_std；
-该单例是可复跑的最低门，不代替相应前端已有的语言回归和多平台矩阵。
+本仓覆盖 **valid-integer-separator**、**dynamic-numeric-comparison** 和
+**dynamic-numeric-boundaries**。动态比较语料覆盖 2⁵³ 附近、i64 边界与 bigint、
+正负的小数、无穷大、NaN 与数值键。静态 SLA 数值转换与容器的 NaN 身份语义不在此门内。
+应锁定实际的源语言版本、被测前端、SLA、SA 与 sa_std；这些是可复跑的最小回归例，
+不代替相应前端已有的语言回归和多平台矩阵。

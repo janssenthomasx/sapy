@@ -19543,21 +19543,81 @@ fn __psa_dyn_pow(a: PsaVal, b: PsaVal) -> PsaVal {
     panic(77011);
 }
 
-// REPLACES __psa_dyn_eq: tag-17 pairs compare by value; a tag-17
-// against tag 0/2 is unequal BY THE CANONICAL FORM (disjoint
-// ranges); against float it goes through as_float (precision
-// caveat registered in NOTES O3 — exact float<->bigint comparison
-// is a follow-up, not silently claimed here).
+fn __psa_is_number(v: PsaVal) -> bool {
+    return v.tag <= 2 || v.tag == 17;
+}
+
+// Compare an integer (including bool) to an f64 without rounding the
+// integer. Result: -1 / 0 / 1, or 2 for an unordered NaN.
+fn __psa_cmp_int_float(v: PsaVal, f: f64) -> i64 {
+    if f != f { return 2; };
+    let upper = 9223372036854775808.0;
+    let lower = -9223372036854775808.0;
+    if v.tag != 17 {
+        // Cast only in the signed i64 interval. When the integral
+        // parts agree, converting the truncated f64 back is exact.
+        if f >= upper { return -1; };
+        if f < lower { return 1; };
+        let whole = f as i64;
+        if v.ipay < whole { return -1; };
+        if v.ipay > whole { return 1; };
+        let whole_f = whole as f64;
+        if whole_f < f { return -1; };
+        if whole_f > f { return 1; };
+        return 0;
+    };
+    // Tag 17 is canonical: it is never an integer in the i64 range.
+    if f >= lower && f < upper { return __psa_big_sign(v); };
+    let negative = f < 0.0;
+    // Outside the i64 interval, the only non-NaN value equal to
+    // its own half is infinity.
+    if f * 0.5 == f {
+        if negative { return 1; };
+        return -1;
+    };
+    // Any finite binary64 here is integral. Halve exactly until
+    // its full significand fits in 53 bits, then compare BigInts.
+    let mag = f;
+    if negative { mag = 0.0 - mag; };
+    let shift: i64 = 0;
+    while mag >= 9007199254740992.0 {
+        mag = mag * 0.5;
+        shift = shift + 1;
+    }
+    let significand = mag as i64;
+    if negative { significand = 0 - significand; };
+    let integer = big_from_i64(significand);
+    let scale = __psa_big_pow2(shift);
+    let exact = big_mul(&integer, &scale);
+    let x = __psa_big_unbox(v);
+    return big_cmp(&x, &exact);
+}
+
+// Call only for numeric tags. Use this same relation for expression
+// comparisons, membership and numeric dict/set keys.
+fn __psa_numeric_cmp(a: PsaVal, b: PsaVal) -> i64 {
+    if a.tag == 1 {
+        if b.tag == 1 {
+            if a.fpay < b.fpay { return -1; };
+            if a.fpay > b.fpay { return 1; };
+            if a.fpay == b.fpay { return 0; };
+            return 2;
+        };
+        let c = __psa_cmp_int_float(b, a.fpay);
+        if c == 2 { return 2; };
+        return 0 - c;
+    };
+    if b.tag == 1 { return __psa_cmp_int_float(a, b.fpay); };
+    if a.tag == 17 && b.tag == 17 { return __psa_big_cmp(a, b); };
+    if a.tag == 17 { return __psa_big_sign(a); };
+    if b.tag == 17 { return 0 - __psa_big_sign(b); };
+    if a.ipay < b.ipay { return -1; };
+    if a.ipay > b.ipay { return 1; };
+    return 0;
+}
+
 fn __psa_dyn_eq(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 && b.tag == 17 {
-        let x = __psa_big_unbox(a);
-        let y = __psa_big_unbox(b);
-        return big_eq(&x, &y);
-    };
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) == __psa_as_float(b); };
-        return false;
-    };
+    if __psa_is_number(a) && __psa_is_number(b) { return __psa_numeric_cmp(a, b) == 0; };
     if a.tag == 5 && b.tag == 5 { return __psa_dict_eq(a, b); };
     if a.tag == 5 || b.tag == 5 { return false; };
     if a.tag == 4 && b.tag == 4 { return __psa_list_eq(a, b); };
@@ -19567,16 +19627,9 @@ fn __psa_dyn_eq(a: PsaVal, b: PsaVal) -> bool {
     if a.tag == 11 && b.tag == 11 { return __psa_set_eq(a, b); };
     if a.tag == 8 || a.tag == 9 || a.tag == 16 || b.tag == 8 || b.tag == 9 || b.tag == 16 { return a.tag == b.tag && a.ipay == b.ipay; };
     if a.tag == 3 && b.tag == 3 { return true; };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) == __psa_as_float(b); };
-        return a.ipay == b.ipay;
-    };
     return false;
 }
 
-// REPLACES __psa_dyn_lt / __psa_dyn_le / __psa_dyn_gt / __psa_dyn_ge:
-// int-vs-int comparisons are exact via big_cmp whenever a tag 17
-// participates; int-vs-float uses as_float (NOTES O3 caveat).
 fn __psa_tuple_cmp(a: PsaVal, b: PsaVal) -> i64 {
     let na = __psa_vec_len_h(a.ipay as ptr);
     let nb = __psa_vec_len_h(b.ipay as ptr);
@@ -19598,14 +19651,7 @@ fn __psa_tuple_cmp(a: PsaVal, b: PsaVal) -> i64 {
 }
 
 fn __psa_dyn_lt(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) < __psa_as_float(b); };
-        return __psa_big_cmp(a, b) < 0;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) < __psa_as_float(b); };
-        return a.ipay < b.ipay;
-    };
+    if __psa_is_number(a) && __psa_is_number(b) { return __psa_numeric_cmp(a, b) == -1; };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) < 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) < 0; };
     if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) < 0; };
@@ -19613,14 +19659,7 @@ fn __psa_dyn_lt(a: PsaVal, b: PsaVal) -> bool {
 }
 
 fn __psa_dyn_le(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) <= __psa_as_float(b); };
-        return __psa_big_cmp(a, b) <= 0;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) <= __psa_as_float(b); };
-        return a.ipay <= b.ipay;
-    };
+    if __psa_is_number(a) && __psa_is_number(b) { return __psa_numeric_cmp(a, b) <= 0; };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) <= 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) <= 0; };
     if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) <= 0; };
@@ -19628,14 +19667,7 @@ fn __psa_dyn_le(a: PsaVal, b: PsaVal) -> bool {
 }
 
 fn __psa_dyn_gt(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) > __psa_as_float(b); };
-        return __psa_big_cmp(a, b) > 0;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) > __psa_as_float(b); };
-        return a.ipay > b.ipay;
-    };
+    if __psa_is_number(a) && __psa_is_number(b) { return __psa_numeric_cmp(a, b) == 1; };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) > 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) > 0; };
     if a.tag == 10 && b.tag == 10 { return __psa_tuple_cmp(a, b) > 0; };
@@ -19692,23 +19724,8 @@ fn __psa_unbox_int(v: PsaVal) -> i64 {
     panic(77020);
 }
 
-// REPLACES __psa_key_eq: dict/set key equality. By the canonical
-// form a tag-17 key only ever equals another tag-17 key with the
-// same value; float keys keep the existing float route.
 fn __psa_key_eq(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 && b.tag == 17 {
-        let x = __psa_big_unbox(a);
-        let y = __psa_big_unbox(b);
-        return big_eq(&x, &y);
-    };
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) == __psa_as_float(b); };
-        return false;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) == __psa_as_float(b); };
-        return a.ipay == b.ipay;
-    };
+    if __psa_is_number(a) && __psa_is_number(b) { return __psa_numeric_cmp(a, b) == 0; };
     if a.tag == 3 && b.tag == 3 { return true; };
     if a.tag == 6 && b.tag == 6 { return __psa_str_eq(a, b); };
     if a.tag == 15 && b.tag == 15 { return __psa_str_eq(a, b); };
@@ -19830,19 +19847,11 @@ fn __psa_big_shr(a: PsaVal, k: i64) -> PsaVal {
     return __psa_big_norm(d.q);
 }
 
-// Checked i64 power returning a PsaVal: the fast path stays in i64
-// (per-step checks identical in shape to __psa_dyn_mul's), overflow
-// promotes to the bigint path. Replaces the dyn use of __psa_ipow,
-// which wraps silently on overflow (pre-existing dyn defect, fixed
-// here for the dyn path only; the static path keeps __psa_ipow).
+// Keep the same numeric relation as the other ordering operators.
 fn __psa_dyn_ge(a: PsaVal, b: PsaVal) -> bool {
-    if a.tag == 17 || b.tag == 17 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
-        return __psa_big_cmp(a, b) >= 0;
-    };
-    if a.tag <= 2 && b.tag <= 2 {
-        if a.tag == 1 || b.tag == 1 { return __psa_as_float(a) >= __psa_as_float(b); };
-        return a.ipay >= b.ipay;
+    if __psa_is_number(a) && __psa_is_number(b) {
+        let cmp = __psa_numeric_cmp(a, b);
+        return cmp == 0 || cmp == 1;
     };
     if a.tag == 6 && b.tag == 6 { return __psa_str_cmp(a, b) >= 0; };
     if a.tag == 15 && b.tag == 15 { return __psa_str_cmp(a, b) >= 0; };
