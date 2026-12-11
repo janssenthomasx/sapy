@@ -14491,7 +14491,7 @@ impl Emitter {
                 // (clix) batch builtins: enumerate, zip, reversed,
                 // sorted, sum, min, max, abs. Each lowers to a
                 // __psa_*_dyn runtime helper (DYN_RUNTIME) over a
-                // dynamic list/value; abs also has static int/float
+                // dynamic list/value; abs also has static int/float/bool
                 // forms. A user def or variable of the same name
                 // shadows the builtin (handled by the lookup below,
                 // as in Python).
@@ -14508,6 +14508,11 @@ impl Emitter {
                     match t {
                         Ty::Int => {
                             return Ok((format!("__psa_abs_int({})", c), Ty::Int));
+                        }
+                        Ty::Bool => {
+                            // Keep the operand at the call site. Hoisting it
+                            // into a temp would evaluate a loop guard too early.
+                            return Ok((format!("(if ({}) {{ 1i64 }} else {{ 0i64 }})", c), Ty::Int));
                         }
                         Ty::Float => {
                             return Ok((format!("__psa_abs_float({})", c), Ty::Float));

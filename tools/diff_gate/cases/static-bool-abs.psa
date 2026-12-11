@@ -1,0 +1,26 @@
+def flag_with_effect():
+    print("once")
+    return True
+
+def loop_flag(index):
+    print(index)
+    return index < 2
+
+flag = False
+print(abs(True))
+print(abs(False))
+print(abs(flag))
+print(abs(flag_with_effect()))
+print(abs(True) + 2)
+
+# Guard the test even if the condition accidentally becomes loop-invariant.
+i = 0
+while abs(loop_flag(i)) > 0:
+    i = i + 1
+    if i == 4:
+        break
+print(i)
+
+# Existing static integer and float forms.
+print(abs(-7))
+print(abs(-3.25) == 3.25)
