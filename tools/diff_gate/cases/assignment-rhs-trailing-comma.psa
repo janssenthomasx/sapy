@@ -1,0 +1,18 @@
+def seen(n):
+    print(n)
+    return n + 1
+
+left = 1
+right = 8
+left, right = seen(right), seen(left),; print(left); print(right)
+
+if True: a, b = seen(1), seen(2),; print(a); print(b)
+
+first, second = seen(3), seen(4),  # comment follows the final comma
+print(first)
+print(second)
+
+values = [8, 9]
+old_first, old_second = values
+print(old_first)
+print(old_second)

@@ -419,7 +419,7 @@ pub enum Stmt {
     MultiAssign {
         names: Vec<String>,
         values: Vec<Expr>,
-        /// Flat grouped or trailing-comma targets with one RHS slot per name.
+        /// Fixed scalar unpack with one syntactic RHS slot per name.
         /// This form only stages known scalars, never a sequence object.
         grouped_scalar: bool,
         line: u32,

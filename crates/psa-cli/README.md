@@ -91,14 +91,17 @@ Fixed-arity scalar assignment accepts flat grouped targets such as
 `(left, right) = (right, left)`, `[left, right] = [1, 2]`, `(one,) = value,`, and bare targets
 with a final comma, such as `one, = [value]` or
 `left, right, = value1, value2`. Supply one written value per target
-in a tuple, list or comma-separated sequence. All values are evaluated exactly
+in a tuple, list or comma-separated sequence. Bare multiple assignment
+also accepts a single final comma after the values, as in
+`left, right = value1, value2,`; this does not permit a missing value
+or change chained assignment. All values are evaluated exactly
 once, left to right, before assigning the names in order. The
 outer right-hand sequence is not built or indexed. This form
 requires known scalar values and plain local targets with no type
 change. It does not unpack a runtime iterable, expand stars,
 allow nested targets, or allow ownership moves, assignment
 expressions or exception/generator wrappers. Existing bare
-assignment forms without a final target comma are unchanged.
+assignment forms without either final comma are unchanged.
 
 In a `for name in range(stop)` or `for name in range(start, stop[, step])`
 loop, the bounds are evaluated once before iteration; `start`, if

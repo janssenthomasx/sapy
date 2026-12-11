@@ -23,6 +23,13 @@ neg bare_target_comma_container PSA-E2087 emit       1:1:error
 neg bare_target_comma_wrapper   PSA-E2086 emit       2:5:error
 neg bare_target_comma_move      PSA-E2087 emit       6:1:error
 neg bare_target_comma_types     PSA-E2087 emit       2:1:error
+neg rhs_trailing_comma_arity      PSA-P070 parse      1:8:found-token
+neg rhs_trailing_comma_sequence   PSA-P070 parse      1:8:found-token
+neg rhs_trailing_comma_hole       PSA-P062 parse      1:10:found-token
+neg rhs_trailing_comma_double     PSA-P062 parse      1:13:found-token
+neg rhs_trailing_comma_chain      PSA-P062 parse      1:14:found-token
+neg rhs_trailing_comma_value_type PSA-E2087 emit      1:1:error
+neg rhs_trailing_comma_wrapper    PSA-E2086 emit      2:5:error
 neg adjacent_bytes     PSA-P066       parse          1:16:found-token
 neg adjacent_fstring   PSA-P066       parse          3:5:found-token
 neg mixed_bytes_text   PSA-P066       parse          1:11:found-token

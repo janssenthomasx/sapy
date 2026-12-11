@@ -70,6 +70,9 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   matching binding types (E2087).
   The bare trailing-target-comma form uses the same checks; a
   doubled target comma remains P050.
+  A final RHS comma with bare multiple targets uses the same
+  fixed arity. Holes, doubled RHS commas, and chains ending
+  in a comma remain P062.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

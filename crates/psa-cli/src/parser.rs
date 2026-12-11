@@ -1471,9 +1471,15 @@ impl Parser {
                             }
                             self.expect(&Tok::Assign)?;
                         }
+                        let rhs_anchor = self.anchor();
                         let mut values = vec![self.parse_expr()?];
                         while matches!(self.peek(), Tok::Comma) {
                             self.bump();
+                            if multi && self.at_simple_stmt_end() {
+                                // A lone final RHS comma ends a fixed list
+                                // of slots. Chains keep their old grammar.
+                                return Self::finish_fixed_scalar_unpack(names, values, rhs_anchor, line, anchor);
+                            }
                             values.push(self.parse_expr()?);
                         }
                         // `a, b = <one sequence>` unpacks it (D5);
@@ -1664,6 +1670,16 @@ impl Parser {
                     "grouped unpack requires a tuple, list, or comma-separated right-hand side of known arity")),
             }
         };
+        Self::finish_fixed_scalar_unpack(names, values, rhs_anchor, line, anchor)
+    }
+
+    fn finish_fixed_scalar_unpack(
+        names: Vec<String>,
+        values: Vec<Expr>,
+        rhs_anchor: SourceAnchor,
+        line: u32,
+        anchor: SourceAnchor,
+    ) -> Result<Stmt, Diagnostic> {
         // A one-slot mismatch must not fall into MultiAssign's
         // separate chained-assignment path.
         if names.len() != values.len() {
@@ -2796,6 +2812,18 @@ mod tests {
             if names == &["a", "b"] && matches!(values.as_slice(), [Expr::Int(2), Expr::Int(3)])));
         assert!(matches!(&p.top[2], Stmt::MultiAssign { grouped_scalar: false, .. }));
         assert_eq!(parse_src("x,, = [1]\n").expect_err("only one trailing comma").code, "PSA-P050");
+    }
+
+    #[test]
+    fn fixed_bare_unpack_accepts_one_rhs_trailing_comma_only() {
+        let p = parse_src("a, b = 1, 2,; c, d = 3, 4\n").unwrap();
+        assert!(matches!(&p.top[0], Stmt::MultiAssign { names, values, grouped_scalar: true, .. }
+            if names == &["a", "b"] && matches!(values.as_slice(), [Expr::Int(1), Expr::Int(2)])));
+        assert!(matches!(&p.top[1], Stmt::MultiAssign { grouped_scalar: false, .. }));
+        assert_eq!(parse_src("a, b = [1, 2],\n").unwrap_err().code, "PSA-P070");
+        for bad in ["a, b = 1,, 2\n", "a, b = 1, 2,,\n", "a = b = 1, 2,\n"] {
+            assert_eq!(parse_src(bad).unwrap_err().code, "PSA-P062");
+        }
     }
 
     #[test]
