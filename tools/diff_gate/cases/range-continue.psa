@@ -1,0 +1,42 @@
+def endpoint(mark, value):
+    print(mark)
+    return value
+
+for i in range(endpoint(100, 0), endpoint(101, 5)):
+    if i == 1:
+        continue
+    if i == 3:
+        break
+    print(i)
+else:
+    print(199)
+print(102)
+
+for j in range(2):
+    print(j)
+    continue
+else:
+    print(200)
+print(201)
+
+for outer in range(2):
+    print(300 + outer)
+    for inner in range(3):
+        if inner == 1:
+            continue
+        print(inner)
+    else:
+        print(310 + outer)
+else:
+    print(320)
+
+for work in range(2):
+    while False:
+        print(399)
+    else:
+        print(400 + work)
+        continue
+    print(499)
+else:
+    print(410)
+print(411)

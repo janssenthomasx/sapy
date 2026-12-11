@@ -1,2 +1,5 @@
 for i in range(3):
-    continue
+    try:
+        continue
+    finally:
+        print(i)

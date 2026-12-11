@@ -82,8 +82,10 @@ by this subset.
 In a `for name in range(stop)` or `for name in range(start, stop)`
 loop, the bounds are evaluated once before iteration; with two bounds,
 `start` is evaluated before `stop`. A `break` skips that loop's `else`;
-exhaustion (including an empty range) runs it. A step argument and a
-`continue` targeting the range loop remain outside the subset.
+exhaustion (including an empty range) runs it. A direct `continue`
+advances to the next iteration and does not suppress `else`. A step
+argument, a range-loop `continue` across `try` or `with`, and
+`continue` targeting a general for-each loop remain outside the subset.
 Function parameter and return annotations (`x: int`, `-> int`) also
 remain outside the subset; PSA infers types and ownership.
 

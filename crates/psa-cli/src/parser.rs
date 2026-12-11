@@ -670,7 +670,7 @@ impl Parser {
             let iter = self.parse_expr()?;
             self.expect(&Tok::Colon)?;
             let body = self.parse_block()?;
-            if contains_continue(&body) {
+            if contains_continue(&body, ContinueSearch::Any) {
                 return Err(perr_at(line, anchor,
                     "continue inside a for-each loop is not supported in v0.7 (use while)",
                 ));
@@ -707,11 +707,12 @@ impl Parser {
         self.expect(&Tok::RParen)?;
         self.expect(&Tok::Colon)?;
         let body = self.parse_block()?;
-        // `continue` inside a for body would skip the increment in the
-        // while-lowering; reject loudly instead of miscompiling.
-        if contains_continue(&body) {
+        // The range counter advances before the body, so a direct
+        // continue can use the lowered while's next condition. Keep
+        // the unsupported transfer through try/with explicit.
+        if contains_continue(&body, ContinueSearch::CrossingWrapper) {
             return Err(perr_at(line, anchor,
-                "continue inside a for-range loop is not supported in v0.1 (use while)",
+                "continue across a try or with inside a for-range loop is not supported",
             ));
         }
         let els = self.parse_loop_else()?;
@@ -2443,18 +2444,24 @@ fn parse_fstr_part(p: crate::lexer::FPart, line: u32, depth: usize) -> Result<FS
     }
 }
 
-fn contains_continue(stmts: &[Stmt]) -> bool {
+#[derive(Clone, Copy)]
+enum ContinueSearch {
+    Any,
+    CrossingWrapper,
+}
+
+fn contains_continue(stmts: &[Stmt], search: ContinueSearch) -> bool {
     for s in stmts {
         match s {
-            Stmt::Continue { .. } => return true,
+            Stmt::Continue { .. } if matches!(search, ContinueSearch::Any) => return true,
             Stmt::If { arms, els, .. } => {
                 for (_, b) in arms {
-                    if contains_continue(b) {
+                    if contains_continue(b, search) {
                         return true;
                     }
                 }
                 if let Some(b) = els {
-                    if contains_continue(b) {
+                    if contains_continue(b, search) {
                         return true;
                     }
                 }
@@ -2469,42 +2476,41 @@ fn contains_continue(stmts: &[Stmt]) -> bool {
                 // the nested loop), so the else body is scanned
                 // like ordinary body code.
                 if let Some(b) = els {
-                    if contains_continue(b) {
+                    if contains_continue(b, search) {
                         return true;
                     }
                 }
             }
             Stmt::Try { body, handlers, els, finally, .. } => {
-                // A continue inside a try inside the loop still
-                // targets the loop (D6): the flag rewrite would
-                // skip the increment the same way.
-                if contains_continue(body) {
+                // Continue here exits through the wrapper if it
+                // targets the loop being scanned.
+                if contains_continue(body, ContinueSearch::Any) {
                     return true;
                 }
                 for h in handlers {
-                    if contains_continue(&h.body) {
+                    if contains_continue(&h.body, ContinueSearch::Any) {
                         return true;
                     }
                 }
                 if let Some(b) = els {
-                    if contains_continue(b) {
+                    if contains_continue(b, ContinueSearch::Any) {
                         return true;
                     }
                 }
                 if let Some(b) = finally {
-                    if contains_continue(b) {
+                    if contains_continue(b, ContinueSearch::Any) {
                         return true;
                     }
                 }
             }
             Stmt::With { body, .. } => {
-                if contains_continue(body) {
+                if contains_continue(body, ContinueSearch::Any) {
                     return true;
                 }
             }
             Stmt::Match { cases, .. } => {
                 for c in cases {
-                    if contains_continue(&c.body) {
+                    if contains_continue(&c.body, search) {
                         return true;
                     }
                 }
