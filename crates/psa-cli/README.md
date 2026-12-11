@@ -139,7 +139,10 @@ A range-loop `continue` across `try` or `with` remains outside the subset.
 
 A direct range loop in the module or an ordinary function can keep
 its plain i64 target for a following straight-line scalar read
-(`print(i)`, `last = i`, or `return i`). For a fresh target the
+(`print(i)`, `last = i`, or `return i`). This also covers checked
+negation and `+`, `-`, `*` with the target and only i64 literals,
+such as `print(i + 1)`. The arithmetic operands cannot contain calls,
+other names or binding expressions. For a fresh target the
 signed literal bounds and proved constant step must guarantee an
 iteration. An established i64 binding is reused for these proved
 ranges and stays unchanged if the range is empty, including a read

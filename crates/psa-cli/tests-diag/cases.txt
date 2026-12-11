@@ -467,6 +467,11 @@ neg range_target_nested              PSA-E1021      emit           4:11:error
 neg range_target_shadowed            PSA-E1021      emit           6:7:error
 neg range_target_computed_step       PSA-E1021      emit           6:7:error
 neg range_target_bad_bound           PSA-E2019      emit           1:1:error
+neg range_arithmetic_empty_after     PSA-E1021      emit           3:7:error
+neg range_arithmetic_empty_else      PSA-E1021      emit           4:15:error
+neg range_arithmetic_unknown_bound   PSA-E1021      emit           4:7:error
+neg range_arithmetic_other_name      PSA-E1021      emit           4:7:error
+neg range_arithmetic_effectful       PSA-E1021      emit           7:7:error
 neg import_alias                  PSA-P024       parse          1:11:found-token
 neg star_import                   PSA-P025       parse          1:16:found-token
 neg from_import_number            PSA-P026       parse          1:16:found-token

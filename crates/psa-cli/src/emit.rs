@@ -83,21 +83,40 @@ fn range_bound_i64(e: &Expr) -> Option<i64> {
     }
 }
 
+/// A scalar use of the target with only i64 literals, negation, and
+/// existing checked arithmetic. The outer Option distinguishes an
+/// unsupported operand from a literal with no use. Check both sides
+/// before reporting a read: a later operand may have setup or effects.
+fn range_target_arithmetic(e: &Expr, target: &str) -> Option<Option<SourceAnchor>> {
+    match e {
+        Expr::Int(_) => Some(None),
+        Expr::Name(name, span) if name == target => Some(Some(span.start)),
+        Expr::Unary(UnOp::Neg, value) => range_target_arithmetic(value, target),
+        Expr::Bin {
+            left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right, hoisted_setup: false,
+        } => {
+            let left_read = range_target_arithmetic(left, target)?;
+            let right_read = range_target_arithmetic(right, target)?;
+            Some(left_read.or(right_read))
+        }
+        _ => None,
+    }
+}
+
 /// Only a simple read in the same straight-line suite can demand a
 /// retained binding. Stop at an intervening binding or unknown flow,
 /// rather than inferring which nested paths execute.
 fn range_target_read(stmts: &[Stmt], target: &str) -> Option<SourceAnchor> {
-    let plain = |e: &Expr| matches!(e,
-        Expr::Name(..) | Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) | Expr::NoneLit);
     let read = |e: &Expr| match e {
-        Expr::Name(name, span) if name == target => Some(span.start),
-        _ => None,
+        Expr::Name(name, span) => Some((name == target).then_some(span.start)),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Str(_) | Expr::NoneLit => Some(None),
+        _ => range_target_arithmetic(e, target).flatten().map(Some),
     };
     for stmt in stmts {
         match stmt {
             Stmt::Pass { .. } => {}
-            Stmt::Assign { name, value, .. } if plain(value) => {
-                if let Some(at) = read(value) { return Some(at); }
+            Stmt::Assign { name, value, .. } => {
+                if let Some(at) = read(value)? { return Some(at); }
                 if name == target { return None; }
             }
             Stmt::ExprStmt { value: Expr::Call(callee, args, kwargs, _), .. }
@@ -105,13 +124,13 @@ fn range_target_read(stmts: &[Stmt], target: &str) -> Option<SourceAnchor> {
             {
                 match args.as_slice() {
                     [] => {}
-                    [value] if plain(value) => {
-                        if let Some(at) = read(value) { return Some(at); }
+                    [value] => {
+                        if let Some(at) = read(value)? { return Some(at); }
                     }
                     _ => return None,
                 }
             }
-            Stmt::Return { value, .. } => return value.as_ref().and_then(read),
+            Stmt::Return { value, .. } => return value.as_ref().and_then(read).flatten(),
             _ => return None,
         }
     }

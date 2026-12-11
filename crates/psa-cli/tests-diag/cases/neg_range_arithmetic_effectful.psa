@@ -1,0 +1,7 @@
+def next_value():
+    print(9)
+    return 1
+
+for i in range(1, 3):
+    pass
+print(i + next_value())

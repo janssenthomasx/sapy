@@ -1,0 +1,4 @@
+for i in range(0):
+    pass
+else:
+    print(1 + i)

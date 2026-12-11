@@ -1,0 +1,4 @@
+limit = 3
+for i in range(limit):
+    pass
+print(i + 1)

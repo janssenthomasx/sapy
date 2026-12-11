@@ -1,0 +1,6 @@
+i = 41
+for i in range(0):
+    pass
+else:
+    print(i + 1)
+print(i + 2)

@@ -99,6 +99,8 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   read when the empty/unproved loop can leave it unbound. They also
   keep non-top-level lookup and shadowed iterator cases outside the
   narrow literal-range binding proof.
+  The arithmetic read contrasts preserve E1021 for empty or unknown
+  iteration and for operations with other names or effectful operands.
   Grouped fixed-arity unpack tests distinguish non-flat targets
   (P068), an unproved RHS shape (P069), a count mismatch (P070),
   unsupported scopes (E2086), and failures of scalar staging or

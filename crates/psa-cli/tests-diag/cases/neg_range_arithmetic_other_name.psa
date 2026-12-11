@@ -1,0 +1,4 @@
+other = 1
+for i in range(1, 3):
+    pass
+print(i + other)
