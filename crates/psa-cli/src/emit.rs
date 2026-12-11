@@ -45,8 +45,8 @@ enum ConditionSite {
 #[derive(Clone, Copy)]
 enum ExprPlacement {
     Ordinary,
-    /// An effectful int left operand must run before this whole RHS
-    /// conditional, not after its legacy statement-level setup.
+    /// An effectful int left operand must run before the whole
+    /// conditional or bool conversion on the right.
     I64ArithmeticRhs,
 }
 
@@ -69,6 +69,11 @@ fn int_text_white_space(c: char) -> bool {
             | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
             | '\u{205f}' | '\u{3000}'
     )
+}
+
+// Evaluate the bool once at the value site, without a statement temp.
+fn static_bool_as_i64(code: &str) -> String {
+    format!("(if ({code}) {{ 1i64 }} else {{ 0i64 }})")
 }
 
 /// N-1 std-object kinds (GAP-net.md N-1 / BATCH-WIRING R2):
@@ -5549,6 +5554,7 @@ impl Emitter {
         args: &[Expr],
         kwargs: &[(String, Expr)],
         line: u32,
+        placement: ExprPlacement,
     ) -> Result<Option<(String, Ty)>, Diagnostic> {
         if !matches!(
             fname,
@@ -5689,10 +5695,21 @@ impl Emitter {
                         }
                     };
                 }
+                let before_cast = matches!(placement, ExprPlacement::I64ArithmeticRhs)
+                    .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                 match t {
                     Ty::Int => Ok(Some((c, Ty::Int))),
                     Ty::Bool => {
+                        if before_cast.is_some_and(|(site, vars)| {
+                            ctx.out.text.len() == site.output
+                                && ctx.prologue.text.len() == site.prologue && ctx.vars == vars
+                                && self.direct_scalar_operand_may_call(ctx, &args[0]) == Some(true)
+                        }) {
+                            // Keep the conversion and its effectful bool
+                            // operand after the arithmetic's left value.
+                            return Ok(Some((static_bool_as_i64(&c), Ty::Int)));
+                        }
                         ctx.tmp += 1;
                         let tmp = format!("__psa_cv_{}", ctx.tmp);
                         ctx.line(&format!("let {}: i64 = 0;", tmp));
@@ -15020,7 +15037,7 @@ impl Emitter {
                         Ty::Bool => {
                             // Keep the operand at the call site. Hoisting it
                             // into a temp would evaluate a loop guard too early.
-                            return Ok((format!("(if ({}) {{ 1i64 }} else {{ 0i64 }})", c), Ty::Int));
+                            return Ok((static_bool_as_i64(&c), Ty::Int));
                         }
                         Ty::Float => {
                             return Ok((format!("__psa_abs_float({})", c), Ty::Float));
@@ -15085,7 +15102,7 @@ impl Emitter {
                 // user def or variable (then it is an ordinary
                 // call, as in Python).
                 if ctx.lookup(&fname).is_none() && !self.defs.contains_key(&fname) {
-                    if let Some(r) = self.emit_builtin_call(ctx, &fname, args, kwargs, line)? {
+                    if let Some(r) = self.emit_builtin_call(ctx, &fname, args, kwargs, line, placement)? {
                         return Ok(r);
                     }
                 }
@@ -15540,8 +15557,13 @@ impl Emitter {
                     }
                     return self.emit_dyn_logic(ctx, lc, lt, *op, rc, rt, r_lines, line);
                 }
+                let ordered_rhs_shape = matches!(&**r, Expr::IfExp { .. })
+                    || matches!(&**r, Expr::Call(callee, args, kwargs, _)
+                        if args.len() == 1 && kwargs.is_empty()
+                            && matches!(&**callee, Expr::Name(name, _) if name == "int"
+                                && ctx.lookup(name).is_none() && !self.defs.contains_key(name)));
                 let check_rhs_order = (matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                    && matches!(&**r, Expr::IfExp { .. })
+                    && ordered_rhs_shape
                     && ctx.while_condition == WhileCondition::Outside
                     && !self.program_exc && ctx.gen_chan.is_none())
                     .then(|| (ctx.int_logic_site(), ctx.vars.clone()));

@@ -1,0 +1,26 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def pair(a, b):
+    print(a)
+    print(b)
+
+# The left value and the bool-producing expression each run once.
+print(seen(7) + int(flag(8)))
+print(seen(12) - int(flag(-1)))
+print(seen(-3) * int(flag(4),))
+pair(seen(15), seen(16) * int(flag(0)))
+print(seen(20) + (seen(21) + int(flag(22))))
+print(seen(24) + int(not flag(25)))
+
+# Preserve the earlier paths for standalone and pure operands.
+chosen = int(flag(3))
+print(chosen)
+plain = False
+print(seen(28) + int(plain))
+print(5 + int(flag(29)))
