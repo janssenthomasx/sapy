@@ -14446,11 +14446,13 @@ impl Emitter {
                 // shadows the builtin (handled by the lookup below,
                 // as in Python).
                 if fname == "abs" {
-                    if args.len() != 1 {
-                        return Err(eerr(line, "abs() takes exactly one argument"));
-                    }
+                    // With a keyword-only call, the rejected keyword is
+                    // the problem, even though there are no positionals.
                     if !kwargs.is_empty() {
-                        return Err(eerr(line, "abs() takes no keyword arguments"));
+                        return Err(eerr_ctx(ctx, line, "abs() takes no keyword arguments"));
+                    }
+                    if args.len() != 1 {
+                        return Err(eerr_ctx(ctx, line, "abs() takes exactly one argument"));
                     }
                     let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                     match t {
@@ -14465,7 +14467,7 @@ impl Emitter {
                             return Ok((format!("__psa_abs_dyn({})", c), Ty::Dyn));
                         }
                         _ => {
-                            return Err(eerr(line, "abs() requires a number in v1"));
+                            return Err(eerr_ctx(ctx, line, &format!("abs() does not support a {} operand in psa", t.py_name())));
                         }
                     }
                 }

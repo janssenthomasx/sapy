@@ -34,6 +34,11 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   pin both sites with their roles, in order); the text form
   must carry a `hint:` line. A legal twin `cases/ok_*.psa`
   must emit cleanly (rc=0, empty stderr) in both formats.
+  The builtin cases distinguish `abs()` arity, keywords and operand
+  type, and a stepped `range()` in value position. Their JSON sites
+  point to the call. A one- or two-argument range can now be bound
+  to a name; the old PSA-E5064 remains inspectable with `psa explain`
+  as a retired code, not a rule for binding range values.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

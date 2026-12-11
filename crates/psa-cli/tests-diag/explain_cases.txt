@@ -20,3 +20,8 @@ exp|PSA-E6009|internal-unclassified|an unregistered psa internal error||please r
 exp|PSA-E9000|unclassified-emit-error|an emit error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
 exp|PSA-L900|unclassified-lex-error|a lexer error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
 exp|PSA-P900|unclassified-parse-error|a parse error whose message is not in the registry yet||this error is not in the diagnostic registry yet; please report it with the source file
+exp|PSA-E5064|range-only-valid-for-loop|range() is only valid in a for loop header|retired: range with one or two arguments can be used as a value; this code is kept for the record and never reused|use range(stop) or range(start, stop) as a value; a step is not supported
+exp|PSA-E5101|range-value-step-not-supported|range() with a step is not supported||a range value accepts range(stop) or range(start, stop); build the desired stepped values explicitly
+exp|PSA-E2072|abs-unsupported-operand|abs() does not support a {} operand in psa||pass an int or float rather than this operand type
+exp|PSA-E3019|abs-takes-exactly-one-argument|abs() takes exactly one argument||call abs(value) with one positional argument
+exp|PSA-E3020|abs-takes-no-keyword-arguments|abs() takes no keyword arguments||pass the value positionally: abs(value)

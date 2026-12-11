@@ -293,7 +293,10 @@ neg method_on_int_index          PSA-E5060      emit           2:5:error
 neg call_list_element            PSA-E5061      emit           2:5:error
 neg fn_value_kwargs              PSA-E5062      emit           4:5:error
 neg assign_print_result          PSA-E5063      emit           1:5:error
-neg bind_range                   PSA-E5064      emit           1:5:error
+neg range_value_step             PSA-E5101      emit           1:5:error
+neg abs_arity                    PSA-E3019      emit           1:5:error
+neg abs_keyword_only             PSA-E3020      emit           1:5:error
+neg abs_operand                  PSA-E2072      emit           1:5:error
 neg len_of_int                   PSA-E5065      emit           1:5:error
 neg borrow_temp_list_arg         PSA-E5066      emit           5:5:error
 neg while_ifexp_int              PSA-E5067      emit           2:1:error

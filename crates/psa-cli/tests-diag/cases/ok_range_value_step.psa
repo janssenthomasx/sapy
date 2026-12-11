@@ -1,0 +1,6 @@
+x = range(3)
+y = range(1, 6)
+print(len(x))
+print(len(y))
+for i in range(3):
+    print(i)
