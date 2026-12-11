@@ -62,7 +62,8 @@ python3 -B tools/diff_gate/test_run_cases.py
 工具命令需要在 PATH 上，或以 suite 中的 `@env:变量:默认命令` 指定绝对路径。
 本仓覆盖 **valid-integer-separator**、**dynamic-numeric-comparison**、
 **dynamic-numeric-boundaries**、**unicode-empty-needle-count**、
-**dynamic-decimal-text**、**unicode-rfind** 和 **unicode-rfind-bounds**。动态比较语料
+**dynamic-decimal-text**、**unicode-rfind**、**unicode-rfind-bounds** 和
+**stdlib-bisect-readonly**。动态比较语料
 覆盖 2⁵³ 附近、i64 边界与 bigint、正负的小数、无穷大、NaN 与数值键。
 空子串计数语料覆盖多字节码点、组合标记、ASCII 和空文本；它不是 Unicode 大小写规则验收。
 反向查找覆盖首尾/重叠匹配、多字节码点、组合标记、空/缺失子串、
@@ -71,6 +72,9 @@ ASCII、接收者先于参数且各只求值一次，以及类自有方法。
 裁剪后的末端、越界起点、空区间和 bool/i64/bigint。显式 `None` 与省略
 边界相同：起点默认 0，终点默认码点长度；负数与 `None` 可以混用。
 自定义 `__index__` 对象仍在支持范围之外，不会被转换为默认值。
+只读 bisect 对照重复值、左右边界、默认及显式 `hi=None`、右侧别名、
+空元组和正常 UTF-8 字符串查找；动态容器和直接列表字面量是样例，
+不宣称静态列表隐式装箱、原地插入或 `key=` 支持。
 十进制文本语料对照变量、函数返回和字面量，覆盖符号、首尾 Unicode 15.0
 White_Space、单下划线、前导零和 i64/bigint 边界。非 ASCII 数字仍不在
 字面量折叠或运行时转换范围内，并非 CPython 拒绝。

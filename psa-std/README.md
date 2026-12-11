@@ -47,9 +47,8 @@ Rules for modules here:
   combine surrogate pairs. Verified 2026-11-25 by
   run_json_harness.sh (dumps + parse + round trip byte-equal
   to CPython json on nested values with escapes).
-- `math.sla` — the honest subset of CPython `math` over
-  PsaVal (written 2026-11-26, unverified; harness:
-  run_math_harness.sh). Rounding: `psa_math_floor` /
+- `math.sla` — the routed subset of CPython `math` over
+  PsaVal. Rounding: `psa_math_floor` /
   `psa_math_ceil` / `psa_math_trunc` (int in, int out;
   float in, int out). Float: `psa_math_fabs`,
   `psa_math_sqrt`, `psa_math_sin`, `psa_math_cos`,
@@ -61,10 +60,14 @@ Rules for modules here:
   tolerances). Exact integer: `psa_math_gcd`,
   `psa_math_lcm`, `psa_math_factorial`, `psa_math_isqrt`,
   `psa_math_comb`, `psa_math_perm` (all overflow-checked).
-  Float functions ride the sa_std libm externs
+  The emitter accepts bare constant reads `math.pi`, `math.e`,
+  `math.tau`, `math.inf`, and `math.nan`. Float functions rely on
+  the sa_std libm externs
   (`sa_math_pow` / `sa_math_sqrt` / `sa_math_sin` /
-  `sa_math_cos`) -- the same libm CPython calls, so
-  results agree bit for bit on the same machine.
+  `sa_math_cos`). Wiring is not proof of availability on a
+  particular host: the finite P9 matrix emitted SLA but the
+  tested SLA checker reported undefined `sa_math_sqrt`; no
+  native math output is verified by that matrix.
   Divergences, all loud: integers are i64, so factorial /
   comb / perm / lcm panic 77134 where CPython's bigint
   would return a bigger value; floor / ceil / trunc of a
@@ -76,26 +79,27 @@ Rules for modules here:
   remaining trig / hyperbolic functions, hypot, fsum
   (CPython's is exactly rounded; a Kahan sum would be a
   silent approximation), dist, prod, remainder, the
-  error / gamma functions, and the constants `pi` / `e`
-  / `tau` / `inf` / `nan` (attribute reads of std
-  modules are not wired in the emitter yet; degrees /
-  radians use the same double pi internally). Reasons:
+  error / gamma functions. Reasons:
   sa_std exports no libm entry for them, or the exact
   algorithm needs a surface the runtime does not have.
-- `string.sla` — the honest subset of CPython `string`
-  over PsaVal (written 2026-11-26, unverified; harness:
-  run_string_harness.sh). Constants are provided as
+- `string.sla` — a subset of CPython `string`
+  over PsaVal. Constants are implemented as
   zero-argument entry points returning dyn strs --
   `psa_string_ascii_lowercase`, `psa_string_ascii_uppercase`,
   `psa_string_ascii_letters`, `psa_string_digits`,
   `psa_string_hexdigits`, `psa_string_octdigits`,
   `psa_string_punctuation`, `psa_string_whitespace`,
-  `psa_string_printable` -- because std-module attribute
-  reads (`string.digits` without a call) are not wired
-  in the emitter yet (same gap as the math constants).
+  `psa_string_printable`; the emitter maps bare reads
+  such as `string.digits` to these helpers. This describes
+  lowering, not a whole-module native acceptance result.
   Function: `psa_string_capwords` /
   `psa_string_capwords_sep` for `string.capwords(s)` /
-  `string.capwords(s, sep)`. Case work is ASCII-only
+  `string.capwords(s, sep)` with a nonempty string separator.
+  Omit the separator for ASCII whitespace mode; an explicit
+  positional `None` is still refused (77135), unlike
+  [CPython](https://docs.python.org/3.12/library/string.html#string.capwords).
+  An empty separator is refused (77136); keyword arguments
+  are not supported. Case work is ASCII-only
   (the runtime str-method stance): bytes >= 0x80 pass
   through unchanged, where CPython would case-map and
   split on Unicode whitespace; separator matching is at
@@ -103,6 +107,28 @@ Rules for modules here:
   only match at code-point boundaries. Not covered:
   `string.Template` and `string.Formatter` (classes;
   psa_std modules are function sets in v1).
+- `bisect.sla` — `bisect_left`, `bisect_right`, and its alias
+  `bisect` accept `(a, x[, lo[, hi]])` with positional bounds.
+  The defaults are `lo=0` and `hi=None` (sequence length).
+  The read-only native matrix covers tuples, strings, and
+  a list literal passed directly to the function. An already
+  inferred static list is not implicitly boxed (PSA-E5020);
+  keyword arguments including `key=` are outside this slice.
+  The emitter also routes `insort_left`, `insort_right` and
+  `insort`, but the current matrix does not certify mutation.
+
+### P9 verification slice
+
+The `stdlib-bisect-readonly` regression in `tools/diff_gate/`
+uses the same source on CPython 3.12.16 and the PSA → SLA →
+SA native route: 11 matching results for duplicates, bounded
+search, omitted/explicit `hi=None`, the right alias, an empty
+tuple, and normal string/list reads. A separate ordinary ASCII
+`string.capwords(s)` control matched at runtime. More complex
+string inputs were not accepted as a green tranche; there is
+no module-wide runtime guarantee or Unicode casing claim here.
+Older harness reports don't substitute for verified results
+on the selected toolchain.
 
 ## Panic codes (psa_std range)
 
