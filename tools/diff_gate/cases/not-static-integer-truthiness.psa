@@ -1,0 +1,43 @@
+def seen(x):
+    print(x)
+    return x
+
+print(not seen(2))
+print(not seen(0))
+print(not seen(-3))
+print(not not seen(4))
+flag = not seen(0)
+print(flag)
+
+if not seen(0):
+    print(10)
+if not seen(1):
+    print(999)
+else:
+    print(20)
+
+i = 0
+while not seen(i):
+    i = i + 1
+else:
+    print(30)
+
+enabled = False
+while enabled and not seen(999):
+    print(999)
+
+# Call operands stay in place; no surrounding statements are staged.
+def show_pair(n, b):
+    print(n)
+    print(b)
+
+show_pair(seen(5), not seen(0))
+
+def size(xs):
+    return len(xs)
+
+xs = [1, 2]
+print(not size(xs))
+print(len(xs))
+print(not False)
+print(not (-9223372036854775807 - 1))

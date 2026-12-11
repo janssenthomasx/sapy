@@ -148,6 +148,13 @@ it is zero, and evaluates its condition once. Its existing boolean
 and dynamic boolean checks, literal message rules, and assertion
 failure reporting are unchanged.
 
+Unary `not` accepts a statically known integer and returns a bool:
+`not 0` is true and `not` of a nonzero integer is false. The operand
+is evaluated once at the expression site. An integer operand that
+needs enclosing setup or that binds names or moves existing values
+is still refused. Existing boolean and dynamic `not`, membership
+`not in`, and `and`/`or` rules are unchanged.
+
 Simple statements may share a logical line separated by `;`, with one
 optional final semicolon. In an existing one-line suite such as
 `if ready: print(1); print(2)`, both statements stay in the suite.

@@ -1,0 +1,5 @@
+def seen(x):
+    print(x)
+    return x
+
+x = not (seen(1) if True else seen(2))

@@ -13130,6 +13130,9 @@ impl Emitter {
                 Ok((format!("{}.push({})", obj, acode), Ty::Void))
             }
             Expr::Unary(op, inner) => {
+                let not_site = matches!(op, UnOp::Not).then(|| {
+                    (ctx.out.text.len(), ctx.prologue.text.len(), ctx.vars.clone())
+                });
                 let (code, ty) = self.emit_expr(ctx, inner, line)?;
                 if ty == Ty::Dyn {
                     self.used_dyn = true;
@@ -13164,13 +13167,23 @@ impl Emitter {
                             Err(eerr_ctx(ctx, line, "unary - needs a number"))
                         }
                     }
-                    UnOp::Not => {
-                        if ty == Ty::Bool {
-                            Ok((format!("!({})", code), Ty::Bool))
-                        } else {
-                            Err(eerr_ctx(ctx, line, "not needs a bool"))
+                    UnOp::Not => match ty {
+                        Ty::Bool => Ok((format!("!({})", code), Ty::Bool)),
+                        Ty::Int => {
+                            let (out, prologue, vars) = not_site.expect("not site was captured");
+                            // Unlike a statement condition, this may be
+                            // under a sibling expression or a while check.
+                            // Only admit operands whose effects stay inline.
+                            if ctx.out.text.len() != out || ctx.prologue.text.len() != prologue
+                                || ctx.vars != vars
+                            {
+                                return Err(eerr_ctx(ctx, line,
+                                    "integer not operand cannot bind names, move values, or require surrounding setup"));
+                            }
+                            Ok((format!("(({}) == 0i64)", code), Ty::Bool))
                         }
-                    }
+                        _ => Err(eerr_ctx(ctx, line, "not needs a bool or a statically known int")),
+                    },
                     UnOp::BitNot => {
                         if ty == Ty::Int {
                             // ~x == -x - 1 exactly; no SLA operator needed.

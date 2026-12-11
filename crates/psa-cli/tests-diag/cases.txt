@@ -173,6 +173,10 @@ neg list_slice_str_bound         PSA-E2048        emit           2:1:error
 neg append_wrong_type            PSA-E2049        emit           2:1:error
 neg neg_str                      PSA-E2050        emit           1:1:error
 neg not_int                      PSA-E2051        emit           1:1:error
+neg not_int_string               PSA-E2051        emit           1:1:error
+neg not_int_binding              PSA-E2088        emit           1:1:error
+neg not_int_setup                PSA-E2088        emit           5:1:error
+neg not_int_move                 PSA-E2088        emit           6:1:error
 neg invert_float                 PSA-E2052        emit           1:1:error
 neg await_non_coro               PSA-E2054        emit           2:5:error
 neg ifexp_list_branches          PSA-E2055        emit           3:1:error

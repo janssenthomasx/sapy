@@ -53,6 +53,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   Static integer assertions use the same nonzero test; the E2034
   fixture keeps a static float outside this subset, and the existing
   literal-message diagnostic remains P046.
+  Static integer `not` accepts inline values, retains E2051
+  for unsupported operand types, and uses E2088 when evaluating
+  an integer operand would need setup, binding or ownership
+  movement outside the expression.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093
