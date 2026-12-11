@@ -1,0 +1,30 @@
+def seen(n):
+    print(n)
+    return n
+
+def twice(x,):
+    return x * 2
+
+def pack(tens, ones=7,):
+    return tens * 10 + ones
+
+def label(
+    number,
+    text="be" 'ta', # literal default
+):
+    print(text)
+    return number
+
+print(twice(3,))
+print(pack(4,))
+print(pack(2, 3,))
+print(pack(ones=seen(2), tens=seen(1),))
+print(pack(seen(3), (seen(4) if True else seen(99)),),)
+print(pack(
+    5,
+    ones=6,
+),)
+print(label(
+    8,
+),)
+print("x" 'y',)

@@ -507,6 +507,14 @@ impl Parser {
                 }
                 if matches!(self.peek(), Tok::Comma) {
                     self.bump();
+                    // In an ordinary fixed def the final comma does
+                    // not start another parameter. Keep the variadic
+                    // and async declaration paths unchanged.
+                    if !is_async && vararg.is_none() && kwarg.is_none()
+                        && matches!(self.peek(), Tok::RParen)
+                    {
+                        break;
+                    }
                 } else {
                     break;
                 }
@@ -1951,6 +1959,16 @@ impl Parser {
         Ok(base)
     }
 
+    /// Called only after a real argument. Consume at most one comma;
+    /// a second comma still has to parse as a new argument and fails.
+    fn call_has_more_args(&mut self, allow_trailing_comma: bool) -> bool {
+        if !matches!(self.peek(), Tok::Comma) {
+            return false;
+        }
+        self.bump();
+        !allow_trailing_comma || !matches!(self.peek(), Tok::RParen)
+    }
+
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         // Start anchor of the whole postfix chain (P0b): the first
         // token of the base atom. Every Call/Index/Attr built in
@@ -1961,6 +1979,7 @@ impl Parser {
         loop {
             match self.peek() {
                 Tok::LParen => {
+                    let allow_trailing_comma = matches!(&e, Expr::Name(..));
                     let open_anchor = self.anchor();
                     self.bump();
                     // G-26: a call adds one level (Call node).
@@ -1985,9 +2004,7 @@ impl Parser {
                                     }
                                     let v = self.parse_expr()?;
                                     kwargs.push((kname, v));
-                                    if matches!(self.peek(), Tok::Comma) {
-                                        self.bump();
-                                    } else {
+                                    if !self.call_has_more_args(allow_trailing_comma) {
                                         break;
                                     }
                                     continue;
@@ -2004,9 +2021,7 @@ impl Parser {
                             // values above stay parse_expr —
                             // `f(k=x := 5)` is a SyntaxError.)
                             args.push(self.parse_condition_expr()?);
-                            if matches!(self.peek(), Tok::Comma) {
-                                self.bump();
-                            } else {
+                            if !self.call_has_more_args(allow_trailing_comma) {
                                 break;
                             }
                         }
@@ -2617,6 +2632,32 @@ mod tests {
             panic!("expected match");
         };
         assert!(matches!(&cases[0].pattern, Pattern::Lit(Expr::Str(s)) if s == "xy"));
+    }
+
+    #[test]
+    fn trailing_commas_do_not_add_parameters_or_arguments() {
+        let prog = parse_src("def f(a, b=2,):\n    return a + b\nf(1, b=3,)\n").unwrap();
+        let params = &prog.funcs[0].params;
+        assert_eq!(params.len(), 2);
+        assert!(matches!(&params[1], (name, Some(Expr::Int(2))) if name == "b"));
+        let Stmt::ExprStmt { value: Expr::Call(_, args, kwargs, span), .. } = &prog.top[0]
+        else {
+            panic!("expected direct call");
+        };
+        assert!(matches!(args.as_slice(), [Expr::Int(1)]));
+        assert!(matches!(kwargs.as_slice(), [(name, Expr::Int(3))] if name == "b"));
+        assert_eq!((span.start.line, span.start.col, span.end_line, span.end_col), (3, 1, 3, 11));
+    }
+
+    #[test]
+    fn named_call_trailing_comma_is_not_an_empty_tuple_argument() {
+        let prog = parse_src("f((1,),)\n").unwrap();
+        let Stmt::ExprStmt { value: Expr::Call(_, args, kwargs, _), .. } = &prog.top[0]
+        else {
+            panic!("expected direct call");
+        };
+        assert!(kwargs.is_empty());
+        assert!(matches!(args.as_slice(), [Expr::TupleLit(elems)] if matches!(elems.as_slice(), [Expr::Int(1)])));
     }
 
     /// G-27: the depth tests parse ~257 nesting levels. The debug

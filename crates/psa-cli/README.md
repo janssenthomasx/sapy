@@ -101,6 +101,14 @@ a general for-each loop, remain outside the subset.
 Function parameter and return annotations (`x: int`, `-> int`) also
 remain outside the subset; PSA infers types and ownership.
 
+An ordinary `def` with fixed parameters and a call written with a plain
+name may end a nonempty argument or parameter list with one comma.
+For example, `def twice(x,):` and `twice(3,)` mean the same as without
+the final comma. This also works with supported defaults, named arguments
+and multiline lists. Empty entries, argument unpacking, and unsupported
+parameter kinds are not added by this punctuation rule. The method and
+computed-call parsers and variadic or async definitions are unchanged.
+
 For a direct call to a fixed signature whose supplied keyword arguments
 change parameter order, scalar arguments are evaluated once in source
 order before they are placed in parameter slots. The scope also permits
