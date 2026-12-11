@@ -450,6 +450,13 @@ neg closed_range_step_product     PSA-P022       parse          1:22:found-token
 neg closed_range_step_operator    PSA-P022       parse          1:22:found-token
 neg closed_range_step_bool        PSA-P022       parse          1:22:found-token
 neg closed_range_step_call        PSA-P022       parse          5:22:found-token
+neg direct_range_step_zero           PSA-P022       parse          5:22:found-token
+neg direct_range_step_overflow       PSA-P022       parse          5:22:found-token
+neg direct_range_step_name           PSA-P022       parse          6:22:found-token
+neg direct_range_step_keyword        PSA-P022       parse          5:22:found-token
+neg direct_range_step_rebound        PSA-P022       parse          9:22:found-token
+neg direct_range_step_target_else    PSA-P022       parse          5:22:found-token
+neg direct_range_step_target_cell    PSA-P022       parse          8:22:found-token
 neg closed_range_step_shadow      PSA-E2075      emit           4:1:error
 neg continue_for_range            PSA-P023       parse          1:1:found-token
 neg import_alias                  PSA-P024       parse          1:11:found-token

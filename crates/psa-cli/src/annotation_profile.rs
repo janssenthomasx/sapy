@@ -2,6 +2,8 @@
 //! name read in CPython. In this closed subset that read cannot fail
 //! or have effects, and neither function nor module metadata escapes.
 //! Thus the annotations have no role in PSA inference or lowering.
+//! The separate direct range-step proof reuses the closed-name check,
+//! additionally visiting its range-loop and control-transfer nodes.
 
 use crate::ast::{BinOp, Expr, Program, SourceAnchor, Stmt};
 use std::collections::HashSet;
@@ -53,7 +55,12 @@ fn value(e: &Expr, defs: &HashSet<&str>) -> bool {
     }
 }
 
-fn statements(stmts: &[Stmt], defs: &HashSet<&str>, in_def: bool) -> Result<(), SourceAnchor> {
+fn statements(
+    stmts: &[Stmt],
+    defs: &HashSet<&str>,
+    in_def: bool,
+    permit_ranges: bool,
+) -> Result<(), SourceAnchor> {
     for stmt in stmts {
         let safe = match stmt {
             Stmt::Assign { name, value: v, .. } =>
@@ -67,13 +74,28 @@ fn statements(stmts: &[Stmt], defs: &HashSet<&str>, in_def: bool) -> Result<(), 
                     if !value(cond, defs) {
                         return Err(stmt.anchor());
                     }
-                    statements(body, defs, in_def)?;
+                    statements(body, defs, in_def, permit_ranges)?;
                 }
                 if let Some(body) = els {
-                    statements(body, defs, in_def)?;
+                    statements(body, defs, in_def, permit_ranges)?;
                 }
                 true
             }
+            Stmt::ForRange { var, start, stop, body, els, .. } if permit_ranges => {
+                if !local(var, defs) || !start.as_ref().is_none_or(|e| value(e, defs))
+                    || !value(stop, defs)
+                {
+                    return Err(stmt.anchor());
+                }
+                // The step has its own stricter check (only inert
+                // constants or a separately verified direct call).
+                statements(body, defs, in_def, permit_ranges)?;
+                if let Some(body) = els {
+                    statements(body, defs, in_def, permit_ranges)?;
+                }
+                true
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } if permit_ranges => true,
             Stmt::Return { value: v, .. } =>
                 in_def && v.as_ref().is_none_or(|e| value(e, defs)),
             Stmt::Pass { .. } => true,
@@ -87,6 +109,14 @@ fn statements(stmts: &[Stmt], defs: &HashSet<&str>, in_def: bool) -> Result<(), 
 }
 
 pub fn check(p: &Program) -> Result<(), SourceAnchor> {
+    check_profile(p, false)
+}
+
+pub fn check_direct_range(p: &Program) -> Result<(), SourceAnchor> {
+    check_profile(p, true)
+}
+
+fn check_profile(p: &Program, permit_ranges: bool) -> Result<(), SourceAnchor> {
     if let Some(imp) = p.imports.first() {
         return Err(imp.anchor);
     }
@@ -112,7 +142,7 @@ pub fn check(p: &Program) -> Result<(), SourceAnchor> {
         }) {
             return Err(def.anchor);
         }
-        statements(&def.body, &defs, true)?;
+        statements(&def.body, &defs, true, permit_ranges)?;
     }
-    statements(&p.top, &defs, false)
+    statements(&p.top, &defs, false, permit_ranges)
 }

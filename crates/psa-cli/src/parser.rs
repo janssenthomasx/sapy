@@ -88,6 +88,10 @@ fn annotation_not_closed(at: SourceAnchor) -> Diagnostic {
     perr_at(at.line, at, "primitive annotations require a standalone direct program without shadowing or introspection")
 }
 
+pub(crate) fn unproved_range_step(at: SourceAnchor) -> Diagnostic {
+    perr_at(at.line, at, "for-range step must be a statically proved nonzero signed i64 constant")
+}
+
 /// Human wording for a token, for `expected X, found Y` messages:
 /// grammar words instead of the Tok enum's Debug names (census
 /// section 3: the `{:?}` leak made parse errors unreadable).
@@ -356,6 +360,7 @@ impl Parser {
         if self.annotations_seen {
             annotation_profile::check(&prog).map_err(annotation_not_closed)?;
         }
+        prove_direct_range_steps(&mut prog)?;
         Ok(prog)
     }
 
@@ -790,7 +795,7 @@ impl Parser {
         self.expect(&Tok::LParen)?;
         let mut stop = self.parse_expr()?;
         let mut start = None;
-        let mut constant_step = None;
+        let mut explicit_step = None;
         let mut trailing_comma = false;
         if matches!(self.peek(), Tok::Comma) {
             self.bump();
@@ -806,9 +811,20 @@ impl Parser {
                     } else {
                         let step_anchor = self.anchor();
                         let expr = self.parse_expr()?;
-                        constant_step = Some(fold_range_step(&expr).filter(|n| *n != 0).ok_or_else(|| {
-                            perr_at(step_anchor.line, step_anchor, "for-range step must be a statically proved nonzero signed i64 constant")
-                        })?);
+                        explicit_step = Some(if let Some(n) = fold_range_step(&expr).filter(|n| *n != 0) {
+                            RangeStep::Literal(n)
+                        } else if self.standalone_entry && self.depth == 0
+                            && matches!(&expr, Expr::Call(callee, args, kwargs, _)
+                                if matches!(&**callee, Expr::Name(..)) && kwargs.is_empty()
+                                    && args.iter().all(|arg| fold_range_step(arg).is_some()))
+                        {
+                            // A direct call may have effects: do not fold
+                            // it away. The whole module must first prove its
+                            // binding, scalar arguments, and exact result.
+                            RangeStep::Direct { call: Box::new(expr), at: step_anchor, exact: None }
+                        } else {
+                            return Err(unproved_range_step(step_anchor));
+                        });
                         if matches!(self.peek(), Tok::Comma) {
                             self.bump();
                         }
@@ -827,8 +843,8 @@ impl Parser {
                 "continue across a try or with inside a for-range loop is not supported",
             ));
         }
-        let requires_builtin_range = constant_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
-        let step = constant_step.unwrap_or(1);
+        let requires_builtin_range = explicit_step.is_some() || trailing_comma || contains_continue(&body, ContinueSearch::Any);
+        let step = explicit_step.unwrap_or(RangeStep::Literal(1));
         let els = self.parse_loop_else()?;
         Ok(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body, els, line, anchor })
     }
@@ -2766,17 +2782,79 @@ fn parse_fstr_part(p: crate::lexer::FPart, line: u32, depth: usize) -> Result<FS
 /// Check every operation, not just the final result. The unsigned
 /// literal spelling of signed MIN under unary minus remains valid.
 fn fold_range_step(expr: &Expr) -> Option<i64> {
+    checked_i64(expr, &|_| None)
+}
+
+fn checked_i64(expr: &Expr, formal: &impl Fn(&str) -> Option<i64>) -> Option<i64> {
     match expr {
         Expr::Int(n) => Some(*n),
+        Expr::Name(name, _) => formal(name),
         Expr::Unary(UnOp::Neg, inner) => match &**inner {
             Expr::BigInt(digits) if digits == "9223372036854775808" => Some(i64::MIN),
-            other => fold_range_step(other)?.checked_neg(),
+            other => checked_i64(other, formal)?.checked_neg(),
         },
-        Expr::Bin { left, op: BinOp::Add, right, .. } => fold_range_step(left)?.checked_add(fold_range_step(right)?),
-        Expr::Bin { left, op: BinOp::Sub, right, .. } => fold_range_step(left)?.checked_sub(fold_range_step(right)?),
-        Expr::Bin { left, op: BinOp::Mul, right, .. } => fold_range_step(left)?.checked_mul(fold_range_step(right)?),
+        Expr::Bin { left, op, right, hoisted_setup: false } => {
+            let lhs = checked_i64(left, formal)?;
+            let rhs = checked_i64(right, formal)?;
+            match op {
+                BinOp::Add => lhs.checked_add(rhs),
+                BinOp::Sub => lhs.checked_sub(rhs),
+                BinOp::Mul => lhs.checked_mul(rhs),
+                _ => None,
+            }
+        }
         _ => None,
     }
+}
+
+fn prove_direct_range_steps(p: &mut Program) -> Result<(), Diagnostic> {
+    let Some(first) = p.top.iter().find_map(|stmt| match stmt {
+        Stmt::ForRange { step: RangeStep::Direct { at, .. }, .. } => Some(*at),
+        _ => None,
+    }) else { return Ok(()); };
+    // The standalone scalar profile rules out shadowing/mutation via
+    // globals, importing code, callback values, attributes, or other
+    // arbitrary calls, even in bounds or earlier/later statements.
+    annotation_profile::check_direct_range(p).map_err(|_| unproved_range_step(first))?;
+    for stmt in &mut p.top {
+        if let Stmt::ForRange { step: RangeStep::Direct { call, at, exact }, .. } = stmt {
+            *exact = Some(direct_range_result(call, &p.funcs)
+                .and_then(std::num::NonZeroI64::new)
+                .ok_or_else(|| unproved_range_step(*at))?);
+        }
+    }
+    Ok(())
+}
+
+/// Verify one fixed definition applied to known signed i64 arguments.
+/// The only admitted preliminary statements are inert pass and ordinary
+/// unshadowed prints of scalar values. Nothing here executes or removes
+/// the source call; this is just the signed range guard's certificate.
+fn direct_range_result(call: &Expr, defs: &[Func]) -> Option<i64> {
+    let Expr::Call(callee, args, kwargs, _) = call else { return None; };
+    let Expr::Name(name, _) = &**callee else { return None; };
+    let def = defs.iter().find(|d| &d.name == name)?;
+    if !kwargs.is_empty() || def.params.len() != args.len()
+        || def.params.iter().any(|(_, default)| default.is_some())
+    {
+        return None;
+    }
+    let values: Vec<i64> = args.iter().map(fold_range_step).collect::<Option<_>>()?;
+    let formal = |name: &str| def.params.iter().zip(&values)
+        .find_map(|((param, _), value)| (param == name).then_some(*value));
+    let (last, prefix) = def.body.split_last()?;
+    let Stmt::Return { value: Some(result), .. } = last else { return None; };
+    if !prefix.iter().all(|stmt| match stmt {
+        Stmt::Pass { .. } => true,
+        Stmt::ExprStmt { value: Expr::Call(callee, args, kwargs, _), .. } =>
+            matches!(&**callee, Expr::Name(name, _) if name == "print") && kwargs.is_empty()
+                && matches!(args.as_slice(), [v]
+                    if matches!(v, Expr::Str(_)) || checked_i64(v, &formal).is_some()),
+        _ => false,
+    }) {
+        return None;
+    }
+    checked_i64(result, &formal)
 }
 
 #[derive(Clone, Copy)]
@@ -2985,11 +3063,11 @@ mod tests {
     fn closed_range_step_folds_only_checked_nonzero_integer_arithmetic() {
         let prog = parse_src("for i in range(1, 6, -(2 * 2 - 1),):\n    pass\n").unwrap();
         assert!(matches!(&prog.top[0], Stmt::ForRange {
-            step: -3, requires_builtin_range: true, ..
+            step: RangeStep::Literal(-3), requires_builtin_range: true, ..
         }));
 
         let prog = parse_src("for i in range(1, 6, -9223372036854775808 + 1):\n    pass\n").unwrap();
-        let Stmt::ForRange { step, .. } = &prog.top[0] else {
+        let Stmt::ForRange { step: RangeStep::Literal(step), .. } = &prog.top[0] else {
             panic!("expected for-range after proving the step");
         };
         assert_eq!(*step, i64::MIN + 1);
@@ -2999,6 +3077,28 @@ mod tests {
             let source = format!("for i in range(1, 6, {step}):\n    pass\n");
             let d = parse_src(&source).expect_err("unproved step must not reach the lowerer");
             assert_eq!(d.code, "PSA-P022");
+        }
+    }
+
+    #[test]
+    fn direct_range_step_requires_a_closed_nonzero_result_and_keeps_the_call() {
+        let parse_entry = |src| Parser::standalone_entry(crate::lexer::lex(src).unwrap()).parse_program();
+        let prog = parse_entry(
+            "def step(n):\n    print(n)\n    return n - 4\n\nfor i in range(8, 0, step(2)):\n    pass\n",
+        ).unwrap();
+        let Stmt::ForRange { step: RangeStep::Direct { call, exact: Some(n), .. }, .. } = &prog.top[0] else {
+            panic!("expected a verified direct step with its original call");
+        };
+        assert_eq!(n.get(), -2);
+        assert!(matches!(&**call, Expr::Call(_, args, _, _) if matches!(args.as_slice(), [Expr::Int(2)])));
+
+        for src in [
+            "def step(n):\n    print(n)\n    return n - 2\nfor i in range(8, 0, step(2)):\n    pass\n",
+            "def step(n):\n    return (n + 9223372036854775807) - 9223372036854775807\nfor i in range(0, 4, step(1)):\n    pass\n",
+            "def step(n):\n    return n\nstep = 7\nfor i in range(0, 4, step(2)):\n    pass\n",
+            "def step(n):\n    return n\nx = 2\nfor i in range(0, 4, step(x)):\n    pass\n",
+        ] {
+            assert_eq!(parse_entry(src).unwrap_err().code, "PSA-P022");
         }
     }
 

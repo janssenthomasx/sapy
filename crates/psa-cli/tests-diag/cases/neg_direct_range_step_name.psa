@@ -1,0 +1,7 @@
+def step(n):
+    print(n)
+    return n
+
+delta = 2
+for i in range(0, 4, step(delta)):
+    print(i)

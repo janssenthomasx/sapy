@@ -2689,11 +2689,14 @@ fn scan_stmt(
             }
             Ok(())
         }
-        Stmt::ForRange { start, stop, body, els, .. } => {
+        Stmt::ForRange { start, stop, step, body, els, .. } => {
             if let Some(x) = start {
                 scan_expr(x, conv, cb)?;
             }
             scan_expr(stop, conv, cb)?;
+            if let Some(x) = step.call() {
+                scan_expr(x, conv, cb)?;
+            }
             scan_stmts(body, conv, cb)?;
             if let Some(b) = els {
                 scan_stmts(b, conv, cb)?;
@@ -2927,11 +2930,14 @@ fn walk_stmts_exprs(stmts: &[Stmt], f: &mut dyn FnMut(&Expr)) {
                     walk_stmts_exprs(b, f);
                 }
             }
-            Stmt::ForRange { start, stop, body, els, .. } => {
+            Stmt::ForRange { start, stop, step, body, els, .. } => {
                 if let Some(x) = start {
                     walk_expr(x, f);
                 }
                 walk_expr(stop, f);
+                if let Some(x) = step.call() {
+                    walk_expr(x, f);
+                }
                 walk_stmts_exprs(body, f);
                 if let Some(b) = els {
                     walk_stmts_exprs(b, f);
@@ -3999,16 +4005,35 @@ impl<'a> Rw<'a> {
                         "extended for-range syntax requires the unshadowed builtin range",
                     ));
                 }
+                let setup_begin = pre.len();
                 let start = match start {
                     Some(x) => Some(self.rewrite_expr(x, &mut pre)?),
                     None => None,
                 };
                 let stop = self.rewrite_expr(stop, &mut pre)?;
+                let step = match step {
+                    RangeStep::Direct { call, at, exact } => {
+                        let call = Box::new(self.rewrite_expr(*call, &mut pre)?);
+                        // No converter-emitted setup may move any portion
+                        // of the three arguments before the earlier calls.
+                        if pre.len() != setup_begin {
+                            return Err(crate::parser::unproved_range_step(at));
+                        }
+                        RangeStep::Direct { call, at, exact }
+                    }
+                    literal => literal,
+                };
                 let els = match els {
                     Some(b) => Some(self.rewrite_stmts(b)?),
                     None => None,
                 };
-                match self.classify(&var) {
+                let target = self.classify(&var);
+                if let RangeStep::Direct { at, .. } = &step {
+                    if !matches!(&target, Cl::Plain) {
+                        return Err(crate::parser::unproved_range_step(*at));
+                    }
+                }
+                match target {
                     Cl::Plain => {
                         let b = self.rewrite_stmts(body)?;
                         main.push(Stmt::ForRange { var, start, stop, step, requires_builtin_range, body: b, els, line, anchor});
@@ -4733,8 +4758,9 @@ fn stmt_may_call(s: &Stmt) -> bool {
         Stmt::ExprStmt { value, .. } => expr_has_call(value),
         Stmt::If { arms, .. } => arms.iter().any(|(c, _)| expr_has_call(c)),
         Stmt::While { cond, .. } => expr_has_call(cond),
-        Stmt::ForRange { start, stop, .. } => {
+        Stmt::ForRange { start, stop, step, .. } => {
             start.as_ref().map_or(false, expr_has_call) || expr_has_call(stop)
+                || step.call().is_some_and(expr_has_call)
         }
         Stmt::ForEach { iter, .. } => expr_has_call(iter),
         Stmt::Unpack { value, .. } => expr_has_call(value),
@@ -9177,6 +9203,27 @@ impl Emitter {
                 Ok(())
             }
             Stmt::ForRange { var, start, stop, step, body, els, line, .. } => {
+                let (known_step, direct_step) = match step {
+                    RangeStep::Literal(n) => (*n, None),
+                    RangeStep::Direct { call, at, exact } => {
+                        let n = exact.ok_or_else(|| crate::parser::unproved_range_step(*at))?;
+                        // This lowering uses a fresh lexical target.
+                        // Do not expose its placeholder on empty input.
+                        let mut else_uses_target = false;
+                        if let Some(els) = els {
+                            let mut bound = HashSet::new();
+                            collect_bound(els, &mut bound);
+                            else_uses_target = bound.contains(var);
+                            walk_stmts_exprs(els, &mut |e| {
+                                else_uses_target |= matches!(e, Expr::Name(n, _) if n == var);
+                            });
+                        }
+                        if ctx.lookup(var).is_some() || else_uses_target {
+                            return Err(crate::parser::unproved_range_step(*at));
+                        }
+                        (n.get(), Some((&**call, *at)))
+                    }
+                };
                 // Evaluate the start before even emitting the stop's setup
                 // lines. The start's expression code can itself call a
                 // function, and a conditional stop can emit statements.
@@ -9184,6 +9231,11 @@ impl Emitter {
                 // evaluated before a dynamic-to-int check runs.
                 let (start_code, start_ty) = if let Some(expr) = start {
                     let (code, ty) = self.emit_expr(ctx, expr, *line)?;
+                    if let Some((_, at)) = direct_step {
+                        if ty != Ty::Int {
+                            return Err(crate::parser::unproved_range_step(at));
+                        }
+                    }
                     if !matches!(ty, Ty::Int | Ty::Dyn) {
                         return Err(eerr_ctx(ctx, *line, "range() bounds must be int"));
                     }
@@ -9204,6 +9256,11 @@ impl Emitter {
                     ("0".to_string(), Ty::Int)
                 };
                 let (mut stop_code, stop_ty) = self.emit_expr(ctx, stop, *line)?;
+                if let Some((_, at)) = direct_step {
+                    if stop_ty != Ty::Int {
+                        return Err(crate::parser::unproved_range_step(at));
+                    }
+                }
                 if stop_ty == Ty::Dyn {
                     stop_code = self.unbox_code(ctx, stop_code, Ty::Int, *line)?;
                 } else if stop_ty != Ty::Int {
@@ -9224,7 +9281,41 @@ impl Emitter {
                 // condition would re-evaluate every iteration).
                 ctx.tmp += 1;
                 let stop_var = format!("__psa_stop_{}_{}", line, ctx.tmp);
-                ctx.line(&format!("let {}: i64 = {};", stop_var, stop_code));
+                if direct_step.is_some() {
+                    // Copy a named scalar without moving its source
+                    // binding, just like the staged start value.
+                    ctx.line(&format!("let {}: i64 = 0;", stop_var));
+                    ctx.line(&format!("{} = {};", stop_var, stop_code));
+                } else {
+                    ctx.line(&format!("let {}: i64 = {};", stop_var, stop_code));
+                }
+                let step_var = if let Some((call, at)) = direct_step {
+                    // Both bounds have actually run, including a
+                    // staged stop or one whose value is a direct call.
+                    // Capture the real step, even on empty ranges.
+                    let Expr::Call(callee, args, _, _) = call else {
+                        return Err(crate::parser::unproved_range_step(at));
+                    };
+                    let Expr::Name(callee, _) = &**callee else {
+                        return Err(crate::parser::unproved_range_step(at));
+                    };
+                    if ctx.lookup(callee).is_some() || !self.defs.contains_key(callee) {
+                        return Err(crate::parser::unproved_range_step(at));
+                    }
+                    let (code, ty) = self.emit_expr(ctx, call, at.line)?;
+                    if ty != Ty::Int || !self.sigs.get(callee).is_some_and(|sig|
+                        sig.ret == Some(Ty::Int) && sig.params.len() == args.len()
+                            && sig.params.iter().all(|p| *p == Ty::Int))
+                    {
+                        return Err(crate::parser::unproved_range_step(at));
+                    }
+                    ctx.tmp += 1;
+                    let name = format!("__psa_range_step_{}_{}", line, ctx.tmp);
+                    ctx.line(&format!("let {}: i64 = {};", name, code));
+                    Some(name)
+                } else {
+                    None
+                };
                 ctx.line(&format!("let {}: i64 = {};", sanitize_ident(var), start_code));
                 // The range is driven by a separate counter and
                 // the loop variable is (re)bound at the top of
@@ -9238,7 +9329,7 @@ impl Emitter {
                 let ctr = format!("__psa_ctr_{}_{}", line, ctx.tmp);
                 ctx.line(&format!("let {}: i64 = {};", ctr, sanitize_ident(var)));
                 let flag = self.loop_else_begin(ctx, els);
-                let cmp = if *step > 0 { "<" } else { ">" };
+                let cmp = if known_step > 0 { "<" } else { ">" };
                 ctx.line(&format!("while {} {} {} {{", ctr, cmp, stop_var));
                 ctx.indent += 1;
                 ctx.line(&format!("{} = {};", sanitize_ident(var), ctr));
@@ -9249,16 +9340,19 @@ impl Emitter {
                 // counter fits in i64. For longer steps, an unrepresentable
                 // next value would be outside the half-open range anyway:
                 // set the hidden counter to stop to model exhaustion.
-                match *step {
-                    1 => ctx.line(&format!("{} = {} + 1;", ctr, ctr)),
-                    -1 => ctx.line(&format!("{} = {} - 1;", ctr, ctr)),
-                    step => {
+                match (known_step, step_var.as_deref()) {
+                    (1 | -1, Some(step)) => ctx.line(&format!("{} = {} + {};", ctr, ctr, step)),
+                    (1, None) => ctx.line(&format!("{} = {} + 1;", ctr, ctr)),
+                    (-1, None) => ctx.line(&format!("{} = {} - 1;", ctr, ctr)),
+                    (step, captured) => {
                         let (overflow_cmp, threshold) = if step > 0 {
                             (">", i64::MAX - step)
                         } else {
                             ("<", i64::MIN - step)
                         };
-                        let step_code = if step == i64::MIN {
+                        let step_code = if let Some(step_var) = captured {
+                            step_var.to_string()
+                        } else if step == i64::MIN {
                             "(-9223372036854775807 - 1)".to_string()
                         } else {
                             format!("({})", step)
@@ -16667,12 +16761,13 @@ fn param_usage(em: &Emitter, def: &Func, param: &str, visiting: &mut Vec<(String
                             .map(|b| stmts_consume(em, b, param, visiting))
                             .unwrap_or(false)
                 }
-                Stmt::ForRange { start, stop, body, els, .. } => {
+                Stmt::ForRange { start, stop, step, body, els, .. } => {
                     start
                         .as_ref()
                         .map(|e| expr_consumes(em, e, param, visiting))
                         .unwrap_or(false)
                         || expr_consumes(em, stop, param, visiting)
+                        || step.call().is_some_and(|e| expr_consumes(em, e, param, visiting))
                         || stmts_consume(em, body, param, visiting)
                         || els
                             .as_ref()
@@ -17010,9 +17105,10 @@ fn def_calls(stmts: &[Stmt], name: &str) -> bool {
                     || def_calls(body, name)
                     || els.as_ref().map(|b| def_calls(b, name)).unwrap_or(false)
             }
-            Stmt::ForRange { start, stop, body, els, .. } => {
+            Stmt::ForRange { start, stop, step, body, els, .. } => {
                 start.as_ref().map(|e| expr_calls(e, name)).unwrap_or(false)
                     || expr_calls(stop, name)
+                    || step.call().is_some_and(|e| expr_calls(e, name))
                     || def_calls(body, name)
                     || els.as_ref().map(|b| def_calls(b, name)).unwrap_or(false)
             }

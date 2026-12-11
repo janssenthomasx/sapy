@@ -1,0 +1,51 @@
+def show(n):
+    print(n)
+    return n
+
+def offset(x, delta):
+    print(x)
+    print(delta)
+    return x - delta
+
+def down():
+    print("unit down")
+    return -1
+
+# Negative with an ordinary skipped iteration and natural exhaustion.
+for i in range(show(7), show(0), show(-3),):
+    if i == 4:
+        continue
+    print(i)
+else:
+    print(20)
+
+# Empty despite a nonzero step. All three expressions still run.
+for j in range(show(2), show(9), offset(1, 3)):
+    print(99)
+else:
+    print(30)
+
+# A staged stop goes before the step. A terminal break skips the else.
+for k in range(show(1), show(6) if True else show(99), offset(3 + 1, 1 * 2)):
+    print(k)
+    break
+else:
+    print(99)
+
+limit = 3
+for a in range(1, limit, show(1)):
+    print(a)
+print(limit)
+
+for b in range(3, 0, down()):
+    print(b)
+
+# Exhaust at the i64 endpoints without overflowing the hidden counter.
+for c in range(1, 9223372036854775807, show(9223372036854775806 + 1)):
+    print(c)
+else:
+    print(40)
+for d in range(-1, -9223372036854775807, show(-9223372036854775807 - 1)):
+    print(d)
+else:
+    print(50)

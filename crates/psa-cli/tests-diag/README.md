@@ -90,8 +90,11 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   control transfer.
   Closed integer range-step tests pin P022 for a zero or unsafe proof
   (including overflow of an intermediate result), and for names,
-  calls, or operators/types outside the closed arithmetic subset.
-  A shadowed builtin for the new form still uses E2075.
+  operators/types outside the closed arithmetic subset and calls
+  outside the proved top-level direct-step subset. The direct-call
+  contrasts also pin zero, overflow, name/keyword input, rebinding,
+  and an observable loop target in `else`. The established
+  literal-step shadowed-builtin contrast still uses E2075.
   Grouped fixed-arity unpack tests distinguish non-flat targets
   (P068), an unproved RHS shape (P069), a count mismatch (P070),
   unsupported scopes (E2086), and failures of scalar staging or

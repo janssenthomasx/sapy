@@ -1352,11 +1352,14 @@ fn collect_stmt_walrus(stmts: &[ast::Stmt], out: &mut std::collections::HashSet<
                     collect_stmt_walrus(b, out);
                 }
             }
-            Stmt::ForRange { start, stop, body, els, .. } => {
+            Stmt::ForRange { start, stop, step, body, els, .. } => {
                 if let Some(s) = start {
                     collect_expr_walrus(s, out);
                 }
                 collect_expr_walrus(stop, out);
+                if let Some(s) = step.call() {
+                    collect_expr_walrus(s, out);
+                }
                 collect_stmt_walrus(body, out);
                 if let Some(b) = els {
                     collect_stmt_walrus(b, out);
@@ -1557,12 +1560,15 @@ fn rename_stmts(
                 }
             }
             Stmt::ForRange {
-                start, stop, body, els, ..
+                start, stop, step, body, els, ..
             } => {
                 if let Some(s) = start {
                     rename_expr(s, key, def_names, attrs, shadow);
                 }
                 rename_expr(stop, key, def_names, attrs, shadow);
+                if let Some(s) = step.call_mut() {
+                    rename_expr(s, key, def_names, attrs, shadow);
+                }
                 rename_stmts(body, key, def_names, attrs, shadow);
                 if let Some(b) = els {
                     rename_stmts(b, key, def_names, attrs, shadow);
@@ -1926,12 +1932,16 @@ fn stamp_source_stmts(stmts: &mut [ast::Stmt], source: u16) {
                     stamp_source_stmts(b, source);
                 }
             }
-            Stmt::ForRange { start, stop, body, els, anchor, .. } => {
+            Stmt::ForRange { start, stop, step, body, els, anchor, .. } => {
                 anchor.source = source;
                 if let Some(s) = start {
                     stamp_source_expr(s, source);
                 }
                 stamp_source_expr(stop, source);
+                if let ast::RangeStep::Direct { call, at, .. } = step {
+                    at.source = source;
+                    stamp_source_expr(call, source);
+                }
                 stamp_source_stmts(body, source);
                 if let Some(b) = els {
                     stamp_source_stmts(b, source);

@@ -376,6 +376,35 @@ impl Expr {
     }
 }
 
+#[derive(Debug, Clone)]
+pub enum RangeStep {
+    Literal(i64),
+    /// Keep the actual call (and its effects). The exact result is
+    /// established against the complete standalone AST before lowering;
+    /// it supplies the sign and overflow threshold for the counter.
+    Direct {
+        call: Box<Expr>,
+        at: SourceAnchor,
+        exact: Option<std::num::NonZeroI64>,
+    },
+}
+
+impl RangeStep {
+    pub fn call(&self) -> Option<&Expr> {
+        match self {
+            Self::Direct { call, .. } => Some(call),
+            Self::Literal(_) => None,
+        }
+    }
+
+    pub fn call_mut(&mut self) -> Option<&mut Expr> {
+        match self {
+            Self::Direct { call, .. } => Some(call),
+            Self::Literal(_) => None,
+        }
+    }
+}
+
 /// Every statement carries `line` (unchanged, 1-based, 0 for
 /// synthetic nodes) plus `anchor` (P0b): the anchor of the
 /// statement's FIRST token — `source` is the `sources[]` index
@@ -402,8 +431,8 @@ pub enum Stmt {
         var: String,
         start: Option<Expr>,
         stop: Expr,
-        /// A parser-proved nonzero i64 constant, or the default 1.
-        step: i64,
+        /// Nonzero signed i64 step, or the default 1.
+        step: RangeStep,
         /// Extended range forms (explicit step, trailing comma, direct
         /// continue) must not reinterpret a shadowing user binding.
         requires_builtin_range: bool,

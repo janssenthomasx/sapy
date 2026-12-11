@@ -1,0 +1,10 @@
+def step(n):
+    print(n)
+    return n
+
+def alternate(n):
+    return -n
+
+step = alternate
+for i in range(0, 4, step(2)):
+    print(i)

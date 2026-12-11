@@ -117,8 +117,19 @@ integer literal or a closed integer expression using unary signs and
 must fit signed i64; `-9223372036854775808` is still a valid signed
 literal. The proof folds only a step that cannot evaluate a name or
 call, so the evaluation order of the actual bounds is unchanged.
-Zero, overflow, names, calls, and other step expressions remain
-explicitly refused. A trailing comma is allowed.
+
+A standalone top-level loop with known i64 bounds can also use
+`range(start, stop, step(2))` when the prior, unshadowed direct
+definition can be proved to return a nonzero i64 for these closed
+positional integer inputs. Its body can print scalar values or
+`pass` before returning checked integer arithmetic of its formals
+and literals. The call still runs once, after both bounds and even
+if the range is empty; the loop uses the captured value. This
+requires a closed scalar program and a fresh, non-captured target
+not used in the loop's `else`. Runtime names, unproved/nested or
+default/keyword calls as steps, zero, overflow, and dynamic values
+remain explicitly refused (`PSA-P022`). A trailing comma is allowed.
+
 With these spellings, and when using `continue`, the loop requires
 the unshadowed builtin `range`. A `break` skips that loop's `else`;
 exhaustion (including an empty range) runs it. A direct `continue`
