@@ -37,6 +37,22 @@ In digit parts, a single underscore may separate valid digits; radix
 prefixes also permit one immediately following underscore before a digit.
 Malformed separators are PSA-L033, and nonzero decimal integers with
 leading zeros are PSA-L034. The test also pins PSA-E2009 for malformed
-`int("...")` string literals. That compile-time conversion is ASCII-only;
-this change does not implement full Python Unicode or runtime conversion
-parity.
+`int("...")` string literals. The supported decimal text profile uses
+ASCII digits, optional leading sign, single underscores between digits,
+and surrounding ASCII whitespace. Converting a string variable or
+function result uses that same profile and promotes past i64 without
+wrapping. Malformed runtime text (and unsupported Unicode digits) reports
+the existing panic 77079; no Unicode digit conversion or base argument is
+added. Library-specific parsers have their own grammars.
+
+For the native runtime tests, set `PSA`, `SLA_EXE` and `SA_EXE` (or put
+the tools on PATH), alongside the matching stdlib paths:
+
+```sh
+python3 -B tools/diff_gate/run_chain.py --out /path/to/new-output-dir
+python3 -B crates/psa-cli/tests-diag/test_dynamic_int_text.py
+```
+
+The differential gate checks successful conversions against CPython.
+The diagnostic test separately pins ValueError vs panic 77079 for invalid
+ASCII, and confirms a deliberate, loud Unicode profile difference.

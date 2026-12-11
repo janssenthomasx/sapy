@@ -278,5 +278,75 @@
       }
     ],
     "compare_stderr": true
+  },
+  {
+    "case_id": "dynamic-decimal-text",
+    "source": "cases/dynamic-decimal-text.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
   }
 ]

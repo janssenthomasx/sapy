@@ -1,0 +1,21 @@
+def signed_digits():
+    return "\n-000_42 "
+
+grouped = " \t+14_002\r\n"
+plain = " \t-17\n"
+leading_zero = "00_12"
+small_zero = "-0_0"
+min64 = "-9_223_372_036_854_775_808"
+large = "+9_223_372_036_854_775_808"
+negative_large = "-9_223_372_036_854_775_809"
+
+print(int(grouped))
+print(int(signed_digits()))
+print(int(plain))
+print(int(leading_zero))
+print(int(small_zero))
+print(int(min64))
+print(int(large))
+print(int(negative_large))
+print(int(grouped) == int(" \t+14_002\r\n"))
+print(int(large) == int("+9_223_372_036_854_775_808"))

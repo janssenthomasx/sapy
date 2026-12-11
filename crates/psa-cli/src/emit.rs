@@ -19818,11 +19818,10 @@ fn __psa_print_dyn(v: PsaVal) -> i32 {
 
 // ---------------------------------------------------------------------
 // Merge-added glue (compile batch, M9): the dynamic int() builtin.
-// Tag 17 passes through untouched; a tag-6 string is parsed with
-// __psa_str_to_int's surface (surrounding spaces, optional sign,
-// digits; malformed input panics 77079) but overflow promotes to a
-// bigint instead of wrapping; every other tag goes through the
-// static conversion and re-boxes.
+// Tag 17 passes through untouched; a tag-6 string uses the ASCII
+// decimal builtin grammar and promotes to bigint instead of
+// wrapping. Malformed input panics 77079. Every other tag goes
+// through the static conversion and re-boxes.
 // ---------------------------------------------------------------------
 "#;
 
@@ -19950,9 +19949,9 @@ fn __psa_dyn_shr(a: PsaVal, b: PsaVal) -> PsaVal {
     panic(77013);
 }
 
-// REPLACES __psa_unbox_int: a tag-17 value can never satisfy a
-// static i64 slot (canonical form) — overflow refusal, not a
-// type error.
+// int(str) uses the same ASCII decimal grammar as literal folding:
+// outer whitespace, an optional sign, and single underscores only
+// between digits. Library-specific parsers keep their own grammars.
 fn __psa_dyn_int(v: PsaVal) -> PsaVal {
     if v.tag == 17 { return v; };
     if v.tag == 6 {
@@ -19970,11 +19969,17 @@ fn __psa_dyn_int(v: PsaVal) -> PsaVal {
             };
         };
         let dstart = i;
-        let any = false;
+        let prev_digit = false;
         let acc: i64 = 0;
         let big = false;
         while i < n {
             let b = __psa_str_byte(v, i);
+            if b == 95 {
+                if !(prev_digit) { panic(77079); };
+                prev_digit = false;
+                i = i + 1;
+                continue;
+            };
             if b < 48 || b > 57 { break; };
             if !(big) {
                 if acc > (9223372036854775807 - (b - 48)) / 10 {
@@ -19983,7 +19988,7 @@ fn __psa_dyn_int(v: PsaVal) -> PsaVal {
                     acc = acc * 10 + (b - 48);
                 };
             };
-            any = true;
+            prev_digit = true;
             i = i + 1;
         }
         let dend = i;
@@ -19991,13 +19996,15 @@ fn __psa_dyn_int(v: PsaVal) -> PsaVal {
             if !(__psa_str_is_space(__psa_str_byte(v, i))) { break; };
             i = i + 1;
         }
-        if !(any) || i != n { panic(77079); };
+        // Also refuses missing digits and a final underscore.
+        if !(prev_digit) || i != n { panic(77079); };
         if big {
             let digits = __psa_str_new();
             if neg { digits = __psa_str_push(digits, 45u8); };
             let j = dstart;
             while j < dend {
-                digits = __psa_str_push(digits, __psa_str_byte(v, j));
+                let b = __psa_str_byte(v, j);
+                if b != 95 { digits = __psa_str_push(digits, b); };
                 j = j + 1;
             }
             return __psa_big_from_psastr(digits);
