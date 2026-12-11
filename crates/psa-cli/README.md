@@ -141,7 +141,12 @@ conditions: zero is false and a nonzero integer is true. Bools and
 dynamic conditions keep their existing behavior. A `while` integer
 condition that would need setup before the loop is refused; putting
 that setup in a function lets it run at each check. This does not add
-static float or container truthiness, nor change other condition sites.
+static float or container truthiness.
+
+`assert` also treats a statically known integer as false only when
+it is zero, and evaluates its condition once. Its existing boolean
+and dynamic boolean checks, literal message rules, and assertion
+failure reporting are unchanged.
 
 Simple statements may share a logical line separated by `;`, with one
 optional final semicolon. In an existing one-line suite such as

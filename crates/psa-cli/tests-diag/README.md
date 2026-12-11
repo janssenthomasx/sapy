@@ -50,6 +50,9 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   conditional expression. When the condition has a source span,
   the error points to its operand (including to the actual `elif`
   line); existing span-less fixtures pin the statement fallback.
+  Static integer assertions use the same nonzero test; the E2034
+  fixture keeps a static float outside this subset, and the existing
+  literal-message diagnostic remains P046.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

@@ -8263,11 +8263,14 @@ impl Emitter {
                 let (code, ty) = self.emit_expr(ctx, cond, *line)?;
                 let code = match ty {
                     Ty::Bool => code,
+                    // Match static integer if/while truthiness without
+                    // materialising or repeating the assertion operand.
+                    Ty::Int => format!("({}) != 0i64", code),
                     Ty::Dyn => self.unbox_code(ctx, code, Ty::Bool, *line)?,
                     _ => {
                         return Err(eerr_ctx(ctx, 
                             *line,
-                            "assert condition must be a bool (or a dynamic value)",
+                            "assert condition must be bool, int, or a dynamic value",
                         ))
                     }
                 };
@@ -22574,6 +22577,44 @@ fn escape_sla_str(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod assert_tests {
+    use super::emit_program;
+
+    fn emit_assertion(source: &str) -> (String, String) {
+        let tokens = crate::lexer::lex(source).unwrap();
+        let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+        emit_program(&program).unwrap()
+    }
+
+    #[test]
+    fn integer_assertion_keeps_the_existing_failure_arm_without_running_it() {
+        // Compiling a function and a labelled assertion in debug mode
+        // needs the ordinary CLI stack, not libtest's small default.
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let setup = "def seen(x):\n    print(x)\n    return x\n\n";
+                for label in ["", ", \"assertion detail\""] {
+                    let (int_code, int_rt) = emit_assertion(&format!("{setup}assert seen(0){label}\n"));
+                    let (bool_code, bool_rt) = emit_assertion(&format!("{setup}assert seen(0) != 0{label}\n"));
+                    assert_eq!(int_code.matches("__py_seen(0)").count(), 1);
+                    let with_bool_condition = int_code.replacen(
+                        "if !((__py_seen(0)) != 0i64)",
+                        "if !((__py_seen(0) != 0))",
+                        1,
+                    );
+                    assert_eq!(with_bool_condition, bool_code);
+                    assert!(int_code.contains("panic(77040);"));
+                    assert_eq!(int_rt, bool_rt);
+                }
+            })
+            .expect("spawn compile-only assertion test")
+            .join()
+            .expect("compile-only assertion test completed");
+    }
 }
 
 #[cfg(test)]
