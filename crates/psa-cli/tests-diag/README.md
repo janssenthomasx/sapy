@@ -50,6 +50,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   conditional expression. When the condition has a source span,
   the error points to its operand (including to the actual `elif`
   line); existing span-less fixtures pin the statement fallback.
+  The whole-test scalar `while` conditional cases preserve E5067
+  for unsupported selector/branch types, setup, ownership moves,
+  exception wrappers and embedded-only conditionals, plus E5093
+  for the existing restriction on nested assignment expressions.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

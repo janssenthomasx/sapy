@@ -1,0 +1,5 @@
+try:
+    while (1 if False else 0):
+        break
+except ValueError:
+    pass

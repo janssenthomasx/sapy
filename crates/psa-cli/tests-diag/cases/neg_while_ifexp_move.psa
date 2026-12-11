@@ -1,0 +1,7 @@
+def take(xs):
+    owned = xs
+    return len(owned)
+
+data = [2]
+while (take(data) if True else 0):
+    break

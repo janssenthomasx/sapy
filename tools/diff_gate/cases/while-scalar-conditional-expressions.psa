@@ -1,0 +1,69 @@
+i = 2
+while (i if i > 0 else 0):
+    print(i)
+    i = i - 1
+else:
+    print(7)
+
+def check(n):
+    print(100 + n)
+    return n > 0
+
+def value(n):
+    print(200 + n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+# All checks run in the loop, including the final false check.
+i = 3
+while (value(i) if check(i) else value(0)):
+    i = i - 1
+    if i == 1:
+        print(300)
+        continue
+    print(i)
+else:
+    print(400)
+
+# break skips the next check and the else arm.
+while (value(4) if check(4) else value(0)):
+    print(500)
+    break
+else:
+    print(999)
+
+# A false initial check skips the body and the unselected value.
+while (value(99) if check(0) else 0):
+    print(999)
+else:
+    print(600)
+
+# The conditional result can be a bool; skipped boolean operands stay skipped.
+i = 1
+while (flag(7) if False or (i > 0 and flag(8)) else False and flag(999)):
+    i = i - 1
+else:
+    print(700)
+
+# Nested choices and the previously supported comparison chain stay inline.
+i = 2
+while ((value(i) if 0 < value(i) < 2 else 0) if check(i) else value(0)):
+    print(999)
+else:
+    print(800)
+
+# Literal branches retain i64, including outside the i32 range.
+while (4294967296 if True else 0):
+    print(900)
+    break
+
+def size(xs):
+    return len(xs)
+
+data = [2]
+while (size(data) if True else 0):
+    break
+print(len(data))

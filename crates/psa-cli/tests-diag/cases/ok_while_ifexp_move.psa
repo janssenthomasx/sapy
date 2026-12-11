@@ -1,0 +1,7 @@
+def size(xs):
+    return len(xs)
+
+data = [2]
+while (size(data) if True else 0):
+    break
+print(len(data))

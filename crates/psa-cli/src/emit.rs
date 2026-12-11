@@ -42,6 +42,15 @@ enum ConditionSite {
     IfExpression,
 }
 
+/// Keep the legacy while-test restrictions unless the test itself is a
+/// conditional expression that can be lowered inline without setup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhileCondition {
+    Outside,
+    Plain,
+    InlineConditional,
+}
+
 // The Unicode 15.0 White_Space property (PropList.txt). Keep this
 // literal-folding predicate in sync with __psa_int_text_space_width.
 // The ASCII information separators U+001C..U+001F are not in it.
@@ -346,10 +355,9 @@ struct Ctx {
     indent: usize,
     tmp: usize,
     borrowed: Vec<String>,
-    /// True while emitting a while-condition: if-expressions are rejected
-    /// there because their materialised temp would only be computed once,
-    /// before the loop, not on every evaluation of the condition.
-    in_while_cond: bool,
+    /// How the current while test is being lowered. Statement-emitting
+    /// expressions must not run their setup before the loop.
+    while_condition: WhileCondition,
     /// True when a prescan of the function body showed its returns
     /// unify to Dyn: every return value is boxed at emission time.
     dyn_ret: bool,
@@ -1044,7 +1052,7 @@ pub fn emit_program_with_map(
         indent: 1,
         tmp: 0,
         borrowed: Vec::new(),
-        in_while_cond: false,
+        while_condition: WhileCondition::Outside,
         dyn_ret: false,
                 deleted: Vec::new(),
         try_stack: Vec::new(),
@@ -4988,7 +4996,7 @@ impl Emitter {
             indent: 1,
             tmp: 0,
             borrowed: Vec::new(),
-            in_while_cond: false,
+            while_condition: WhileCondition::Outside,
             dyn_ret: true,
             deleted: Vec::new(),
             try_stack: Vec::new(),
@@ -6096,7 +6104,7 @@ impl Emitter {
                 indent: 1,
                 tmp: 0,
                 borrowed: borrowed_params.clone(),
-                in_while_cond: false,
+                while_condition: WhileCondition::Outside,
                 dyn_ret: false,
                 deleted: Vec::new(),
                 try_stack: Vec::new(),
@@ -6143,7 +6151,7 @@ impl Emitter {
             indent: 1,
             tmp: 0,
             borrowed: borrowed_params,
-            in_while_cond: false,
+            while_condition: WhileCondition::Outside,
             dyn_ret: prescan_ret == Some(Ty::Dyn),
             deleted: Vec::new(),
             try_stack: Vec::new(),
@@ -7090,7 +7098,7 @@ impl Emitter {
                 // Only the plain while path emits its setup above the
                 // loop; a whole-condition walrus is already lowered
                 // inside the loop and is re-evaluated each iteration.
-                if matches!(&site, ConditionSite::While) && ctx.in_while_cond
+                if matches!(&site, ConditionSite::While) && ctx.while_condition != WhileCondition::Outside
                     && ctx.out.text.len() != setup_start
                 {
                     return Err(eerr_at(anchor(), "integer while condition needs setup that would run before the loop"));
@@ -8948,10 +8956,14 @@ impl Emitter {
                     ));
                 }
                 let flag = self.loop_else_begin(ctx, els);
-                let saved = ctx.in_while_cond;
-                ctx.in_while_cond = true;
+                let saved = ctx.while_condition;
+                ctx.while_condition = if matches!(cond, Expr::IfExp { .. }) {
+                    WhileCondition::InlineConditional
+                } else {
+                    WhileCondition::Plain
+                };
                 let res = self.emit_condition(ctx, cond, *line, ConditionSite::While);
-                ctx.in_while_cond = saved;
+                ctx.while_condition = saved;
                 let ccode = res?;
                 ctx.line(&format!("while {} {{", ccode));
                 ctx.indent += 1;
@@ -15060,7 +15072,7 @@ impl Emitter {
                     let mut r_lines = std::mem::replace(&mut ctx.out, saved_out);
                     let (mut rc, mut rt) = r_res?;
                     if lt != Ty::Dyn && rt != Ty::Dyn {
-                        if lt == Ty::Bool && rt == Ty::Bool && !ctx.in_while_cond {
+                        if lt == Ty::Bool && rt == Ty::Bool && ctx.while_condition == WhileCondition::Outside {
                             // Static and/or must short-circuit
                             // too: SLA's && / || evaluate both
                             // sides eagerly (probe P4; compiler
@@ -15095,15 +15107,20 @@ impl Emitter {
                             ctx.line("};");
                             return Ok((name, Ty::Bool));
                         }
-                        if ctx.in_while_cond && lt == Ty::Bool && rt == Ty::Bool
-                            && (expr_has_compare_chain(l) || expr_has_compare_chain(r))
+                        let inline_choice = ctx.while_condition == WhileCondition::InlineConditional;
+                        if ctx.while_condition != WhileCondition::Outside
+                            && lt == Ty::Bool && rt == Ty::Bool
+                            && (inline_choice || expr_has_compare_chain(l) || expr_has_compare_chain(r))
                         {
                             if left_has_setup || !r_lines.text.is_empty() {
-                                return Err(eerr_ctx(ctx, line, "a while condition combining a computed comparison chain with statement setup is not supported"));
+                                return Err(if inline_choice {
+                                    eerr_ctx(ctx, line, "while conditional expressions cannot bind names, move ownership, or require statement setup")
+                                } else {
+                                    eerr_ctx(ctx, line, "a while condition combining a computed comparison chain with statement setup is not supported")
+                                });
                             }
-                            // The old while-only fallback uses eager SLA
-                            // &&/||. Keep the new chain site short-circuited
-                            // even under an enclosing boolean operator.
+                            // Stay inline and short-circuit both inside
+                            // a scalar condition and around a new chain.
                             let code = if *op == BinOp::And {
                                 format!("(if {} {{ {} }} else {{ false }})", lc, rc)
                             } else {
@@ -15219,11 +15236,16 @@ impl Emitter {
                 Ok((format!("__psa_coro_run({})", c), Ty::Dyn))
             }
             Expr::IfExp { cond, then, els } => {
-                if ctx.in_while_cond {
-                    return Err(eerr_ctx(ctx, 
-                        line,
-                        "if-expressions are not supported in while conditions in D0 (the condition is re-evaluated every iteration); compute the value before the loop",
-                    ));
+                match ctx.while_condition {
+                    WhileCondition::InlineConditional => {
+                        return self.emit_inline_while_conditional(ctx, cond, then, els, line);
+                    }
+                    WhileCondition::Plain => {
+                        return Err(eerr_ctx(ctx, line,
+                            "a conditional expression within a while test must be part of a whole-test conditional expression",
+                        ));
+                    }
+                    WhileCondition::Outside => {}
                 }
                 let cc = self.emit_condition(ctx, cond, line, ConditionSite::IfExpression)?;
                 // Emit each branch into a scratch buffer so any lines a
@@ -15458,7 +15480,7 @@ impl Emitter {
         r_lines: SegmentWriter,
         line: u32,
     ) -> Result<(String, Ty), Diagnostic> {
-        if ctx.in_while_cond {
+        if ctx.while_condition != WhileCondition::Outside {
             return Err(eerr_ctx(ctx, 
                 line,
                 "and/or with a dynamic operand is not supported in while conditions in D1 (the condition is re-evaluated every iteration); compute the value before the loop",
@@ -15542,6 +15564,53 @@ impl Emitter {
             }
         };
         Ok((format!("{}({}, {})", dyn_fn, lc, rc), Ty::Dyn))
+    }
+
+    /// Lower the whole while-test conditional, including a nested
+    /// choice, without materialising anything before the loop. The
+    /// selected branch is evaluated by the target only after its
+    /// selector, every time the loop is checked.
+    fn emit_inline_while_conditional(
+        &mut self,
+        ctx: &mut Ctx,
+        cond: &Expr,
+        then: &Expr,
+        els: &Expr,
+        line: u32,
+    ) -> Result<(String, Ty), Diagnostic> {
+        if !ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0 {
+            return Err(eerr_ctx(ctx, line, "while conditional expressions inside exception wrappers are not supported"));
+        }
+        let vars = ctx.vars.clone();
+        let sizes = (ctx.out.text.len(), ctx.prologue.text.len());
+        let emit_part = |this: &mut Self, ctx: &mut Ctx, e: &Expr| {
+            let mut writes_binding = false;
+            walk_expr(e, &mut |node| {
+                writes_binding |= matches!(node, Expr::Walrus { .. } | Expr::CellSet(..));
+            });
+            if writes_binding {
+                return Err(eerr_ctx(ctx, line, "while conditional expressions cannot bind names, move ownership, or require statement setup"));
+            }
+            let result = this.emit_expr(ctx, e, line)?;
+            if (ctx.out.text.len(), ctx.prologue.text.len()) != sizes || ctx.vars != vars {
+                return Err(eerr_ctx(ctx, line, "while conditional expressions cannot bind names, move ownership, or require statement setup"));
+            }
+            Ok(result)
+        };
+        let (cc, ct) = emit_part(self, ctx, cond)?;
+        if ct != Ty::Bool {
+            return Err(eerr_ctx(ctx, line, "while conditional expressions require a statically known bool selector"));
+        }
+        let (tc, tt) = emit_part(self, ctx, then)?;
+        let (ec, et) = emit_part(self, ctx, els)?;
+        match (tt, et) {
+            (Ty::Int, Ty::Int) => Ok((
+                format!("(if {cc} {{ ({tc}) as i64 }} else {{ ({ec}) as i64 }})"),
+                Ty::Int,
+            )),
+            (Ty::Bool, Ty::Bool) => Ok((format!("(if {cc} {{ {tc} }} else {{ {ec} }})"), Ty::Bool)),
+            _ => Err(eerr_ctx(ctx, line, "while conditional branches must both be int or both be bool")),
+        }
     }
 
     fn emit_compare_chain(

@@ -1,0 +1,3 @@
+settings = {"go": True}
+while (1 if bool(settings["go"]) else 0):
+    break

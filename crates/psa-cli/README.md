@@ -191,8 +191,7 @@ compound expressions and does not change the while-condition rules.
   a non-literal int exponent is a loud error — its Python result
   type depends on the exponent's sign), bitwise `& | ^ ~ << >>`,
   chained comparisons (`a < b < c`), conditional expressions
-  (`x if c else y`, nestable; not in `while` conditions, where the
-  materialised temp would only be computed once), and f-strings as
+  (`x if c else y`, nestable), and f-strings as
   the sole `print()` argument (interpolated ints and string
   literals; at most one bool interpolation; format specs and
   conversions are loud errors; an f-string anywhere else is a loud
@@ -207,6 +206,15 @@ compound expressions and does not change the while-condition rules.
   and membership links, setup that needs an enclosing statement,
   name-binding/ownership moves, and exception-wrapper contexts remain
   outside this path; the older lowering for duplicable middles stays.
+  A whole `while` test can be a conditional expression
+  (`while (value if test else 0):`). The selector must be a known
+  bool, and both branches must be known ints or both known bools.
+  The selector and chosen branch run on every condition check,
+  including the last false check. Nested choices within that form
+  follow the same rules. Dynamic/mixed branches, statement setup,
+  ownership moves and exception wrappers are not supported here;
+  a conditional buried in another kind of whole-loop test is also
+  still outside this form.
 
 - D1 (v0.5, the scalar dynamic layer): a variable or function whose
   type cannot be pinned to one scalar — mixed return branches, a

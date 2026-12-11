@@ -336,7 +336,14 @@ neg abs_keyword_only             PSA-E3020      emit           1:5:error
 neg abs_operand                  PSA-E2072      emit           1:5:error
 neg len_of_int                   PSA-E5065      emit           1:5:error
 neg borrow_temp_list_arg         PSA-E5066      emit           5:5:error
-neg while_ifexp_int              PSA-E5067      emit           2:1:error
+neg while_ifexp_mixed            PSA-E5067      emit           2:1:error
+neg while_ifexp_dynamic          PSA-E5067      emit           2:1:error
+neg while_ifexp_float            PSA-E5067      emit           1:1:error
+neg while_ifexp_setup            PSA-E5067      emit           2:1:error
+neg while_ifexp_move             PSA-E5067      emit           6:1:error
+neg while_ifexp_exception        PSA-E5067      emit           2:5:error
+neg while_ifexp_embedded         PSA-E5067      emit           1:1:error
+neg while_ifexp_walrus           PSA-E5093      emit           2:1:error
 neg while_dyn_and                PSA-E5070      emit           5:1:error
 neg in_static_list               PSA-E5071      emit           2:1:error
 neg float_floordiv               PSA-E5072      emit           1:1:error
