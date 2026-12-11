@@ -171,9 +171,16 @@ documented, none silent):
   keyword arguments in that position are refused (the
   MethodCall node for plain variables accepts positionals
   only too -- psa method calls take no kwargs in v1).
-- int("1_000") and float("inf")/float("nan") are refused
-  (77079 / compile-time literal error); CPython accepts
-  them. Registered partials.
+- For builtin int(str), both literal folding and runtime conversion
+  accept ASCII digits, an optional ASCII sign, single underscores
+  between digits and surrounding [Unicode 15.0 White_Space](https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/ucd/15.0.0/PropList.txt).
+  Unicode decimal digits beyond ASCII remain outside this profile
+  (literal PSA-E2009 / runtime 77079), unlike
+  [CPython int()](https://docs.python.org/3.12/library/functions.html#int).
+  This does not change numeric source tokens, other parsing APIs or
+  string case/classification methods.
+- float("inf")/float("nan") are refused (77079 / compile-time
+  literal error); CPython accepts them. Registered partials.
 - sort() is a selection sort over dyn_lt (O(n^2)); a
   performance characteristic, not a semantic gap.
 

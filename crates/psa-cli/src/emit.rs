@@ -42,6 +42,18 @@ enum ConditionSite {
     IfExpression,
 }
 
+// The Unicode 15.0 White_Space property (PropList.txt). Keep this
+// literal-folding predicate in sync with __psa_int_text_space_width.
+// The ASCII information separators U+001C..U+001F are not in it.
+fn int_text_white_space(c: char) -> bool {
+    matches!(
+        c,
+        '\t'..='\r' | ' ' | '\u{0085}' | '\u{00a0}' | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
+            | '\u{205f}' | '\u{3000}'
+    )
+}
+
 /// N-1 std-object kinds (GAP-net.md N-1 / BATCH-WIRING R2):
 /// a dynamic variable the emitter has proven to hold a
 /// psa_std object record (a tag-5 dict carrying the
@@ -5515,13 +5527,13 @@ impl Emitter {
                     return Ok(Some(("0".to_string(), Ty::Int)));
                 }
                 if let Expr::Str(s) = &args[0] {
-                    return match s.trim().parse::<i64>() {
+                    let t = s.trim_matches(int_text_white_space);
+                    return match t.parse::<i64>() {
                         Ok(v) => Ok(Some((v.to_string(), Ty::Int))),
                         Err(_) => {
                             // Validate the original ASCII text before
                             // removing separators. Valid grouped or large
                             // integers keep the existing dynamic route.
-                            let t = s.trim();
                             let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
                             if !digits.is_empty()
                                 && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_')
@@ -20048,17 +20060,43 @@ fn __psa_dyn_shr(a: PsaVal, b: PsaVal) -> PsaVal {
     panic(77013);
 }
 
-// int(str) uses the same ASCII decimal grammar as literal folding:
-// outer whitespace, an optional sign, and single underscores only
-// between digits. Library-specific parsers keep their own grammars.
+// UTF-8 byte width of a Unicode 15.0 White_Space scalar at i, or 0.
+// This is only for the outer padding of builtin int(str). The
+// caller has i < n; extra byte reads are separately bounds-guarded.
+fn __psa_int_text_space_width(v: PsaVal, i: i64, n: i64) -> i64 {
+    let a = __psa_str_byte(v, i);
+    if __psa_str_is_space(a) { return 1; };
+    if a == 194 {
+        if n - i < 2 { return 0; };
+        let b = __psa_str_byte(v, i + 1);
+        if b == 133 || b == 160 { return 2; }; // U+0085, U+00A0
+        return 0;
+    };
+    if a < 225 || a > 227 || n - i < 3 { return 0; };
+    let b = __psa_str_byte(v, i + 1);
+    let c = __psa_str_byte(v, i + 2);
+    if a == 225 && b == 154 && c == 128 { return 3; }; // U+1680
+    if a == 226 && b == 128 {
+        // U+2000..U+200A, U+2028, U+2029, U+202F
+        if (c >= 128 && c <= 138) || c == 168 || c == 169 || c == 175 { return 3; };
+    };
+    if a == 226 && b == 129 && c == 159 { return 3; }; // U+205F
+    if a == 227 && b == 128 && c == 128 { return 3; }; // U+3000
+    return 0;
+}
+
+// int(str) uses the literal-folding grammar: outer Unicode White_Space,
+// an optional ASCII sign and single underscores between ASCII digits.
+// Library-specific parsers keep their own grammars.
 fn __psa_dyn_int(v: PsaVal) -> PsaVal {
     if v.tag == 17 { return v; };
     if v.tag == 6 {
         let n = __psa_str_bytes_len(v);
         let i = 0;
         while i < n {
-            if !(__psa_str_is_space(__psa_str_byte(v, i))) { break; };
-            i = i + 1;
+            let width = __psa_int_text_space_width(v, i, n);
+            if width == 0 { break; };
+            i = i + width;
         }
         let neg = false;
         if i < n {
@@ -20092,8 +20130,9 @@ fn __psa_dyn_int(v: PsaVal) -> PsaVal {
         }
         let dend = i;
         while i < n {
-            if !(__psa_str_is_space(__psa_str_byte(v, i))) { break; };
-            i = i + 1;
+            let width = __psa_int_text_space_width(v, i, n);
+            if width == 0 { break; };
+            i = i + width;
         }
         // Also refuses missing digits and a final underscore.
         if !(prev_digit) || i != n { panic(77079); };

@@ -19,3 +19,11 @@ print(int(large))
 print(int(negative_large))
 print(int(grouped) == int(" \t+14_002\r\n"))
 print(int(large) == int("+9_223_372_036_854_775_808"))
+
+# U+00A0 NO-BREAK SPACE and U+3000 IDEOGRAPHIC SPACE.
+nbsp = " +1_234 "
+ideographic_space = "　-000_42　"
+print(int(nbsp))
+print(int(ideographic_space))
+print(int(" +1_234 "))
+print(int("　-000_42　"))
