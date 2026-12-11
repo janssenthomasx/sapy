@@ -416,7 +416,15 @@ pub enum Stmt {
     Del { targets: Vec<(String, Option<Expr>)>, line: u32, anchor: SourceAnchor },
     /// `a, b = v1, v2` (values.len() == names.len()) or chained
     /// `a = b = v` (values.len() == 1 < names.len()).
-    MultiAssign { names: Vec<String>, values: Vec<Expr>, line: u32, anchor: SourceAnchor },
+    MultiAssign {
+        names: Vec<String>,
+        values: Vec<Expr>,
+        /// Flat grouped targets with one syntactic RHS slot per name.
+        /// This form only stages known scalars, never a sequence object.
+        grouped_scalar: bool,
+        line: u32,
+        anchor: SourceAnchor,
+    },
     Break { line: u32, anchor: SourceAnchor },
     Continue { line: u32, anchor: SourceAnchor },
     Pass { line: u32, anchor: SourceAnchor },

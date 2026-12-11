@@ -1,0 +1,49 @@
+def show(x):
+    print(x)
+    return x
+
+# RHS values are observed left-to-right, then assignments happen.
+a = 4
+b = 5
+(a, b) = (show(b), show(a))
+print(a)
+print(b)
+[same, same] = [show(7), show(8)]
+print(same)
+
+# Explicit multiline list and tuple syntax, plus bare comma values.
+[
+    x,
+    y,
+] = (
+    show(1),
+    show(2),
+)
+print(x)
+print(y)
+(p, q,) = show(3), (show(4) if True else show(99)),
+print(p)
+print(q)
+
+# One slot still unpacks, and a trailing comma stays before the semicolon.
+(single,) = (show(6),)
+print(single)
+[one] = show(9),; print(one)
+
+# Mixed scalar types may bind different names without changing an existing type.
+[flag, measure] = [True, 2.5]
+print(flag)
+print(measure)
+
+def rotate(left, right):
+    if True: (l, r) = (right, left); print(l); print(r)
+
+rotate(1, 2)
+def size(xs):
+    return len(xs)
+
+xs = [1, 2]
+(a, b) = (size(xs), 2)
+print(a)
+print(b)
+print(len(xs))

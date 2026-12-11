@@ -3999,13 +3999,18 @@ impl<'a> Rw<'a> {
                     });
                 }
             }
-            Stmt::MultiAssign { names, values, line, anchor} => {
+            Stmt::MultiAssign { names, values, grouped_scalar, line, anchor} => {
                 let mut vs: Vec<Expr> = Vec::new();
                 for x in values {
                     vs.push(self.rewrite_expr(x, &mut pre)?);
                 }
-                if names.iter().all(|n| matches!(self.classify(n), Cl::Plain)) {
-                    main.push(Stmt::MultiAssign { names, values: vs, line, anchor});
+                let plain = names.iter().all(|n| matches!(self.classify(n), Cl::Plain));
+                if grouped_scalar && (!plain || !pre.is_empty()) {
+                    return Err(eerr_at(Some(anchor),
+                        "grouped unpack does not support captured targets or hoisted closure setup"));
+                }
+                if plain {
+                    main.push(Stmt::MultiAssign { names, values: vs, grouped_scalar, line, anchor});
                 } else {
                     // Evaluate every value into a temp first
                     // (CPython evaluates the right-hand side
@@ -8347,19 +8352,71 @@ impl Emitter {
                 }
                 Ok(())
             }
-            Stmt::MultiAssign { names, values, line, anchor} => {
+            Stmt::MultiAssign { names, values, grouped_scalar, line, anchor} => {
+                let mut reserved = Vec::new();
+                let outer = if *grouped_scalar {
+                    if !ctx.try_stack.is_empty() || ctx.guard_depth > 0
+                        || ctx.in_finally > 0 || ctx.gen_chan.is_some()
+                    {
+                        return Err(eerr_at(Some(*anchor),
+                            "grouped unpack is not supported inside exception wrappers or generator bodies"));
+                    }
+                    reserved.extend(names.iter().cloned());
+                    for v in values {
+                        collect_names(v, &mut reserved);
+                        let mut binds = false;
+                        walk_expr(v, &mut |e| {
+                            binds |= matches!(e, Expr::Walrus { .. } | Expr::CellSet(..));
+                        });
+                        if binds {
+                            return Err(eerr_at(Some(*anchor),
+                                "grouped unpack values cannot bind names or move existing values"));
+                        }
+                    }
+                    Some(ctx.vars.clone())
+                } else {
+                    None
+                };
                 // Evaluate every RHS value into its own temp first
                 // (Python evaluates the whole RHS before binding, so
                 // `a, b = b, a` swaps correctly).
                 let mut temps: Vec<String> = Vec::new();
                 for v in values {
-                    ctx.tmp += 1;
-                    let tname = format!("__psa_ma_{}", ctx.tmp);
+                    let tname = loop {
+                        ctx.tmp += 1;
+                        let name = format!("__psa_ma_{}", ctx.tmp);
+                        if !grouped_scalar || (!reserved.contains(&name)
+                            && ctx.lookup(&name).is_none()
+                            && !self.defs.contains_key(&name) && !self.const_names.contains_key(&name))
+                        {
+                            break name;
+                        }
+                    };
                     self.emit_stmt(
                         ctx,
                         &Stmt::Assign { name: tname.clone(), value: v.clone(), line: *line, anchor: *anchor},
                     )?;
+                    if let Some(vars) = &outer {
+                        if !ctx.lookup(&tname).is_some_and(|t| t.is_scalar()) {
+                            return Err(eerr_at(Some(*anchor),
+                                "grouped unpack requires statically known scalar values"));
+                        }
+                        if ctx.vars.get(..vars.len()) != Some(vars.as_slice()) {
+                            return Err(eerr_at(Some(*anchor),
+                                "grouped unpack values cannot bind names or move existing values"));
+                        }
+                    }
                     temps.push(tname);
+                }
+                if *grouped_scalar {
+                    let mut assigned = HashMap::new();
+                    for (name, temp) in names.iter().zip(&temps) {
+                        let ty = ctx.lookup(temp).expect("scalar temp was checked");
+                        if assigned.insert(name, ty).or_else(|| ctx.lookup(name)).is_some_and(|previous| previous != ty) {
+                            return Err(eerr_at(Some(*anchor),
+                                "grouped unpack cannot change the type of an existing target"));
+                        }
+                    }
                 }
                 if values.len() == 1 && names.len() > 1 {
                     // Chained: every target binds the same value. For a
@@ -8427,6 +8484,7 @@ impl Emitter {
                         &Stmt::MultiAssign {
                             names: names.clone(),
                             values: elems.clone(),
+                            grouped_scalar: false,
                             line: *line, anchor: *anchor,
                         },
                     );

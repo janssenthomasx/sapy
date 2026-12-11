@@ -1,0 +1,6 @@
+a = 0
+def set_values():
+    global a
+    (a, b) = (1, 2)
+
+set_values()

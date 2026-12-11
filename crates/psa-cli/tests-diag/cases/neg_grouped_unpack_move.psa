@@ -1,0 +1,6 @@
+def take(xs):
+    owned = xs
+    return len(owned)
+
+xs = [1, 2]
+(a, b) = (take(xs), 2)

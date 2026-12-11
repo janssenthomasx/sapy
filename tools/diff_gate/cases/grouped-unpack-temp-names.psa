@@ -1,0 +1,5 @@
+__psa_ma_1 = 99
+(__psa_ma_2, alias) = (3, __psa_ma_1)
+print(__psa_ma_1)
+print(__psa_ma_2)
+print(alias)

@@ -7,6 +7,15 @@ neg semicolon_empty_stmt      PSA-P062 parse         1:5:found-token
 neg semicolon_in_group        PSA-P001 parse         1:7:found-token
 neg semicolon_compound_after  PSA-P062 parse         1:13:found-token
 neg semicolon_after_return    PSA-P067 parse         1:20:found-token
+neg grouped_unpack_nested     PSA-P068 parse         1:1:found-token
+neg grouped_unpack_iterable   PSA-P069 parse         2:10:found-token
+neg grouped_unpack_arity      PSA-P070 parse         1:10:found-token
+neg grouped_unpack_container  PSA-E2087 emit         1:1:error
+neg grouped_unpack_types      PSA-E2087 emit         2:1:error
+neg grouped_unpack_binding    PSA-E2087 emit         1:1:error
+neg grouped_unpack_move       PSA-E2087 emit         6:1:error
+neg grouped_unpack_global     PSA-E2086 emit         4:5:error
+neg grouped_unpack_wrapper    PSA-E2086 emit         2:5:error
 neg adjacent_bytes     PSA-P066       parse          1:16:found-token
 neg adjacent_fstring   PSA-P066       parse          3:5:found-token
 neg mixed_bytes_text   PSA-P066       parse          1:11:found-token

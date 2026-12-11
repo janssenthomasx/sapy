@@ -1476,7 +1476,7 @@ impl Parser {
                             let value = values.into_iter().next().unwrap();
                             return Ok(Stmt::Unpack { names, value, line, anchor });
                         }
-                        return Ok(Stmt::MultiAssign { names, values, line, anchor });
+                        return Ok(Stmt::MultiAssign { names, values, grouped_scalar: false, line, anchor });
                     }
                 }
                 // Index assignment: name[expr] (=|+=|-=|*=) expr — try it
@@ -1600,6 +1600,54 @@ impl Parser {
                         Ok(Stmt::ExprStmt { value: e, line, anchor })
                     }
                 }
+            }
+            Tok::LParen | Tok::LBracket => {
+                let items = match self.parse_expr()? {
+                    Expr::TupleLit(items) | Expr::ListLit(items)
+                        if matches!(self.peek(), Tok::Assign) => items,
+                    value => return Ok(Stmt::ExprStmt { value, line, anchor }),
+                };
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    if let Expr::Name(name, _) = item {
+                        names.push(name);
+                    } else {
+                        return Err(perr_at(line, anchor,
+                            "grouped unpack targets must be a flat nonempty group of plain names"));
+                    }
+                }
+                if names.is_empty() {
+                    return Err(perr_at(line, anchor,
+                        "grouped unpack targets must be a flat nonempty group of plain names"));
+                }
+
+                self.bump(); // =
+                let rhs_anchor = self.anchor();
+                let first = self.parse_expr()?;
+                let values = if matches!(self.peek(), Tok::Comma) {
+                    let mut values = vec![first];
+                    while matches!(self.peek(), Tok::Comma) {
+                        self.bump();
+                        if self.at_simple_stmt_end() {
+                            break;
+                        }
+                        values.push(self.parse_expr()?);
+                    }
+                    values
+                } else {
+                    match first {
+                        Expr::TupleLit(items) | Expr::ListLit(items) => items,
+                        _ => return Err(perr_at(rhs_anchor.line, rhs_anchor,
+                            "grouped unpack requires a tuple, list, or comma-separated right-hand side of known arity")),
+                    }
+                };
+                // A one-slot mismatch must not fall into MultiAssign's
+                // separate chained-assignment path.
+                if names.len() != values.len() {
+                    return Err(perr_at(rhs_anchor.line, rhs_anchor,
+                        &format!("grouped unpack has {} value(s) for {} target(s)", values.len(), names.len())));
+                }
+                Ok(Stmt::MultiAssign { names, values, grouped_scalar: true, line, anchor })
             }
             _ => {
                 let e = self.parse_expr()?;
@@ -2710,6 +2758,16 @@ mod tests {
             if matches!(args.as_slice(), [Expr::Int(2)])));
         assert_eq!(ops.as_slice(), &[BinOp::Lt, BinOp::LtEq, BinOp::NotEq]);
         assert_eq!((anchor.line, anchor.col), (1, 9));
+    }
+
+    #[test]
+    fn grouped_targets_keep_fixed_slots_and_do_not_change_expression_statements() {
+        let prog = parse_src("[a, b] = seen(1), seen(2),; (a, b)\n(c,) = [3]\n").unwrap();
+        assert!(matches!(&prog.top[0], Stmt::MultiAssign { names, values, grouped_scalar: true, .. }
+            if names == &["a", "b"] && matches!(values.as_slice(), [Expr::Call(..), Expr::Call(..)])));
+        assert!(matches!(&prog.top[1], Stmt::ExprStmt { value: Expr::TupleLit(..), .. }));
+        assert!(matches!(&prog.top[2], Stmt::MultiAssign { names, values, grouped_scalar: true, .. }
+            if names == &["c"] && matches!(values.as_slice(), [Expr::Int(3)])));
     }
 
     #[test]
