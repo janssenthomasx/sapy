@@ -1,0 +1,7 @@
+def outer():
+    values = {0: 3}
+    def inner():
+        return 1 or len(values.keys())
+    return inner()
+
+print(outer())

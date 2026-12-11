@@ -1908,7 +1908,7 @@ impl Parser {
             // G-26: each `or` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_and()?;
-            lhs = Expr::Bin(Box::new(lhs), BinOp::Or, Box::new(rhs));
+            lhs = Expr::bin(lhs, BinOp::Or, rhs);
         }
         Ok(lhs)
     }
@@ -1921,7 +1921,7 @@ impl Parser {
             // G-26: each `and` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_not()?;
-            lhs = Expr::Bin(Box::new(lhs), BinOp::And, Box::new(rhs));
+            lhs = Expr::bin(lhs, BinOp::And, rhs);
         }
         Ok(lhs)
     }
@@ -1994,14 +1994,10 @@ impl Parser {
         }
         let mut acc: Option<Expr> = None;
         for i in 0..ops.len() {
-            let pair = Expr::Bin(
-                Box::new(operands[i].clone()),
-                ops[i],
-                Box::new(operands[i + 1].clone()),
-            );
+            let pair = Expr::bin(operands[i].clone(), ops[i], operands[i + 1].clone());
             acc = Some(match acc {
                 None => pair,
-                Some(a) => Expr::Bin(Box::new(a), BinOp::And, Box::new(pair)),
+                Some(a) => Expr::bin(a, BinOp::And, pair),
             });
         }
         Ok(acc.unwrap())
@@ -2015,7 +2011,7 @@ impl Parser {
             // G-26: each `|` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_bitxor()?;
-            lhs = Expr::Bin(Box::new(lhs), BinOp::BitOr, Box::new(rhs));
+            lhs = Expr::bin(lhs, BinOp::BitOr, rhs);
         }
         Ok(lhs)
     }
@@ -2028,7 +2024,7 @@ impl Parser {
             // G-26: each `^` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_bitand()?;
-            lhs = Expr::Bin(Box::new(lhs), BinOp::BitXor, Box::new(rhs));
+            lhs = Expr::bin(lhs, BinOp::BitXor, rhs);
         }
         Ok(lhs)
     }
@@ -2041,7 +2037,7 @@ impl Parser {
             // G-26: each `&` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_shift()?;
-            lhs = Expr::Bin(Box::new(lhs), BinOp::BitAnd, Box::new(rhs));
+            lhs = Expr::bin(lhs, BinOp::BitAnd, rhs);
         }
         Ok(lhs)
     }
@@ -2059,7 +2055,7 @@ impl Parser {
             // G-26: each shift adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_add()?;
-            lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
+            lhs = Expr::bin(lhs, op, rhs);
         }
         Ok(lhs)
     }
@@ -2077,7 +2073,7 @@ impl Parser {
             // G-26: each `+`/`-` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_mul()?;
-            lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
+            lhs = Expr::bin(lhs, op, rhs);
         }
         Ok(lhs)
     }
@@ -2097,7 +2093,7 @@ impl Parser {
             // G-26: each `*`/`/`/`//`/`%` adds one Bin level to the chain.
             self.bump_depth(op_anchor)?;
             let rhs = self.parse_unary()?;
-            lhs = Expr::Bin(Box::new(lhs), op, Box::new(rhs));
+            lhs = Expr::bin(lhs, op, rhs);
         }
         Ok(lhs)
     }
@@ -2151,7 +2147,7 @@ impl Parser {
             // G-26: `**` adds one Bin level (right-associative recursion).
             self.bump_depth(op_anchor)?;
             let exp = self.parse_unary()?;
-            return Ok(Expr::Bin(Box::new(base), BinOp::Pow, Box::new(exp)));
+            return Ok(Expr::bin(base, BinOp::Pow, exp));
         }
         Ok(base)
     }
@@ -2622,7 +2618,7 @@ pub(crate) fn duplicable(e: &Expr) -> bool {
                     .iter()
                     .all(|o| o.as_ref().map(|e| duplicable(e)).unwrap_or(true))
         }
-        Expr::Bin(a, _, b) => duplicable(a) && duplicable(b),
+        Expr::Bin { left: a, right: b, .. } => duplicable(a) && duplicable(b),
         Expr::Unary(_, a) => duplicable(a),
         _ => false,
     }
@@ -2719,9 +2715,9 @@ fn fold_range_step(expr: &Expr) -> Option<i64> {
             Expr::BigInt(digits) if digits == "9223372036854775808" => Some(i64::MIN),
             other => fold_range_step(other)?.checked_neg(),
         },
-        Expr::Bin(left, BinOp::Add, right) => fold_range_step(left)?.checked_add(fold_range_step(right)?),
-        Expr::Bin(left, BinOp::Sub, right) => fold_range_step(left)?.checked_sub(fold_range_step(right)?),
-        Expr::Bin(left, BinOp::Mul, right) => fold_range_step(left)?.checked_mul(fold_range_step(right)?),
+        Expr::Bin { left, op: BinOp::Add, right, .. } => fold_range_step(left)?.checked_add(fold_range_step(right)?),
+        Expr::Bin { left, op: BinOp::Sub, right, .. } => fold_range_step(left)?.checked_sub(fold_range_step(right)?),
+        Expr::Bin { left, op: BinOp::Mul, right, .. } => fold_range_step(left)?.checked_mul(fold_range_step(right)?),
         _ => None,
     }
 }

@@ -1,0 +1,50 @@
+def seen(n):
+    print(n)
+    return n
+
+def pair(first, second):
+    print(first)
+    print(second)
+
+def collision(__psa_int_logic_1):
+    return 0 or __psa_int_logic_1
+
+# Each side is effectful: all four possible branch choices.
+print(seen(0) and seen(99))
+print(seen(2) and seen(3))
+print(seen(4) or seen(99))
+print(seen(0) or seen(5))
+
+# The result is an integer operand, not its truth value.
+left = -9223372036854775808
+print(seen(left) or seen(99))
+print(seen(0) or seen(left))
+print(left and left)
+print(left)
+print(collision(17))
+print(seen(8) and seen(0) and seen(99))
+print(seen(0) or seen(-6) or seen(99))
+print(seen(0) and seen(99) or seen(6))
+
+# Evaluation stays in source position, not ahead of siblings.
+print(seen(7) + (seen(0) or seen(8)))
+pair(seen(9), seen(-1) and seen(10))
+pair(second=seen(0) or seen(11), first=seen(12))
+print(not (seen(0) and seen(99)))
+print((seen(0) or seen(4)) == 4)
+# Bind effects before passing them to a legacy formatter.
+first = seen(0) or seen(5)
+second = seen(6)
+print(first, second)
+chosen = seen(0) or seen(7)
+print(f"chosen={chosen}")
+
+# Conditions use the selected integer. A while rechecks all needed
+# operands on every iteration and skips the RHS of its final check.
+if seen(-3) or seen(99):
+    print(13)
+n = 2
+while seen(n) and seen(n + 20):
+    n -= 1
+else:
+    print(14)

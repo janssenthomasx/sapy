@@ -716,6 +716,11 @@ check_registry_agreement.py direction 1 (registry -> emit site).
 
 ## PSA-E6005 is registered but unreachable: no caller feeds and/or into emit_dyn_binop
 
+P33 additionally dispatches two statically known inline i64 operands
+before either fallback. The G-41 observations below are historical:
+`1 and 2` now compiles, mixed static types still use E2059, and
+the dynamic/internal E6005 reachability rationale is unchanged.
+
 `emit_dyn_binop` (emit.rs:14979) has exactly one caller, `emit_binop` (emit.rs:15040), and `emit_binop` is only reached with `And`/`Or` when both operands are static: the `Expr::Bin` dispatch routes every `And`/`Or` through its own short-circuit handling first (emit.rs:14559, static pair to `emit_binop`, dynamic pair to `emit_dyn_logic`), and the augmented-assignment call sites pass only arithmetic/bitwise ops (no `and=`/`or=` exists). With both operands static, `emit_binop` keeps them in its own match, which handles boolean `and`/`or` directly and refuses non-bool operands with PSA-E2059. Probes (2026-12-06, G-41 worktree, fail-before binary sha c010497e): static `1 and 2` and `"a" and "b"` fail with PSA-E2059, static `True and False` compiles, dynamic `d and True` / `d or 1` / `d and d` / `d or d` (with `d` a dynamic dict value) and a chained comparison with a dynamic middle all compile (rc=0) -- never E6005. The registry entry stays in place (pattern + hint) so the message never falls to `PSA-E9000`, but the code gets no `.psa` negative case -- there is no source that triggers it. The mapping is pinned by check_registry_agreement.py direction 1 (registry -> emit site).
 
 ## PSA-E6007, PSA-E6008, PSA-E6011 are registered but unreachable: the closure-conversion scanner and rewriter walk the same tree in the same order

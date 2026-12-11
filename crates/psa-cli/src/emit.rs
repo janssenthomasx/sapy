@@ -352,6 +352,10 @@ struct Ctx {
     /// filled in place via the stage pattern (see emit_dyn_store).
     prologue: SegmentWriter,
     ordered_args: Option<OrderedArgs>,
+    /// Number of inline integer and/or sites emitted in this context.
+    /// Enclosing expressions can detect when legacy setup would
+    /// otherwise run before a newly inline site.
+    int_logic_sites: usize,
     indent: usize,
     tmp: usize,
     borrowed: Vec<String>,
@@ -450,7 +454,38 @@ struct TryFrame {
     ret_ty: Option<Ty>,
 }
 
+#[derive(Clone, Copy)]
+struct IntLogicSite {
+    count: usize,
+    output: usize,
+    prologue: usize,
+}
+
 impl Ctx {
+    fn int_logic_site(&self) -> IntLogicSite {
+        IntLogicSite {
+            count: self.int_logic_sites,
+            output: self.out.text.len(),
+            prologue: self.prologue.text.len(),
+        }
+    }
+
+    fn check_int_logic_site(
+        &self,
+        site: IntLogicSite,
+        surrounding_setup: bool,
+        line: u32,
+    ) -> Result<(), Diagnostic> {
+        if self.int_logic_sites != site.count
+            && (surrounding_setup || self.out.text.len() != site.output
+                || self.prologue.text.len() != site.prologue)
+        {
+            return Err(eerr_ctx(self, line,
+                "integer and/or cannot be combined with setup outside their expression"));
+        }
+        Ok(())
+    }
+
     /// Write one generated line and record its source-map segment
     /// under the current anchor (P1). The bytes written are exactly
     /// the old ones (indent + `s` + newline); recording only reads
@@ -490,6 +525,17 @@ impl Ctx {
             }
         }
         self.out.push_line(&full, &meta);
+    }
+
+    fn check_int_logic_print(&self, site: IntLogicSite, line: u32) -> Result<(), Diagnostic> {
+        // Legacy print renderers can write separators or literal text
+        // before evaluating the remaining placeholders. Until they
+        // defer rendering, do not admit a new integer-logic argument.
+        if self.int_logic_sites != site.count {
+            return Err(eerr_ctx(self, line,
+                "integer and/or in formatted or multi-argument print need a separate binding"));
+        }
+        Ok(())
     }
 
     fn ordered_arg_declaration(&mut self, line: &str) {
@@ -1049,6 +1095,7 @@ pub fn emit_program_with_map(
         out: SegmentWriter::new(),
         prologue: SegmentWriter::new(),
         ordered_args: None,
+        int_logic_sites: 0,
         indent: 1,
         tmp: 0,
         borrowed: Vec::new(),
@@ -1945,7 +1992,7 @@ const LAMBDA_BUILTINS: [&str; 24] = [
 fn collect_names(e: &Expr, out: &mut Vec<String>) {
     match e {
         Expr::Name(n, _) => out.push(n.clone()),
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             collect_names(a, out);
             collect_names(b, out);
         }
@@ -2703,7 +2750,7 @@ fn scan_expr(
             conv,
             Site::Lambda { params, body, line: *line },
         ),
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             scan_expr(a, conv, cb)?;
             scan_expr(b, conv, cb)
         }
@@ -2922,7 +2969,7 @@ fn walk_pattern_exprs(p: &Pattern, f: &mut dyn FnMut(&Expr)) {
 fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     match e {
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             walk_expr(a, f);
             walk_expr(b, f);
         }
@@ -3834,11 +3881,7 @@ impl<'a> Rw<'a> {
                         main.push(Stmt::ExprStmt {
                             value: Expr::CellSet(
                                 Box::new(ce.clone()),
-                                Box::new(Expr::Bin(
-                                    Box::new(Expr::CellGet(Box::new(ce))),
-                                    op,
-                                    Box::new(v),
-                                )),
+                                Box::new(Expr::bin(Expr::CellGet(Box::new(ce)), op, v)),
                             ),
                             line, anchor,
                         });
@@ -4256,11 +4299,13 @@ impl<'a> Rw<'a> {
     fn rewrite_expr(&mut self, e: Expr, pre: &mut Vec<Stmt>) -> Result<Expr, Diagnostic> {
         Ok(match e {
             Expr::Name(n, span) => self.read_name(&n, span),
-            Expr::Bin(a, op, b) => Expr::Bin(
-                Box::new(self.rewrite_expr(*a, pre)?),
-                op,
-                Box::new(self.rewrite_expr(*b, pre)?),
-            ),
+            Expr::Bin { left, op, right, hoisted_setup } => {
+                let before = pre.len();
+                let left = Box::new(self.rewrite_expr(*left, pre)?);
+                let right = Box::new(self.rewrite_expr(*right, pre)?);
+                let hoisted_setup = hoisted_setup || pre.len() != before;
+                Expr::Bin { left, op, right, hoisted_setup }
+            }
             Expr::CompareChain { operands, ops, anchor } => Expr::CompareChain {
                 operands: operands.into_iter().map(|e| self.rewrite_expr(e, pre))
                     .collect::<Result<_, _>>()?,
@@ -5003,6 +5048,7 @@ impl Emitter {
             out: SegmentWriter::new(),
             prologue: SegmentWriter::new(),
             ordered_args: None,
+            int_logic_sites: 0,
             indent: 1,
             tmp: 0,
             borrowed: Vec::new(),
@@ -6111,6 +6157,7 @@ impl Emitter {
                 out: SegmentWriter::new(),
                 prologue: SegmentWriter::new(),
                 ordered_args: None,
+                int_logic_sites: 0,
                 indent: 1,
                 tmp: 0,
                 borrowed: borrowed_params.clone(),
@@ -6158,6 +6205,7 @@ impl Emitter {
             out: SegmentWriter::new(),
             prologue: SegmentWriter::new(),
             ordered_args: None,
+            int_logic_sites: 0,
             indent: 1,
             tmp: 0,
             borrowed: borrowed_params,
@@ -6914,6 +6962,7 @@ impl Emitter {
         elems: &[Expr],
         line: u32,
     ) -> Result<(Vec<String>, Vec<Ty>), Diagnostic> {
+        let logic_site = ctx.int_logic_site();
         let mut codes = Vec::new();
         let mut tys = Vec::new();
         for e in elems {
@@ -6931,6 +6980,7 @@ impl Emitter {
             codes.push(code);
             tys.push(ty);
         }
+        ctx.check_int_logic_site(logic_site, false, line)?;
         Ok((codes, tys))
     }
 
@@ -7305,6 +7355,7 @@ impl Emitter {
         pairs: &[(Expr, Expr)],
         line: u32,
     ) -> Result<Vec<(String, String)>, Diagnostic> {
+        let logic_site = ctx.int_logic_site();
         self.used_dyn = true;
         let mut out = Vec::new();
         for (ke, ve) in pairs {
@@ -7337,6 +7388,7 @@ impl Emitter {
             }
             out.push((kcode, vcode));
         }
+        ctx.check_int_logic_site(logic_site, false, line)?;
         Ok(out)
     }
 
@@ -8829,10 +8881,10 @@ impl Emitter {
                 let existing = ctx
                     .lookup(name)
                     .ok_or_else(|| eerr_ctx(ctx, *line, &format!("augmented assignment to undefined variable `{}`", name)))?;
-                let fake = Expr::Bin(
-                    Box::new(Expr::Name(name.clone(), ExprSpan::synthetic())),
+                let fake = Expr::bin(
+                    Expr::Name(name.clone(), ExprSpan::synthetic()),
                     *op,
-                    Box::new(value.clone()),
+                    value.clone(),
                 );
                 let (code, ty) = self.emit_expr(ctx, &fake, *line)?;
                 if existing == Ty::Dyn {
@@ -9814,6 +9866,7 @@ impl Emitter {
         // (only ints and string literals) or render through the
         // byte printers, which also covers dynamic values,
         // bools and f-strings.
+        let logic_site = ctx.int_logic_site();
         let mut items: Vec<(Option<String>, String, Ty)> = Vec::new();
         for a in args {
             if let Expr::Str(s) = a {
@@ -9829,6 +9882,8 @@ impl Emitter {
                 items.push((None, code, ty));
             }
         }
+        ctx.check_int_logic_site(logic_site, false, line)?;
+        ctx.check_int_logic_print(logic_site, line)?;
         let simple = items.iter().all(|(lit, _, ty)| lit.is_some() || *ty == Ty::Int);
         if simple {
             let mut fmt = String::new();
@@ -9932,6 +9987,7 @@ impl Emitter {
         end: &str,
         line: u32,
     ) -> Result<(), Diagnostic> {
+        let logic_site = ctx.int_logic_site();
         let mut items: Vec<(Option<String>, String, Ty)> = Vec::new();
         for a in args {
             if let Expr::Str(s) = a {
@@ -9941,6 +9997,8 @@ impl Emitter {
                 items.push((None, code, ty));
             }
         }
+        ctx.check_int_logic_site(logic_site, false, line)?;
+        ctx.check_int_logic_print(logic_site, line)?;
         self.emit_print_render(ctx, &items, sep, end, line)
     }
 
@@ -10121,7 +10179,7 @@ impl Emitter {
                 .map(|(_, t, _)| *t),
             Expr::CompareChain { .. } | Expr::Unary(UnOp::Not, _) => Some(Ty::Bool),
             Expr::Unary(_, inner) => self.fstr_field_ty(ctx, inner),
-            Expr::Bin(l, op, r) => match op {
+            Expr::Bin { left: l, op, right: r, .. } => match op {
                 BinOp::Eq
                 | BinOp::NotEq
                 | BinOp::In
@@ -10173,6 +10231,7 @@ impl Emitter {
         parts: &[FStrPart],
         line: u32,
     ) -> Result<(), Diagnostic> {
+        let logic_site = ctx.int_logic_site();
         // A field with a conversion, a debug marker or a format
         // spec goes through the runtime formatter: build the
         // whole f-string as a dynamic string and print that.
@@ -10189,6 +10248,7 @@ impl Emitter {
             })
         {
             let t = self.emit_fstr_value(ctx, parts, line)?;
+            ctx.check_int_logic_print(logic_site, line)?;
             ctx.line(&format!("__psa_print_dyn({});", t));
             return Ok(());
         }
@@ -10257,6 +10317,7 @@ impl Emitter {
                 }
             }
         }
+        ctx.check_int_logic_print(logic_site, line)?;
         let args = if codes.is_empty() {
             String::new()
         } else {
@@ -11228,6 +11289,7 @@ impl Emitter {
         // (kind Expr). `line == 0` means a synthetic expression
         // (closure conversion): keep the enclosing anchor.
         let saved = ctx.save_anchor();
+        let logic_site = ctx.int_logic_site();
         if line != 0 {
             let (anchor, precision) = match expr_span_start(e) {
                 Some(a) if !a.is_synthetic() => {
@@ -11240,7 +11302,12 @@ impl Emitter {
             }
             ctx.set_anchor(anchor, SegKind::Expr, precision, None);
         }
-        let r = self.emit_expr_inner(ctx, e, line);
+        let r = self.emit_expr_inner(ctx, e, line).and_then(|value| {
+            let hoisted_setup = matches!(e, Expr::Bin { hoisted_setup: true, .. }
+                | Expr::IfExp { hoisted_setup: true, .. });
+            ctx.check_int_logic_site(logic_site, hoisted_setup, line)?;
+            Ok(value)
+        });
         ctx.restore_anchor(saved);
         r
     }
@@ -15193,7 +15260,7 @@ impl Emitter {
             Expr::CompareChain { operands, ops, anchor } => {
                 self.emit_compare_chain(ctx, operands, ops, *anchor)
             }
-            Expr::Bin(l, op, r) => {
+            Expr::Bin { left: l, op, right: r, hoisted_setup } => {
                 if *op == BinOp::Pow {
                     return self.emit_pow(ctx, l, r, line);
                 }
@@ -15208,12 +15275,57 @@ impl Emitter {
                     // if either side is dynamic, they land inside
                     // the branch that actually evaluates it.
                     let left_start = ctx.out.text.len();
+                    let prologue_start = ctx.prologue.text.len();
+                    let vars = ctx.vars.clone();
                     let (lc, mut lt) = self.emit_expr(ctx, l, line)?;
                     let left_has_setup = ctx.out.text.len() != left_start;
+                    let left_inline = !left_has_setup
+                        && ctx.prologue.text.len() == prologue_start && ctx.vars == vars;
                     let saved_out = std::mem::take(&mut ctx.out);
                     let r_res = self.emit_expr(ctx, r, line);
                     let mut r_lines = std::mem::replace(&mut ctx.out, saved_out);
                     let (mut rc, mut rt) = r_res?;
+                    if lt == Ty::Int && rt == Ty::Int {
+                        if self.program_exc || ctx.gen_chan.is_some() {
+                            return Err(eerr_ctx(ctx, line,
+                                "integer and/or are not supported in exception-enabled or generator contexts"));
+                        }
+                        let mut binds_or_hoists = *hoisted_setup;
+                        for operand in [l, r] {
+                            walk_expr(operand, &mut |e| {
+                                binds_or_hoists |= matches!(e,
+                                    Expr::Walrus { .. } | Expr::CellSet(..)
+                                        | Expr::IfExp { hoisted_setup: true, .. }
+                                        | Expr::Bin { hoisted_setup: true, .. });
+                            });
+                        }
+                        if binds_or_hoists || !left_inline || !r_lines.text.is_empty()
+                            || ctx.prologue.text.len() != prologue_start || ctx.vars != vars
+                        {
+                            return Err(eerr_ctx(ctx, line,
+                                "integer and/or require inline operands without bindings or ownership moves"));
+                        }
+                        // Save the left value once, using a scalar copy (a
+                        // let from an existing name can consume that name).
+                        // Both the save and the selected branch stay at the
+                        // expression site, including in a later argument
+                        // or a while condition that runs on every check.
+                        let left = loop {
+                            ctx.tmp += 1;
+                            let name = format!("__psa_int_logic_{}", ctx.tmp);
+                            if ctx.lookup(&name).is_none() && !self.defs.contains_key(&name) {
+                                break name;
+                            }
+                        };
+                        let choose_right = if *op == BinOp::And { "!=" } else { "==" };
+                        let code = format!(
+                            "(if true {{ let {left}: i64 = 0i64; {left} = {lc}; \
+                             if {left} {choose_right} 0i64 {{ ({rc}) as i64 }} else {{ {left} }} \
+                             }} else {{ 0i64 }})"
+                        );
+                        ctx.int_logic_sites += 1;
+                        return Ok((code, Ty::Int));
+                    }
                     if lt != Ty::Dyn && rt != Ty::Dyn {
                         if lt == Ty::Bool && rt == Ty::Bool && ctx.while_condition == WhileCondition::Outside {
                             // Static and/or must short-circuit
@@ -15886,7 +15998,7 @@ impl Emitter {
             )),
             BinOp::And | BinOp::Or => {
                 if lt != Ty::Bool || rt != Ty::Bool {
-                    return Err(eerr_ctx(ctx, line, "and/or need bool operands"));
+                    return Err(eerr_ctx(ctx, line, "static and/or require two bools or two known ints"));
                 }
                 let sym = if op == BinOp::And { "&&" } else { "||" };
                 Ok((format!("({} {} {})", lc, sym, rc), Ty::Bool))
@@ -16131,7 +16243,7 @@ fn param_usage(em: &Emitter, def: &Func, param: &str, visiting: &mut Vec<(String
                 }
                 false
             }
-            Expr::Bin(l, _, r) => {
+            Expr::Bin { left: l, right: r, .. } => {
                 expr_consumes(em, l, param, visiting) || expr_consumes(em, r, param, visiting)
             }
             Expr::CompareChain { operands, .. } => {
@@ -16537,7 +16649,7 @@ fn def_calls(stmts: &[Stmt], name: &str) -> bool {
                 args.iter().any(|a| expr_calls(a, name))
                     || kwargs.iter().any(|(_, v)| expr_calls(v, name))
             }
-            Expr::Bin(l, _, r) => expr_calls(l, name) || expr_calls(r, name),
+            Expr::Bin { left: l, right: r, .. } => expr_calls(l, name) || expr_calls(r, name),
             Expr::CompareChain { operands, .. } => operands.iter().any(|e| expr_calls(e, name)),
             Expr::Unary(_, i) => expr_calls(i, name),
             _ => false,
@@ -16625,7 +16737,7 @@ fn assign_line(
 fn expr_mentions(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Name(n, _) => n == name,
-        Expr::Bin(a, _, b) => expr_mentions(a, name) || expr_mentions(b, name),
+        Expr::Bin { left: a, right: b, .. } => expr_mentions(a, name) || expr_mentions(b, name),
         Expr::CompareChain { operands, .. } => operands.iter().any(|e| expr_mentions(e, name)),
         Expr::Unary(_, a) => expr_mentions(a, name),
         Expr::Call(f, args, kwargs, _) => {
@@ -16697,7 +16809,7 @@ fn expr_has_call(e: &Expr) -> bool {
     match e {
         Expr::CompareChain { operands, .. } => operands.iter().any(expr_has_call),
         Expr::Call(..) | Expr::MethodCall { .. } => true,
-        Expr::Bin(a, op, b) => {
+        Expr::Bin { left: a, op, right: b, .. } => {
             matches!(
                 op,
                 BinOp::FloorDiv | BinOp::Mod | BinOp::Pow | BinOp::Add | BinOp::Sub | BinOp::Mul
@@ -16755,7 +16867,7 @@ fn expr_has_call(e: &Expr) -> bool {
 fn expr_contains_walrus(e: &Expr) -> bool {
     match e {
         Expr::Walrus { .. } => true,
-        Expr::Bin(a, _, b) => expr_contains_walrus(a) || expr_contains_walrus(b),
+        Expr::Bin { left: a, right: b, .. } => expr_contains_walrus(a) || expr_contains_walrus(b),
         Expr::CompareChain { operands, .. } => operands.iter().any(expr_contains_walrus),
         Expr::Unary(_, a) => expr_contains_walrus(a),
         Expr::Call(f, args, kwargs, _) => {
@@ -16810,7 +16922,7 @@ fn expr_contains_walrus(e: &Expr) -> bool {
 fn expr_contains_cellset(e: &Expr) -> bool {
     match e {
         Expr::CellSet(..) => true,
-        Expr::Bin(a, _, b) => expr_contains_cellset(a) || expr_contains_cellset(b),
+        Expr::Bin { left: a, right: b, .. } => expr_contains_cellset(a) || expr_contains_cellset(b),
         Expr::CompareChain { operands, .. } => operands.iter().any(expr_contains_cellset),
         Expr::Unary(_, a) => expr_contains_cellset(a),
         Expr::Call(f, args, kwargs, _) => {
@@ -16884,7 +16996,7 @@ fn collect_walrus_targets(e: &Expr, out: &mut Vec<String>) {
             out.push(name.clone());
             collect_walrus_targets(value, out);
         }
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             collect_walrus_targets(a, out);
             collect_walrus_targets(b, out);
         }

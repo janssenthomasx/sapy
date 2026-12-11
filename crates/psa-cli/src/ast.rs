@@ -261,7 +261,14 @@ pub enum Expr {
     /// it parenthesised, or bare as the whole condition of an
     /// if/while/comprehension-if/match-guard position.
     Walrus { name: String, value: Box<Expr> },
-    Bin(Box<Expr>, BinOp, Box<Expr>),
+    Bin {
+        left: Box<Expr>,
+        op: BinOp,
+        right: Box<Expr>,
+        /// Closure conversion had to emit setup outside this
+        /// expression. It cannot enclose the inline integer and/or path.
+        hoisted_setup: bool,
+    },
     /// An effectful comparison chain. Each operand occurs once in the
     /// tree; ops[i] compares operands[i] and operands[i + 1].
     CompareChain { operands: Vec<Expr>, ops: Vec<BinOp>, anchor: SourceAnchor },
@@ -356,6 +363,17 @@ pub enum Expr {
     /// (published by Stmt::PublishModEnv at the head of main).
     /// Produced only by the closure-conversion pass.
     ModEnv,
+}
+
+impl Expr {
+    pub fn bin(left: Expr, op: BinOp, right: Expr) -> Self {
+        Self::Bin {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+            hoisted_setup: false,
+        }
+    }
 }
 
 /// Every statement carries `line` (unchanged, 1-based, 0 for

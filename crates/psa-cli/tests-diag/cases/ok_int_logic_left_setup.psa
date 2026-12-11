@@ -1,0 +1,2 @@
+value = int(True)
+a = value and 0

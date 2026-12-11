@@ -1,0 +1,4 @@
+def generate():
+    yield 0 or 2
+
+values = generate()

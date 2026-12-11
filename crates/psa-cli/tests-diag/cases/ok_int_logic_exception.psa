@@ -1,0 +1,4 @@
+try:
+    a = False or True
+except ValueError:
+    pass

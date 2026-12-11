@@ -1,0 +1,6 @@
+def peek(xs):
+    return len(xs)
+
+xs = [1, 2]
+a = 1 or peek(xs)
+print(len(xs))

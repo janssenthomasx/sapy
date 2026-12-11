@@ -1213,7 +1213,7 @@ fn collect_expr_walrus(e: &ast::Expr, out: &mut std::collections::HashSet<String
             out.insert(name.clone());
             collect_expr_walrus(value, out);
         }
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             collect_expr_walrus(a, out);
             collect_expr_walrus(b, out);
         }
@@ -1708,7 +1708,7 @@ fn rename_expr(
                 *e = lit.clone();
             }
         }
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             rename_expr(a, key, def_names, attrs, shadow);
             rename_expr(b, key, def_names, attrs, shadow);
         }
@@ -2059,7 +2059,7 @@ fn stamp_source_expr(e: &mut ast::Expr, source: u16) {
         Expr::Name(_, span) => {
             span.start.source = source;
         }
-        Expr::Bin(a, _, b) => {
+        Expr::Bin { left: a, right: b, .. } => {
             stamp_source_expr(a, source);
             stamp_source_expr(b, source);
         }

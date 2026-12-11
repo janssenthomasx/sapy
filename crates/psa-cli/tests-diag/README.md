@@ -61,6 +61,11 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   known integer selector; E2071 still pins unsupported selector
   types and E2089 pins the new scalar/staging/scope boundaries.
   The whole-test while selector policy still uses E5067.
+  Integer `and`/`or` select and return a known i64 operand lazily.
+  E2059 retains the static mixed-type refusal. E2090 guards external
+  setup (including closure hoists and staged siblings), bindings,
+  ownership moves, exception-enabled or generator contexts, and
+  embedding the new form directly in multi-argument or formatted print.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

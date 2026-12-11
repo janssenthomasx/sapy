@@ -26,7 +26,7 @@ sapy main）后，D3–D7 各行已逐行转正；本节以下为批后绑定计
 | 位运算 & \| ^ ~ << >> | 支持 | D0 已补，静态仅 int 操作数；D1：动态操作数运行时校验后分派 |
 | 比较 == != < <= > >= | 支持 | D0 补链式比较：中间操作数须纯（不得含调用），响亮拒绝不可复制者；D1：动态操作数跨类比较（int/float/bool 数值互通、None 等值、跨类排序响亮 panic） |
 | in / not in、is / is not | 部分 | in/not in 已通：动态 list（D2B 逐元素 dyn_eq）、动态 dict（D2C 键查表）、动态 str 子串（D2C）；is/is not 已实现（171-B，2026-11-27 M11 集中编译修复批合入）：跨类静态 is/is not 常量短路 + 运行时同一性，用例集 15/17（is02–is11、is13–is17 过，含 div01/div02 两 INFO 发散例，输出与 SEMANTICS §4 登记的 psa 规则一致、不计红）；红 is01_none/is12_none_cond = 工具链家族 (xlix) None 绑定 double free，非 psa 未实现——按实测名集记【部分】并登记受阻名集 |
-| and/or/not | 支持 | 纯 bool 发射为 SLA &&/\|\|，其短路语义受上游 (xviii) 影响；D1：含动态操作数时走运行时真值 + 返回操作数语义，短路保留；while 条件内动态 and/or 响亮拒绝 |
+| and/or/not | 部分支持 | 已知 i64 的 `and/or` 短路并返回原操作数，`not` 比较零；新形式不能提升准备代码或移动所有权。Bool 用既有路径（旧 while 测试有限制），D1 的动态操作数走运行时真值；while 条件内动态 and/or 保持拒绝。 |
 | 三元表达式 x if c else y | 支持 | D0 已补：物化为临时变量 + if/else，可嵌套；while 条件内响亮拒绝；str 分支被 (xxv) 堵；D1：分支标量类型不一致或含动态时装箱为动态值 |
 | 下标 xs[i] | 部分 | 静态 list 仅读标量元素；D2 切片 A：动态 list 下标读/写全支持（含负下标归一化、越界响亮 panic 77050、非 list 动态值 panic 77052）；D2 切片 C：动态 dict 下标读（缺失键响亮 panic 77054）；D2 收官：动态值链式下标 m[1][0] 已支持（静态链式仍响亮拒绝） |
 | 切片 xs[a:b:c] | 支持 | D2 收官（2026-11-25）：静态 list、动态 list、动态 str 全支持，CPython 归一化（负数回绕 + 正步钳 [0,n] / 负步钳 [-1,n-1]）由运行时 __psa_slice_bounds 统一实现；步长 0 响亮 panic 77064、非整数界 panic 77065；dynslice1 与 CPython 逐字节一致（31 例） |
