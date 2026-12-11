@@ -279,8 +279,8 @@ neg fstring_two_bools            PSA-E5044      emit           3:1:error
 neg fstring_float_call           PSA-E5046      emit           3:1:error
 neg fstring_dyn_list             PSA-E5047      emit           2:1:error
 neg list_attr_read               PSA-E5048      emit           2:5:error
-neg call_list_literal_arg        PSA-E5049      emit           3:5:error
-neg call_dict_literal_arg        PSA-E5050      emit           3:5:error
+neg sorted_keyword               PSA-E3003      emit           1:5:error
+neg zip_keyword                  PSA-E3003      emit           1:5:error
 neg fstring_value_list           PSA-E5052      emit           2:1:error
 neg index_call_result            PSA-E5053      emit           3:5:error
 neg index_int_var                PSA-E5054      emit           2:5:error

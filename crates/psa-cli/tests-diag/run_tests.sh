@@ -547,6 +547,9 @@ check_module_clean cases/ok_move_borrowed_param_import.psa "e1027 move borrowed 
 check_one_clean cases/ok_e1028_rebind.psa "e1028 rebind module-level"
 check_one_clean cases/ok_e1028_rebind_fn.psa "e1028 rebind function-local"
 check_one_clean cases/ok_e1028_rebind_list.psa "e1028 rebind list"
+# E5049 / E5050 are retired: literal arguments are general expressions.
+check_one_clean cases/ok_call_list_literal_arg.psa "e5049 list literal argument"
+check_one_clean cases/ok_call_dict_literal_arg.psa "e5050 dict literal argument"
 
 # G-45 (muse 37138): the capturing lambda is legal (G-44 voided
 # neg_lambda_capture.psa), but the suite had zero positive cases

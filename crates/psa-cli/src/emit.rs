@@ -14476,7 +14476,7 @@ impl Emitter {
                         return Err(eerr(line, &format!("{}() takes exactly one argument", fname)));
                     }
                     if !kwargs.is_empty() {
-                        return Err(eerr(line, &format!("{}() takes no keyword arguments", fname)));
+                        return Err(eerr_ctx(ctx, line, &format!("{}() takes no keyword arguments in v1", fname)));
                     }
                     let (c, t) = self.emit_expr(ctx, &args[0], line)?;
                     if t != Ty::Dyn {
@@ -14501,7 +14501,7 @@ impl Emitter {
                         return Err(eerr(line, "zip() takes exactly two arguments in v1"));
                     }
                     if !kwargs.is_empty() {
-                        return Err(eerr(line, "zip() takes no keyword arguments"));
+                        return Err(eerr_ctx(ctx, line, "zip() takes no keyword arguments in v1"));
                     }
                     let (c0, t0) = self.emit_expr(ctx, &args[0], line)?;
                     let (c1, t1) = self.emit_expr(ctx, &args[1], line)?;

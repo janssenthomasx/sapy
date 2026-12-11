@@ -25,3 +25,5 @@ exp|PSA-E5101|range-value-step-not-supported|range() with a step is not supporte
 exp|PSA-E2072|abs-unsupported-operand|abs() does not support a {} operand in psa||pass an int or float rather than this operand type
 exp|PSA-E3019|abs-takes-exactly-one-argument|abs() takes exactly one argument||call abs(value) with one positional argument
 exp|PSA-E3020|abs-takes-no-keyword-arguments|abs() takes no keyword arguments||pass the value positionally: abs(value)
+exp|PSA-E5049|list-literals-only-supported-as|list literals are only supported as an assignment value or a return value|retired: list literals in general expression positions materialize as dynamic values; this code is never reused|list literals can now be passed directly as arguments
+exp|PSA-E5050|dict-literals-only-supported-as|dict literals are only supported as an assignment value or a return value|retired: dict literals in general expression positions materialize as dynamic values; this code is never reused|dict literals can now be passed directly as arguments
