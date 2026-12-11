@@ -18954,6 +18954,11 @@ fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
 }
 
 fn __psa_str_rfind_bound(x: PsaVal, n: i64, is_end: bool) -> i64 {
+    // An explicit None means the omitted bound, not integer zero at both ends.
+    if x.tag == 3 {
+        if is_end { return n; };
+        return 0;
+    };
     // Bigints are canonical: their values are outside the i64 range.
     if x.tag == 17 {
         if __psa_big_sign(x) < 0 { return 0; };

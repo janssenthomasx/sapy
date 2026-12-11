@@ -60,3 +60,25 @@ def end_value():
     return 2
 
 print(text_value().rfind(needle_value(), start_value(), end_value()))
+
+def none_bounds():
+    # Preserve the exact P5 explicit-None refusal as a positive call.
+    print("abca".rfind("a", 0, None))
+    print("abca".rfind("a", None))
+    text = "aé🙂áé🙂Z"
+    print(text.rfind("é🙂", None, None))
+    print(text.rfind("é🙂", None, -2))
+    print(text.rfind("é🙂", -3, None))
+    print(text.rfind("é🙂", -2, None))
+    print(text.rfind("́", None, -2))
+    print(text.rfind("a", None, -100))
+    print(text.rfind("", None, None))
+    print(text.rfind("", None, -2))
+    print(text.rfind("", None, -100))
+    print(text.rfind("", 8, None))
+    print(text.rfind("", 9, None))
+    print("".rfind("", None, None))
+    print("".rfind("", 1, None))
+    print("".rfind("é", None, None))
+
+none_bounds()

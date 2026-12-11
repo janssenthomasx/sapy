@@ -70,14 +70,15 @@ base calls (Call of Attr) share the dispatch.
   For an empty needle, find returns 0 and an unbounded rfind
   returns the string's code-point length. Find takes just a
   positional string needle; rfind accepts optional positional
-  integer start and exclusive end bounds in code points (bool
-  and arbitrary-precision int included). Negative bounds count
-  from the end, a high end clamps to the length, and a start
-  past the length or after the end returns -1 even for an empty
-  needle. Otherwise an empty needle returns the normalized end.
-  Explicit None and arbitrary __index__ objects are outside the
-  integer-bound profile (type refusal 77075); keyword bounds
-  are not supported. Case mapping and
+  start and exclusive end bounds in code points (int, bool,
+  arbitrary-precision int, or None). An omitted or None start
+  defaults to zero; an omitted or None end defaults to the
+  length. Negative bounds count from the end, a high end clamps
+  to the length, and a start past the length or after the end
+  returns -1 even for an empty needle. Otherwise an empty
+  needle returns the normalized end. Arbitrary __index__
+  objects are outside the bound profile (type refusal 77075);
+  keyword bounds are not supported. Case mapping and
   classification are ASCII-only in v1 (bytes >= 0x80 pass
   through) -- a registered partial, Unicode tables are a follow-up.
 - set: add, remove (missing -> 77076), discard, clear, copy,
