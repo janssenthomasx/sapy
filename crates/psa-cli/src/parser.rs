@@ -1614,11 +1614,28 @@ impl Parser {
                 }
             }
             Tok::LParen | Tok::LBracket => {
+                let target_start = self.pos;
                 let items = match self.parse_expr()? {
                     Expr::TupleLit(items) | Expr::ListLit(items)
                         if matches!(self.peek(), Tok::Assign) => items,
                     value => return Ok(Stmt::ExprStmt { value, line, anchor }),
                 };
+                if items.iter().any(|e| matches!(e, Expr::TupleLit(_) | Expr::ListLit(_))) {
+                    // parse_unary erases unary +. It must not turn
+                    // an invalid nested lvalue into a plain target.
+                    if self.toks[target_start..self.pos].iter().any(|t| matches!(t.tok, Tok::Plus))
+                        || !Self::nested_fixed_targets(&items)
+                    {
+                        return Err(perr_at(line, anchor,
+                            "nested unpack targets require plain names and nonempty tuple or list groups"));
+                    }
+                    self.expect(&Tok::Assign)?;
+                    let rhs_anchor = self.anchor();
+                    let mut names = Vec::new();
+                    let mut values = Vec::new();
+                    self.parse_nested_fixed_values(&items, &mut names, &mut values)?;
+                    return Self::finish_fixed_scalar_unpack(names, values, rhs_anchor, line, anchor);
+                }
                 let mut names = Vec::with_capacity(items.len());
                 for item in items {
                     if let Expr::Name(name, _) = item {
@@ -1640,6 +1657,71 @@ impl Parser {
                 Ok(Stmt::ExprStmt { value: e, line, anchor })
             }
         }
+    }
+
+    fn nested_fixed_targets(targets: &[Expr]) -> bool {
+        !targets.is_empty() && targets.iter().all(|target| match target {
+            Expr::Name(..) => true,
+            Expr::TupleLit(items) | Expr::ListLit(items) => Self::nested_fixed_targets(items),
+            _ => false,
+        })
+    }
+
+    /// Read an explicit literal at each structural node. Do not use
+    /// expression normalization or evaluation to prove sequence shape.
+    /// Append only leaves, in source order, to the existing scalar
+    /// assignment staging.
+    fn parse_nested_fixed_values(
+        &mut self,
+        targets: &[Expr],
+        names: &mut Vec<String>,
+        values: &mut Vec<Expr>,
+    ) -> Result<(), Diagnostic> {
+        let at = self.anchor();
+        let (close, tuple) = match self.peek() {
+            Tok::LParen => (Tok::RParen, true),
+            Tok::LBracket => (Tok::RBracket, false),
+            _ => return Err(perr_at(at.line, at,
+                "nested unpack needs an explicit tuple or list literal for each grouped target")),
+        };
+        self.bump_depth(at)?;
+        self.bump();
+        let mut count = 0;
+        let mut saw_comma = false;
+        while self.peek() != &close {
+            match targets.get(count) {
+                Some(Expr::Name(name, _)) => {
+                    values.push(self.parse_expr()?);
+                    names.push(name.clone());
+                }
+                Some(Expr::TupleLit(items) | Expr::ListLit(items)) => {
+                    self.parse_nested_fixed_values(items, names, values)?;
+                }
+                Some(_) => unreachable!("nested unpack targets were validated"),
+                None => {
+                    self.parse_expr()?; // Read excess slots for the count diagnostic.
+                }
+            }
+            count += 1;
+            if matches!(self.peek(), Tok::Comma) {
+                self.bump();
+                saw_comma = true;
+            } else {
+                break;
+            }
+        }
+        self.expect(&close)?;
+        self.depth -= 1;
+        // (x) is a grouped value, not an explicit one-slot tuple.
+        if tuple && count == 1 && !saw_comma {
+            return Err(perr_at(at.line, at,
+                "nested unpack needs an explicit tuple or list literal for each grouped target"));
+        }
+        if count != targets.len() {
+            return Err(perr_at(at.line, at,
+                &format!("grouped unpack has {} value(s) for {} target(s)", count, targets.len())));
+        }
+        Ok(())
     }
 
     /// Parse the fixed RHS slots for a grouped or trailing-comma
@@ -2824,6 +2906,25 @@ mod tests {
         for bad in ["a, b = 1,, 2\n", "a, b = 1, 2,,\n", "a = b = 1, 2,\n"] {
             assert_eq!(parse_src(bad).unwrap_err().code, "PSA-P062");
         }
+    }
+
+    #[test]
+    fn nested_literal_unpack_proves_every_group_and_stages_only_leaves() {
+        let p = parse_src("((a, b), [c]) = ([seen(1), seen(2)], (seen(3),))\n").unwrap();
+        let Stmt::MultiAssign { names, values, grouped_scalar: true, .. } = &p.top[0] else {
+            panic!("expected scalar staging after the nested shape proof");
+        };
+        assert_eq!(names, &["a", "b", "c"]);
+        let observed: Vec<i64> = values.iter().map(|value| match value {
+            Expr::Call(_, args, _, _) => match args.as_slice() {
+                [Expr::Int(n)] => *n,
+                _ => panic!("expected exactly one literal argument"),
+            },
+            _ => panic!("expected a scalar leaf call, not a sequence object"),
+        }).collect();
+        assert_eq!(observed, [1, 2, 3]);
+        assert_eq!(parse_src("((a, b), c) = ((1,), (2, 3))\n").unwrap_err().code, "PSA-P070");
+        assert_eq!(parse_src("((a,), b) = ((1), 2)\n").unwrap_err().code, "PSA-P069");
     }
 
     #[test]

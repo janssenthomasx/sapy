@@ -1,0 +1,40 @@
+def seen(x):
+    print(x)
+    return x
+
+# All RHS leaves are evaluated before any assignment, not per subgroup.
+left = 4
+right = 8
+((left, right), total) = ((seen(right), seen(left)), seen(10 * left + right))
+print(left)
+print(right)
+print(total)
+
+# Tuple and list target/literal nodes may be mixed independently.
+(
+    (one,),
+    [two, [three]],
+) = [
+    [seen(1)],
+    (seen(2), (seen(3),)),
+]
+print(one)
+print(two)
+print(three)
+
+# Singletons are actual tuple or list literals and duplicate targets bind last.
+[[lone], repeated] = [(seen(5),), seen(6)]; print(lone); print(repeated)
+[repeated, (repeated, flag)] = [seen(7), [seen(8), True]]
+print(repeated)
+print(flag)
+
+# Use only known scalar leaves; the container is not materialized.
+def size(xs):
+    return len(xs)
+
+xs = [10, 20]
+((length,), [number, yes]) = ((size(xs),), [2.5, False])
+print(length)
+print(number)
+print(yes)
+print(len(xs))

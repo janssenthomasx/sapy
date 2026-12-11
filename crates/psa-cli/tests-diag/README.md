@@ -73,6 +73,9 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   A final RHS comma with bare multiple targets uses the same
   fixed arity. Holes, doubled RHS commas, and chains ending
   in a comma remain P062.
+  Nested literal unpack also pins the arity of each group (P070),
+  requires actual tuple/list syntax (P069), and keeps non-name
+  nested targets unsupported (P068).
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

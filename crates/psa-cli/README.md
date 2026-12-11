@@ -98,10 +98,16 @@ or change chained assignment. All values are evaluated exactly
 once, left to right, before assigning the names in order. The
 outer right-hand sequence is not built or indexed. This form
 requires known scalar values and plain local targets with no type
-change. It does not unpack a runtime iterable, expand stars,
-allow nested targets, or allow ownership moves, assignment
-expressions or exception/generator wrappers. Existing bare
-assignment forms without either final comma are unchanged.
+change. Grouped targets can nest, as in
+`((a, b), c) = ([1, 2], 3)`, when each nonempty target group has a
+matching explicit tuple or list literal of the same arity. A
+one-element tuple literal still needs its comma. Only the scalar
+leaves are staged, in their original order; no grouping is
+inferred from a call, a name or another computed expression.
+This does not unpack a runtime iterable, expand stars, or allow
+ownership moves, assignment expressions or exception/generator
+wrappers. Existing bare assignment forms without either final
+comma are unchanged.
 
 In a `for name in range(stop)` or `for name in range(start, stop[, step])`
 loop, the bounds are evaluated once before iteration; `start`, if

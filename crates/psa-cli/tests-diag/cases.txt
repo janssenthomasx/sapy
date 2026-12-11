@@ -8,6 +8,14 @@ neg semicolon_in_group        PSA-P001 parse         1:7:found-token
 neg semicolon_compound_after  PSA-P062 parse         1:13:found-token
 neg semicolon_after_return    PSA-P067 parse         1:20:found-token
 neg grouped_unpack_nested     PSA-P068 parse         1:1:found-token
+neg nested_unpack_unary_target   PSA-P068 parse      1:1:found-token
+neg nested_unpack_call_shape     PSA-P069 parse      4:19:found-token
+neg nested_unpack_unary_shape    PSA-P069 parse      1:19:found-token
+neg nested_unpack_singleton      PSA-P069 parse      1:14:found-token
+neg nested_unpack_arity          PSA-P070 parse      1:16:found-token
+neg nested_unpack_excess         PSA-P070 parse      1:16:found-token
+neg nested_unpack_container_leaf PSA-E2087 emit      1:1:error
+neg nested_unpack_wrapper        PSA-E2086 emit      2:5:error
 neg grouped_unpack_iterable   PSA-P069 parse         2:10:found-token
 neg grouped_unpack_arity      PSA-P070 parse         1:10:found-token
 neg grouped_unpack_container  PSA-E2087 emit         1:1:error
