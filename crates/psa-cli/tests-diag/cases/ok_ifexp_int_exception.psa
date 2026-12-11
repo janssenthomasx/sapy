@@ -1,0 +1,4 @@
+try:
+    x = 1 if 1 != 0 else 2
+except ValueError:
+    pass

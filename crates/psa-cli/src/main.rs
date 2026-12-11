@@ -1273,7 +1273,7 @@ fn collect_expr_walrus(e: &ast::Expr, out: &mut std::collections::HashSet<String
                 }
             }
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             collect_expr_walrus(cond, out);
             collect_expr_walrus(then, out);
             collect_expr_walrus(els, out);
@@ -1783,7 +1783,7 @@ fn rename_expr(
                 rename_expr(a, key, def_names, attrs, shadow);
             }
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             rename_expr(cond, key, def_names, attrs, shadow);
             rename_expr(then, key, def_names, attrs, shadow);
             rename_expr(els, key, def_names, attrs, shadow);
@@ -2125,7 +2125,7 @@ fn stamp_source_expr(e: &mut ast::Expr, source: u16) {
                 stamp_source_expr(a, source);
             }
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             stamp_source_expr(cond, source);
             stamp_source_expr(then, source);
             stamp_source_expr(els, source);

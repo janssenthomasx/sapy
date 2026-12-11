@@ -57,6 +57,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   for unsupported operand types, and uses E2088 when evaluating
   an integer operand would need setup, binding or ownership
   movement outside the expression.
+  An ordinary conditional expression can use an inline statically
+  known integer selector; E2071 still pins unsupported selector
+  types and E2089 pins the new scalar/staging/scope boundaries.
+  The whole-test while selector policy still uses E5067.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

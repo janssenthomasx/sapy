@@ -2034,7 +2034,7 @@ fn collect_names(e: &Expr, out: &mut Vec<String>) {
                 }
             }
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             collect_names(cond, out);
             collect_names(then, out);
             collect_names(els, out);
@@ -2770,7 +2770,7 @@ fn scan_expr(
             }
             Ok(())
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             scan_expr(cond, conv, cb)?;
             scan_expr(then, conv, cb)?;
             scan_expr(els, conv, cb)
@@ -2982,7 +2982,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 }
             }
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             walk_expr(cond, f);
             walk_expr(then, f);
             walk_expr(els, f);
@@ -4395,10 +4395,12 @@ impl<'a> Rw<'a> {
                 self.shadow.pop();
                 r?
             }
-            Expr::IfExp { cond, then, els } => Expr::IfExp {
-                cond: Box::new(self.rewrite_expr(*cond, pre)?),
-                then: Box::new(self.rewrite_expr(*then, pre)?),
-                els: Box::new(self.rewrite_expr(*els, pre)?),
+            Expr::IfExp { cond, then, els, hoisted_setup } => {
+                let before = pre.len();
+                let cond = Box::new(self.rewrite_expr(*cond, pre)?);
+                let then = Box::new(self.rewrite_expr(*then, pre)?);
+                let els = Box::new(self.rewrite_expr(*els, pre)?);
+                Expr::IfExp { cond, then, els, hoisted_setup: hoisted_setup || pre.len() != before }
             },
             Expr::FStr(parts) => {
                 let mut out: Vec<FStrPart> = Vec::new();
@@ -7087,6 +7089,19 @@ impl Emitter {
     ) -> Result<String, Diagnostic> {
         let setup_start = ctx.out.text.len();
         let (code, ty) = self.emit_expr(ctx, expr, line)?;
+        self.condition_code(ctx, expr, line, site, code, ty, setup_start)
+    }
+
+    fn condition_code(
+        &mut self,
+        ctx: &Ctx,
+        expr: &Expr,
+        line: u32,
+        site: ConditionSite,
+        code: String,
+        ty: Ty,
+        setup_start: usize,
+    ) -> Result<String, Diagnostic> {
         let anchor = || {
             Some(
                 expr_span_start(expr)
@@ -7126,7 +7141,7 @@ impl Emitter {
                     ConditionSite::If => eerr_at(anchor, "if condition must be bool, int, or dynamic"),
                     ConditionSite::While => eerr_at(anchor, "while condition must be bool, int, or dynamic"),
                     ConditionSite::IfExpression => {
-                        eerr_at(anchor, "if-expression condition must be bool")
+                        eerr_at(anchor, "if-expression condition must be bool or a statically known int")
                     }
                 })
             }
@@ -15363,7 +15378,7 @@ impl Emitter {
                 self.used_coro = true;
                 Ok((format!("__psa_coro_run({})", c), Ty::Dyn))
             }
-            Expr::IfExp { cond, then, els } => {
+            Expr::IfExp { cond, then, els, hoisted_setup } => {
                 match ctx.while_condition {
                     WhileCondition::InlineConditional => {
                         return self.emit_inline_while_conditional(ctx, cond, then, els, line);
@@ -15375,7 +15390,45 @@ impl Emitter {
                     }
                     WhileCondition::Outside => {}
                 }
-                let cc = self.emit_condition(ctx, cond, line, ConditionSite::IfExpression)?;
+                let sizes = (ctx.out.text.len(), ctx.prologue.text.len());
+                let vars = ctx.vars.clone();
+                let (test, test_ty) = self.emit_expr(ctx, cond, line)?;
+                if test_ty == Ty::Int {
+                    if self.program_exc || ctx.gen_chan.is_some() {
+                        return Err(eerr_ctx(ctx, line, "integer conditional expressions are not supported in exception-enabled or generator contexts"));
+                    }
+                    let inline = |ctx: &Ctx| {
+                        (ctx.out.text.len(), ctx.prologue.text.len()) == sizes && ctx.vars == vars
+                    };
+                    let mut binds_or_hoists = *hoisted_setup;
+                    for operand in [cond, then, els] {
+                        walk_expr(operand, &mut |e| {
+                            binds_or_hoists |= matches!(e,
+                                Expr::Walrus { .. } | Expr::CellSet(..)
+                                    | Expr::IfExp { hoisted_setup: true, .. });
+                        });
+                    }
+                    if binds_or_hoists || !inline(ctx) {
+                        return Err(eerr_ctx(ctx, line, "integer conditional expressions require inline operands without bindings or ownership moves"));
+                    }
+                    let (tc, tt) = self.emit_expr(ctx, then, line)?;
+                    if !inline(ctx) {
+                        return Err(eerr_ctx(ctx, line, "integer conditional expressions require inline operands without bindings or ownership moves"));
+                    }
+                    let (ec, et) = self.emit_expr(ctx, els, line)?;
+                    if !inline(ctx) {
+                        return Err(eerr_ctx(ctx, line, "integer conditional expressions require inline operands without bindings or ownership moves"));
+                    }
+                    if tt != et || !tt.is_scalar() {
+                        return Err(eerr_ctx(ctx, line, "integer conditional expression branches must have the same known scalar type"));
+                    }
+                    // This expression may follow another argument or
+                    // arithmetic operand. Do not hoist the selector
+                    // or either branch outside its expression site.
+                    let typed = |s: String| if tt == Ty::Bool { s } else { format!("({}) as {}", s, tt.sla()) };
+                    return Ok((format!("(if ({test}) != 0i64 {{ {} }} else {{ {} }})", typed(tc), typed(ec)), tt));
+                }
+                let cc = self.condition_code(ctx, cond, line, ConditionSite::IfExpression, test, test_ty, sizes.0)?;
                 // Emit each branch into a scratch buffer so any lines a
                 // nested if-expression produces land *inside* the branch
                 // block, not before the whole expression.
@@ -16609,7 +16662,7 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
         Expr::Walrus { name: target, value } => {
             target == name || expr_mentions(value, name)
         }
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             expr_mentions(cond, name)
                 || expr_mentions(then, name)
                 || expr_mentions(els, name)
@@ -16671,7 +16724,7 @@ fn expr_has_call(e: &Expr) -> bool {
                 })
         }
         Expr::Attr(base, _, _) => expr_has_call(base),
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             expr_has_call(cond) || expr_has_call(then) || expr_has_call(els)
         }
         Expr::FStr(parts) => parts
@@ -16733,7 +16786,7 @@ fn expr_contains_walrus(e: &Expr) -> bool {
                 })
         }
         Expr::Attr(base, _, _) => expr_contains_walrus(base),
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             expr_contains_walrus(cond)
                 || expr_contains_walrus(then)
                 || expr_contains_walrus(els)
@@ -16788,7 +16841,7 @@ fn expr_contains_cellset(e: &Expr) -> bool {
                 })
         }
         Expr::Attr(base, _, _) => expr_contains_cellset(base),
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             expr_contains_cellset(cond)
                 || expr_contains_cellset(then)
                 || expr_contains_cellset(els)
@@ -16891,7 +16944,7 @@ fn collect_walrus_targets(e: &Expr, out: &mut Vec<String>) {
             }
         }
         Expr::Attr(base, _, _) => collect_walrus_targets(base, out),
-        Expr::IfExp { cond, then, els } => {
+        Expr::IfExp { cond, then, els, .. } => {
             collect_walrus_targets(cond, out);
             collect_walrus_targets(then, out);
             collect_walrus_targets(els, out);

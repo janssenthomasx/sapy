@@ -1,0 +1,7 @@
+def outer():
+    values = {0: 3}
+    def inner():
+        return 8 if 1 else values.get(0)
+    return inner()
+
+print(outer())

@@ -306,7 +306,13 @@ pub enum Expr {
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, Option<Box<Expr>>),
     MethodCall { obj: String, method: String, args: Vec<Expr> },
     /// `then if cond else els` (Python conditional expression).
-    IfExp { cond: Box<Expr>, then: Box<Expr>, els: Box<Expr> },
+    IfExp {
+        cond: Box<Expr>,
+        then: Box<Expr>,
+        els: Box<Expr>,
+        /// Set if closure conversion emitted setup before this expression.
+        hoisted_setup: bool,
+    },
     /// f-string with already-parsed interpolation expressions.
     FStr(Vec<FStrPart>),
     /// `lambda a, b: body` (D3). Desugared by the emitter's

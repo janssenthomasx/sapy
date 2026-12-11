@@ -1,0 +1,28 @@
+def seen(x):
+    print(x)
+    return x
+
+def seen_float(x):
+    print(x)
+    return x
+
+def show_pair(first, second):
+    print(first)
+    print(second)
+
+# Selector runs once and before the one selected branch.
+print(seen(10) if seen(1) else seen(99))
+print(seen(99) if seen(0) else seen(20))
+print(seen(30) if seen(-2) else seen(99))
+
+# A later conditional must not jump ahead of its sibling.
+print(seen(1) + (seen(10) if seen(2) else seen(99)))
+show_pair(seen(3), seen(11) if seen(4) else seen(99))
+print((seen(30) if seen(0) else seen(40)) + (seen(1) if seen(1) else seen(99)))
+
+# Nested inline choice and same-type float/bool result branches.
+print(seen(12) if (seen(1) if seen(0) else seen(2)) else seen(99))
+print(seen_float(1.5) if seen(0) else seen_float(2.5))
+print(True if seen(0) else False)
+print(False and (True if seen(99) else False))
+print(True or (True if seen(99) else False))

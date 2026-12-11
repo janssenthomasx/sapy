@@ -1,0 +1,6 @@
+def take(xs):
+    owned = xs
+    return len(owned)
+
+xs = [1, 2]
+x = take(xs) if 1 else 2

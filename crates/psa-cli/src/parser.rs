@@ -1894,6 +1894,7 @@ impl Parser {
                 cond: Box::new(cond),
                 then: Box::new(then),
                 els: Box::new(els),
+                hoisted_setup: false,
             });
         }
         Ok(then)

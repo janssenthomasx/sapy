@@ -155,6 +155,17 @@ needs enclosing setup or that binds names or moves existing values
 is still refused. Existing boolean and dynamic `not`, membership
 `not in`, and `and`/`or` rules are unchanged.
 
+An ordinary conditional expression `left if selector else right`
+also accepts a statically known integer selector. Zero selects
+`right` and nonzero selects `left`, after evaluating the selector
+once. Each selected branch is evaluated at the expression site.
+For this integer form the branches must have the same known scalar
+type (int, float, or bool), and all three operands must be inline:
+no surrounding setup, new bindings, or ownership moves. Exception-
+enabled and generator contexts are outside this form. The existing
+bool and dynamic selector paths and the separate whole-test
+`while` rules are unchanged.
+
 Simple statements may share a logical line separated by `;`, with one
 optional final semicolon. In an existing one-line suite such as
 `if ready: print(1); print(2)`, both statements stay in the suite.

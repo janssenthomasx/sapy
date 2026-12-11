@@ -1,0 +1,5 @@
+def size(xs):
+    return len(xs)
+
+xs = [1, 2]
+x = size(xs) if 1 else 2
