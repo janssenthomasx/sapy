@@ -1,0 +1,8 @@
+__psa_i_3_1 = [1, 2]
+__psa_broke_3 = True
+for x in __psa_i_3_1:
+    if x == 1:
+        continue
+    print(x)
+else:
+    print(__psa_broke_3)

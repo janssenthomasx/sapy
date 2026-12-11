@@ -392,7 +392,17 @@ pub enum Stmt {
     /// (static or dynamic); other iterables stay loud at emit.
     /// Multiple targets (D5) unpack each element. `els` is the
     /// loop-else clause, as on While.
-    ForEach { vars: Vec<String>, iter: Expr, body: Vec<Stmt>, els: Option<Vec<Stmt>>, line: u32, anchor: SourceAnchor },
+    ForEach {
+        vars: Vec<String>,
+        iter: Expr,
+        /// A source continue targeting this loop requires the proven
+        /// static-list lowering, not an iterable adapter.
+        has_direct_continue: bool,
+        body: Vec<Stmt>,
+        els: Option<Vec<Stmt>>,
+        line: u32,
+        anchor: SourceAnchor,
+    },
     /// `a, b = <sequence>` (D5): unpack a single sequence value
     /// into the names. Distinct from MultiAssign's chained form
     /// (`a = b = v`), which the parser keeps separate.

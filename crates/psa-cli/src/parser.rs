@@ -700,13 +700,21 @@ impl Parser {
             let iter = self.parse_expr()?;
             self.expect(&Tok::Colon)?;
             let body = self.parse_block()?;
-            if contains_continue(&body, ContinueSearch::Any) {
-                return Err(perr_at(line, anchor,
-                    "continue inside a for-each loop is not supported in v0.7 (use while)",
-                ));
+            let has_direct_continue = contains_continue(&body, ContinueSearch::Any);
+            if has_direct_continue {
+                if contains_continue(&body, ContinueSearch::CrossingWrapper) {
+                    return Err(perr_at(line, anchor,
+                        "continue across a try or with inside a for-each loop is not supported",
+                    ));
+                }
+                if vars.len() != 1 || !matches!(&iter, Expr::Name(..)) {
+                    return Err(perr_at(line, anchor,
+                        "for-each continue requires one target and a named static list",
+                    ));
+                }
             }
             let els = self.parse_loop_else()?;
-            return Ok(Stmt::ForEach { vars, iter, body, els, line, anchor });
+            return Ok(Stmt::ForEach { vars, iter, has_direct_continue, body, els, line, anchor });
         }
         if vars.len() > 1 {
             return Err(perr_at(line, anchor,
@@ -2696,6 +2704,23 @@ mod tests {
             if matches!(args.as_slice(), [Expr::Int(2)])));
         assert_eq!(ops.as_slice(), &[BinOp::Lt, BinOp::LtEq, BinOp::NotEq]);
         assert_eq!((anchor.line, anchor.col), (1, 9));
+    }
+
+    #[test]
+    fn foreach_continue_marks_the_lexical_target() {
+        let nested = parse_src("for a in xs:\n    for b in ys:\n        continue\n").unwrap();
+        let Stmt::ForEach { has_direct_continue, body, .. } = &nested.top[0] else {
+            panic!("expected outer for-each");
+        };
+        assert!(!*has_direct_continue);
+        assert!(matches!(&body[0], Stmt::ForEach { has_direct_continue: true, .. }));
+
+        let els = parse_src("for a in xs:\n    for b in ys:\n        pass\n    else:\n        continue\n").unwrap();
+        let Stmt::ForEach { has_direct_continue, body, .. } = &els.top[0] else {
+            panic!("expected outer for-each");
+        };
+        assert!(*has_direct_continue);
+        assert!(matches!(&body[0], Stmt::ForEach { has_direct_continue: false, .. }));
     }
 
     #[test]

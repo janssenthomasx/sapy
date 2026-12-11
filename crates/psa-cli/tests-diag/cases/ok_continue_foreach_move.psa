@@ -1,0 +1,7 @@
+def size(xs):
+    return len(xs)
+
+xs = [1, 2]
+for x in xs:
+    print(size(xs))
+    continue

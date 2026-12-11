@@ -1,3 +1,5 @@
 xs = [1, 2]
 for x in xs:
-    pass
+    continue
+else:
+    print(7)

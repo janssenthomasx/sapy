@@ -3943,7 +3943,10 @@ impl<'a> Rw<'a> {
                     }
                 }
             }
-            Stmt::ForEach { vars, iter, body, els, line, anchor} => {
+            Stmt::ForEach { vars, iter, has_direct_continue, body, els, line, anchor} => {
+                if has_direct_continue && vars.iter().any(|v| !matches!(self.classify(v), Cl::Plain)) {
+                    return Err(eerr_at(Some(anchor), "for-each continue requires a fresh loop target that is not captured or global"));
+                }
                 let it = self.rewrite_expr(iter, &mut pre)?;
                 let mut new_vars: Vec<String> = Vec::new();
                 let mut binds: Vec<Stmt> = Vec::new();
@@ -3969,7 +3972,7 @@ impl<'a> Rw<'a> {
                     Some(b) => Some(self.rewrite_stmts(b)?),
                     None => None,
                 };
-                main.push(Stmt::ForEach { vars: new_vars, iter: it, body: b, els, line, anchor});
+                main.push(Stmt::ForEach { vars: new_vars, iter: it, has_direct_continue, body: b, els, line, anchor});
             }
             Stmt::Unpack { names, value, line, anchor} => {
                 let v = self.rewrite_expr(value, &mut pre)?;
@@ -6587,6 +6590,7 @@ impl Emitter {
                     body = vec![Stmt::ForEach {
                         vars: vec![var.to_string()],
                         iter: Expr::Name(format!("__psa_gx_{}", pi), ExprSpan::synthetic()),
+                        has_direct_continue: false,
                         body,
                         els: None,
                         line, anchor: SourceAnchor::at(line, 0, None),
@@ -9098,7 +9102,45 @@ impl Emitter {
                 ctx.line("}");
                 Ok(())
             }
-            Stmt::ForEach { vars, iter, body, els, line, anchor: _} => {
+            Stmt::ForEach { vars, iter, has_direct_continue, body, els, line, anchor } => {
+                let checked_source = if *has_direct_continue {
+                    if !ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0 {
+                        return Err(eerr_at(Some(*anchor), "for-each continue within exception wrappers is not supported"));
+                    }
+                    if ctx.gen_chan.is_some() {
+                        return Err(eerr_at(Some(*anchor), "for-each continue in a generator body is not supported"));
+                    }
+                    let Expr::Name(name, span) = iter else {
+                        return Err(eerr_at(Some(*anchor), "for-each continue requires a named static int or bool list"));
+                    };
+                    if !matches!(ctx.lookup(name), Some(Ty::ListInt | Ty::ListBool)) {
+                        return Err(eerr_at(Some(*anchor), "for-each continue requires a named static int or bool list"));
+                    }
+                    ctx.check_not_deleted(name, *line, Some(span.start))?;
+                    if ctx.lookup(&vars[0]).is_some() {
+                        return Err(eerr_at(Some(*anchor), "for-each continue requires a fresh loop target that is not captured or global"));
+                    }
+                    Some(name.as_str())
+                } else {
+                    None
+                };
+                let mut body_bindings = HashSet::new();
+                if let Some(name) = checked_source {
+                    collect_bound(body, &mut body_bindings);
+                    // The existing lowerer reads this binding each
+                    // time, not a captured object. Do not admit a
+                    // rebinding/removal of the iterator source.
+                    if body_bindings.contains(name) {
+                        return Err(eerr_at(Some(*anchor), "for-each continue cannot rebind, delete, or move its iterated list"));
+                    }
+                    if let Some(els) = els {
+                        collect_bound(els, &mut body_bindings);
+                    }
+                }
+                let conflicts = |ctx: &Ctx, generated: &str| {
+                    checked_source.is_some() && (ctx.lookup(generated).is_some()
+                        || body_bindings.contains(generated) || vars.iter().any(|v| v == generated))
+                };
                 // N-1: loop variables hold iterated elements,
                 // never std objects; clear any stale tracking
                 // under their names.
@@ -9172,8 +9214,13 @@ impl Emitter {
                 // host line, and same-named nested indices
                 // collide in the flattener (genexp1's
                 // UseAfterMove on the outer increment).
-                ctx.tmp += 1;
-                let idx = format!("__psa_i_{}_{}", line, ctx.tmp);
+                let idx = loop {
+                    ctx.tmp += 1;
+                    let idx = format!("__psa_i_{}_{}", line, ctx.tmp);
+                    if !conflicts(ctx, &idx) {
+                        break idx;
+                    }
+                };
                 ctx.line("{");
                 ctx.indent += 1;
                 ctx.scopes.push(ctx.vars.len());
@@ -9197,6 +9244,11 @@ impl Emitter {
                         elem_ty.sla(),
                         elem_ty.default_lit()
                     ));
+                }
+                if els.is_some() {
+                    while conflicts(ctx, &format!("__psa_broke_{}", ctx.tmp + 1)) {
+                        ctx.tmp += 1;
+                    }
                 }
                 let flag = self.loop_else_begin(ctx, els);
                 // The length is re-read every iteration: CPython's
@@ -9226,14 +9278,16 @@ impl Emitter {
                 // increment as dead text after the terminator,
                 // which the host rejects with
                 // FallthroughForbidden (le10). The counter is
-                // synthetic (invisible to the body), and
-                // continue is refused in for-each loops
-                // (PSA-P019), so no path can skip or observe
-                // the difference.
+                // synthetic (invisible to the body), and a direct
+                // continue already sees the next bounded index:
+                // 0 <= idx < len, so idx + 1 <= len fits in i64.
                 ctx.line(&format!("{} = {} + 1;", idx, idx));
                 ctx.loop_depth += 1;
                 for s in body {
                     self.emit_stmt(ctx, s)?;
+                    if checked_source.is_some_and(|name| ctx.moved_at(name).is_some()) {
+                        return Err(eerr_at(Some(*anchor), "for-each continue cannot rebind, delete, or move its iterated list"));
+                    }
                 }
                 ctx.loop_depth -= 1;
                 ctx.indent -= 1;

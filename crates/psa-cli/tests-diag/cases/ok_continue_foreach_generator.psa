@@ -1,0 +1,7 @@
+def items():
+    xs = [1, 2]
+    for x in xs:
+        if x != 1:
+            yield x
+
+g = items()

@@ -1,0 +1,6 @@
+xs = [1, 2]
+try:
+    for x in xs:
+        continue
+except ValueError:
+    pass

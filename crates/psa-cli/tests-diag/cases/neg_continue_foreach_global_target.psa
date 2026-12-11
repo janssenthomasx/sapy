@@ -1,0 +1,8 @@
+x = 0
+def f():
+    global x
+    xs = [1, 2]
+    for x in xs:
+        continue
+
+f()

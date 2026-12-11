@@ -1,0 +1,82 @@
+values = [1, 2, 3]
+for item in values:
+    if item == 2:
+        continue
+    print(item)
+else:
+    print(7)
+
+nums = [1, 2, 3]
+flags = [True, False, True]
+
+# An unconditional terminal continue advances rather than re-reading.
+for n in nums:
+    print(n)
+    continue
+else:
+    print(10)
+
+# A real break skips else even after a prior continue.
+for b in nums:
+    if b == 1:
+        continue
+    print(b)
+    break
+else:
+    print(999)
+print(20)
+
+# Both known static element types, and appends mutate the same list.
+for flag in flags:
+    if not flag:
+        continue
+    print(flag)
+else:
+    print(30)
+
+growing = [1, 2, 3]
+for tick in growing:
+    if tick == 2:
+        growing.append(4)
+        continue
+    print(tick)
+else:
+    print(40)
+
+# A nested loop's body continues its own loop, not its parent.
+for outer in nums:
+    for inner in nums:
+        if inner == 2:
+            continue
+        print(outer * 10 + inner)
+    else:
+        print(50 + outer)
+    if outer < 2:
+        continue
+    break
+else:
+    print(999)
+
+# A continue in the inner loop's else instead targets the outer loop.
+for outer_else in nums:
+    for unused in range(0):
+        print(999)
+    else:
+        if outer_else == 2:
+            continue
+        print(60 + outer_else)
+    print(70 + outer_else)
+else:
+    print(80)
+
+# Borrow a named list without copying it or giving up ownership.
+def read_values(data):
+    for value in data:
+        if value == 2:
+            continue
+        print(value)
+    else:
+        print(90)
+
+read_values(nums)
+print(len(nums))

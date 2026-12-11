@@ -54,6 +54,12 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093
   for the existing restriction on nested assignment expressions.
+  For-each `continue` tests pin P019 for unsupported syntax or a
+  transfer across a wrapper, E2083 for dynamic iterables, E2084
+  for exception or generator wrappers, and E2085 for invalid
+  loop-target or source-list binding/ownership. The legal twins
+  use supported named static lists or guard the body without a
+  control transfer.
 - `desugar_cases.txt`: the closure-conversion (desugar-stage)
   negatives — the E5077..E5081 parameter/scope rejections plus
   the E5082..E5086, E5088..E5090 closure-slice rejections

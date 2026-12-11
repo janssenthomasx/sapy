@@ -370,6 +370,16 @@ neg nondefault_after_default      PSA-P015       parse          1:12:found-token
 neg import_nested                 PSA-P017       parse          2:5:found-token
 neg loop_var_number               PSA-P018       parse          1:5:found-token
 neg continue_foreach              PSA-P019       parse          2:1:found-token
+neg continue_foreach_targets      PSA-P019       parse          2:1:found-token
+neg continue_foreach_cross_wrapper PSA-P019      parse          2:1:found-token
+neg continue_foreach_dynamic      PSA-E2083      emit           2:1:error
+neg continue_foreach_in_wrapper   PSA-E2084      emit           3:5:error
+neg continue_foreach_generator    PSA-E2084      emit           3:5:error
+neg continue_foreach_rebind       PSA-E2085      emit           2:1:error
+neg continue_foreach_delete       PSA-E2085      emit           2:1:error
+neg continue_foreach_move         PSA-E2085      emit           6:1:error
+neg continue_foreach_bound_target PSA-E2085      emit           3:1:error
+neg continue_foreach_global_target PSA-E2085     emit           5:5:error
 neg multi_target_range            PSA-P020       parse          1:1:found-token
 neg range_step                    PSA-P022       parse          2:23:found-token
 neg zero_for_range_step           PSA-P022       parse          1:23:found-token

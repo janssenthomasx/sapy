@@ -96,8 +96,17 @@ the unshadowed builtin `range`. A `break` skips that loop's `else`;
 exhaustion (including an empty range) runs it. A direct `continue`
 advances to the next iteration without suppressing `else`. The step
 argument is still unsupported for range values and comprehensions.
-A range-loop `continue` across `try` or `with`, and `continue` targeting
-a general for-each loop, remain outside the subset.
+A range-loop `continue` across `try` or `with` remains outside the subset.
+
+A direct `continue` is also supported in `for item in values:`
+when `values` is a named static int or bool list and `item` is one
+fresh local target. The private cursor advances before the body,
+and `continue` does not suppress the loop's `else`. An in-place
+append to the same list can be observed in later iterations, as
+before. Rebinding, deleting or moving the iterated binding is
+outside this form, as are dynamic iterables, computed iterable
+expressions, unpacking targets, generator bodies and exception
+wrappers. The existing scope/ownership rules for lists are unchanged.
 
 `if`, `elif` and `while` statements accept statically known integer
 conditions: zero is false and a nonzero integer is true. Bools and
