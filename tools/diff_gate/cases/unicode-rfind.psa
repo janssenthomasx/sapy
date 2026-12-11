@@ -1,0 +1,36 @@
+# Find returns the first match, while rfind returns the last.
+def last(s, needle):
+    return s.rfind(needle)
+
+print("é汉🙂é".find("é"))
+print(last("é汉🙂é", "é"))
+print(last("aé汉🙂Z", "Z"))
+print(last("é🙂x🙂", "🙂"))
+# Search uses code points, not graphemes or normalization.
+print(last("áxá", "́"))
+print(last("áxá", "á"))
+print(last("é🙂", ""))
+print(last("", ""))
+print(last("", "x"))
+print(last("é", "éé"))
+print(last("éabc", "missing"))
+print(last("xxbananana", "ana"))
+print(last("abc", "a"))
+print(last("abc", "c"))
+
+def receiver():
+    print("receiver")
+    return "🙂x🙂"
+
+def needle_value():
+    print("needle")
+    return "🙂"
+
+print(receiver().rfind(needle_value()))
+
+class CustomSearch:
+    def rfind(self, needle, default):
+        print(needle)
+        return default
+
+print(CustomSearch().rfind("custom", 42))

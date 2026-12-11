@@ -5875,8 +5875,8 @@ impl Emitter {
             "append", "extend", "insert", "pop", "remove", "clear", "copy", "index", "count",
             "reverse", "sort", "get", "keys", "values", "items", "setdefault", "update", "upper",
             "lower", "strip", "lstrip", "rstrip", "split", "join", "replace", "startswith",
-            "endswith", "find", "isdigit", "isalpha", "add", "discard", "union", "intersection",
-            "difference", "read", "readline", "write", "close",
+            "endswith", "find", "rfind", "isdigit", "isalpha", "add", "discard", "union",
+            "intersection", "difference", "read", "readline", "write", "close",
         ];
         if !BUILTIN_METHODS.contains(&method) {
             return Ok(None);
@@ -5885,6 +5885,15 @@ impl Emitter {
         if matches!(method, "read" | "readline" | "write" | "close") {
             self.used_file = true;
         }
+        // rfind may have a computed receiver. Store its value before argument
+        // preparation, which can emit and execute the needle expression.
+        let receiver = (method == "rfind").then(|| {
+            ctx.tmp += 1;
+            let tmp = format!("__psa_recv_{}", ctx.tmp);
+            ctx.line(&format!("let {} = {};", tmp, base_code));
+            tmp
+        });
+        let base_code = receiver.as_deref().unwrap_or(base_code);
         let ntmp = self.emit_str_temp(ctx, method, line)?;
         let codes = self.emit_dyn_args(ctx, args, line)?;
         let tmp = self.pack_dyn_args(ctx, &codes);
@@ -18942,6 +18951,27 @@ fn __psa_m_find(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
     let at = __psa_str_find_sub(v, p);
     if at < 0 { return __psa_box_int(-1); };
     return __psa_box_int(__psa_str_cp_of_byte(v, at));
+}
+
+fn __psa_m_rfind(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {
+    if v.tag == 8 { return __psa_call_value(__psa_getattr(v, name), args); };
+    if v.tag != 6 { panic(77069); };
+    // As with find(), this PSA method accepts only the needle.
+    __psa_m_argc(args, 1, 1);
+    let p = __psa_m_arg(args, 0);
+    if p.tag != 6 { panic(77075); };
+    let nn = __psa_str_bytes_len(p);
+    if nn == 0 { return __psa_box_int(__psa_str_len(v)); };
+    let at = __psa_str_bytes_len(v) - nn;
+    // Only inspect offsets where the whole needle fits. A valid nonempty
+    // UTF-8 needle cannot match starting at a continuation byte.
+    while at >= 0 {
+        if __psa_str_match_at(v, p, at) {
+            return __psa_box_int(__psa_str_cp_of_byte(v, at));
+        };
+        at = at - 1;
+    }
+    return __psa_box_int(-1);
 }
 
 fn __psa_m_isdigit(v: PsaVal, name: PsaVal, args: PsaVal) -> PsaVal {

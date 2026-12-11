@@ -64,10 +64,15 @@ base calls (Call of Attr) share the dispatch.
 - dict: get, keys, values, items (list of 2-tuples), pop,
   setdefault, update, clear, copy.
 - str: upper, lower, strip, lstrip, rstrip, split, join,
-  replace (optional count), startswith, endswith, find,
-  count, isdigit, isalpha. Case mapping and classification
-  are ASCII-only in v1 (bytes >= 0x80 pass through) -- a
-  registered partial, Unicode tables are a follow-up.
+  replace (optional count), startswith, endswith, find, rfind,
+  count, isdigit, isalpha. On valid UTF-8 strings, find and rfind
+  report code-point indices and return -1 if no match exists.
+  For an empty needle, find returns 0 and rfind returns the
+  string's code-point length. Both take exactly one positional
+  string needle; Python's optional start and end bounds are
+  not supported (arity refusal 77068). Case mapping and
+  classification are ASCII-only in v1 (bytes >= 0x80 pass
+  through) -- a registered partial, Unicode tables are a follow-up.
 - set: add, remove (missing -> 77076), discard, clear, copy,
   union, intersection, difference (any iterable argument).
 - Static (monomorphic) lists keep append only; the other
