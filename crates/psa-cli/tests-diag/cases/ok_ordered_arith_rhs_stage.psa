@@ -1,0 +1,7 @@
+def seen(n):
+    print(n)
+    return n
+
+first = seen(1)
+right = int(True) if True else 2
+a = first + right

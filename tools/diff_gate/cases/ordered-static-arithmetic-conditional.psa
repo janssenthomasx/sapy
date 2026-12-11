@@ -1,0 +1,34 @@
+def seen(n):
+    print(n)
+    return n
+
+def decide(marker, result):
+    print(marker)
+    return result
+
+def pair(first, second):
+    print(first)
+    print(second)
+
+def return_value(n):
+    return seen(n) + (seen(17) if n > 0 else seen(18))
+
+# Left value, then selector, then just the chosen branch.
+print(seen(7) + (seen(8) if True else seen(99)))
+print(seen(12) - (seen(99) if decide(51, False) else seen(3)))
+print(seen(-2) * (seen(4) if decide(52, True) else seen(99)))
+
+# Frames and surrounding expressions must not move the right setup ahead.
+pair(seen(2), seen(3) * (seen(4) if decide(53, True) else seen(99)))
+print(seen(5) + (seen(9) - (seen(99) if decide(54, False) else seen(6))))
+print(return_value(1))
+print(return_value(-1))
+if seen(20) + (seen(21) if decide(55, True) else seen(99)) > 0:
+    print(22)
+
+# Existing pure left and known i64-selector controls.
+a = 31
+print(a + (seen(32) if True else seen(99)))
+print(seen(33) + (seen(34) if seen(1) else seen(99)))
+lowest = -9223372036854775807 - 1
+print(seen(lowest) + (0 if True else seen(99)))

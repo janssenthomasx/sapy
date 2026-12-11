@@ -1,0 +1,10 @@
+def seen(n):
+    print(n)
+    return n
+
+def outer():
+    def inner():
+        return seen(1) + (3 if True else 2)
+    return inner()
+
+print(outer())

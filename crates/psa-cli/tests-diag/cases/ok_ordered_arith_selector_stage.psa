@@ -1,0 +1,6 @@
+def seen(n):
+    print(n)
+    return n
+
+flag = int(True)
+a = seen(1) + (2 if flag > 0 else 3)

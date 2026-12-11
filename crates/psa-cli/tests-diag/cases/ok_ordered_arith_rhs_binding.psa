@@ -1,0 +1,7 @@
+def seen(n):
+    print(n)
+    return n
+
+first = seen(1)
+bound = 2
+a = first - (bound if True else 3)

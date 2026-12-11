@@ -1,0 +1,12 @@
+def seen(n):
+    print(n)
+    return n
+
+def take(values):
+    owned = values
+    return len(owned)
+
+values = [2, 3]
+first = seen(1)
+right = take(values)
+a = first * right

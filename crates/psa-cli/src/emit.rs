@@ -42,6 +42,14 @@ enum ConditionSite {
     IfExpression,
 }
 
+#[derive(Clone, Copy)]
+enum ExprPlacement {
+    Ordinary,
+    /// An effectful int left operand must run before this whole RHS
+    /// conditional, not after its legacy statement-level setup.
+    I64ArithmeticRhs,
+}
+
 /// Keep the legacy while-test restrictions unless the test itself is a
 /// conditional expression that can be lowered inline without setup.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9772,18 +9780,18 @@ impl Emitter {
         }
     }
 
-    /// Proof for a plain, known-scalar print operand. Some(true)
-    /// means it contains an ordinary direct call that can have effects;
-    /// Some(false) keeps the historic pure println path. We do not
-    /// move statement setup, closure preludes, or dynamic/owned inputs.
-    fn direct_scalar_print_operand(&self, ctx: &Ctx, e: &Expr) -> Option<bool> {
+    /// Proof for a plain scalar operand. Some(true) means it contains
+    /// an ordinary direct call that can have effects; Some(false)
+    /// keeps the existing pure path. None is outside the direct,
+    /// non-owning scalar shape and needs separate ordering proof.
+    fn direct_scalar_operand_may_call(&self, ctx: &Ctx, e: &Expr) -> Option<bool> {
         match e {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) => Some(false),
             Expr::Name(n, _) if ctx.lookup(n).is_some_and(|t| t.is_scalar()) => Some(false),
-            Expr::Unary(_, value) => self.direct_scalar_print_operand(ctx, value),
+            Expr::Unary(_, value) => self.direct_scalar_operand_may_call(ctx, value),
             Expr::Bin { left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right, hoisted_setup: false } => {
-                let left = self.direct_scalar_print_operand(ctx, left)?;
-                let right = self.direct_scalar_print_operand(ctx, right)?;
+                let left = self.direct_scalar_operand_may_call(ctx, left)?;
+                let right = self.direct_scalar_operand_may_call(ctx, right)?;
                 Some(left || right)
             }
             Expr::Call(callee, args, kwargs, _) if kwargs.is_empty() => {
@@ -9802,7 +9810,7 @@ impl Emitter {
                 }
                 let mut effectful_args = false;
                 for arg in args {
-                    effectful_args |= self.direct_scalar_print_operand(ctx, arg)?;
+                    effectful_args |= self.direct_scalar_operand_may_call(ctx, arg)?;
                 }
                 // Only a total literal/parameter return is proved
                 // pure here. Other functions may have side effects.
@@ -9833,7 +9841,7 @@ impl Emitter {
         }
         let mut effectful = false;
         for e in values.filter(|e| !matches!(e, Expr::Str(_))) {
-            match self.direct_scalar_print_operand(ctx, e) {
+            match self.direct_scalar_operand_may_call(ctx, e) {
                 Some(has_call) => effectful |= has_call,
                 None => return false,
             }
@@ -11394,6 +11402,16 @@ impl Emitter {
     }
 
     fn emit_expr(&mut self, ctx: &mut Ctx, e: &Expr, line: u32) -> Result<(String, Ty), Diagnostic> {
+        self.emit_expr_at(ctx, e, line, ExprPlacement::Ordinary)
+    }
+
+    fn emit_expr_at(
+        &mut self,
+        ctx: &mut Ctx,
+        e: &Expr,
+        line: u32,
+        placement: ExprPlacement,
+    ) -> Result<(String, Ty), Diagnostic> {
         // P1 source map: lines materialised while evaluating this
         // expression (temps) anchor to the expression's psa line
         // (kind Expr). `line == 0` means a synthetic expression
@@ -11412,7 +11430,7 @@ impl Emitter {
             }
             ctx.set_anchor(anchor, SegKind::Expr, precision, None);
         }
-        let r = self.emit_expr_inner(ctx, e, line).and_then(|value| {
+        let r = self.emit_expr_inner(ctx, e, line, placement).and_then(|value| {
             let hoisted_setup = matches!(e, Expr::Bin { hoisted_setup: true, .. }
                 | Expr::IfExp { hoisted_setup: true, .. });
             ctx.check_int_logic_site(logic_site, hoisted_setup, line)?;
@@ -11422,7 +11440,13 @@ impl Emitter {
         r
     }
 
-    fn emit_expr_inner(&mut self, ctx: &mut Ctx, e: &Expr, line: u32) -> Result<(String, Ty), Diagnostic> {
+    fn emit_expr_inner(
+        &mut self,
+        ctx: &mut Ctx,
+        e: &Expr,
+        line: u32,
+        placement: ExprPlacement,
+    ) -> Result<(String, Ty), Diagnostic> {
         match e {
             Expr::Int(v) => Ok((v.to_string(), Ty::Int)),
             Expr::BigInt(d) => {
@@ -15516,8 +15540,22 @@ impl Emitter {
                     }
                     return self.emit_dyn_logic(ctx, lc, lt, *op, rc, rt, r_lines, line);
                 }
+                let check_rhs_order = (matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && matches!(&**r, Expr::IfExp { .. })
+                    && ctx.while_condition == WhileCondition::Outside
+                    && !self.program_exc && ctx.gen_chan.is_none())
+                    .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let (mut lc, mut lt) = self.emit_expr(ctx, l, line)?;
-                let (mut rc, mut rt) = self.emit_expr(ctx, r, line)?;
+                let inline_rhs = check_rhs_order.is_some_and(|(site, vars)| {
+                    lt == Ty::Int && ctx.out.text.len() == site.output
+                        && ctx.prologue.text.len() == site.prologue && ctx.vars == vars
+                        && self.direct_scalar_operand_may_call(ctx, l) == Some(true)
+                });
+                let (mut rc, mut rt) = if inline_rhs {
+                    self.emit_expr_at(ctx, r, line, ExprPlacement::I64ArithmeticRhs)?
+                } else {
+                    self.emit_expr(ctx, r, line)?
+                };
                 // A string literal beside a dynamic operand becomes
                 // a dynamic string temp (D2 slice C).
                 if lt == Ty::Str && rt == Ty::Dyn {
@@ -15651,6 +15689,10 @@ impl Emitter {
                     return Ok((format!("(if ({test}) != 0i64 {{ {} }} else {{ {} }})", typed(tc), typed(ec)), tt));
                 }
                 let cc = self.condition_code(ctx, cond, line, ConditionSite::IfExpression, test, test_ty, sizes.0)?;
+                let ordered_i64_candidate = matches!(placement, ExprPlacement::I64ArithmeticRhs)
+                    && test_ty == Ty::Bool;
+                let selector_inline = ordered_i64_candidate && ctx.out.text.len() == sizes.0
+                    && ctx.prologue.text.len() == sizes.1 && ctx.vars == vars;
                 // Emit each branch into a scratch buffer so any lines a
                 // nested if-expression produces land *inside* the branch
                 // block, not before the whole expression.
@@ -15659,11 +15701,34 @@ impl Emitter {
                 let then_res = self.emit_expr(ctx, then, line);
                 let mut then_lines = std::mem::replace(&mut ctx.out, saved_out);
                 let (tc, tt) = then_res?;
+                let then_inline = ordered_i64_candidate && then_lines.text.is_empty()
+                    && ctx.prologue.text.len() == sizes.1 && ctx.vars == vars;
                 let saved_out = std::mem::take(&mut ctx.out);
                 let els_res = self.emit_expr(ctx, els, line);
                 let mut els_lines = std::mem::replace(&mut ctx.out, saved_out);
                 ctx.indent -= 1;
                 let (ec, et) = els_res?;
+                if ordered_i64_candidate && tt == Ty::Int && et == Ty::Int {
+                    let plain = |e: &Expr| self.direct_scalar_operand_may_call(ctx, e).is_some();
+                    let selector_shape = plain(cond) || matches!(&**cond,
+                        Expr::Bin {
+                            left, op: BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq
+                                | BinOp::Gt | BinOp::GtEq,
+                            right, hoisted_setup: false,
+                        } if plain(left) && plain(right));
+                    if *hoisted_setup || !selector_inline || !selector_shape
+                        || !then_inline || !els_lines.text.is_empty()
+                        || ctx.prologue.text.len() != sizes.1 || ctx.vars != vars
+                        || !plain(then) || !plain(els)
+                    {
+                        return Err(eerr_ctx(ctx, line,
+                            "integer arithmetic with an effectful left operand requires an inline right conditional"));
+                    }
+                    // Don't emit a separate let/if before the caller.
+                    // The checked arithmetic call now evaluates its
+                    // left value, then this lazy right value, in place.
+                    return Ok((format!("(if {cc} {{ ({tc}) as i64 }} else {{ ({ec}) as i64 }})"), Ty::Int));
+                }
                 if tt.is_list() || et.is_list() {
                     return Err(eerr_ctx(ctx, 
                         line,

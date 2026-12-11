@@ -1,0 +1,5 @@
+def seen(n):
+    print(n)
+    return n
+
+a = seen(1) - ((bound := 2) if True else 3)

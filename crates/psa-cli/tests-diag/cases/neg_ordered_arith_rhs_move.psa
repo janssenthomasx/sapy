@@ -1,0 +1,10 @@
+def seen(n):
+    print(n)
+    return n
+
+def take(values):
+    owned = values
+    return len(owned)
+
+values = [2, 3]
+a = seen(1) * (take(values) if True else 2)

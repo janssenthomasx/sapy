@@ -66,6 +66,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   setup (including closure hoists and staged siblings), bindings,
   ownership moves, exception-enabled or generator contexts, and
   embedding the new form directly in multi-argument or formatted print.
+  E2091 covers a known i64 arithmetic RHS with a bool conditional
+  whose selector/branches cannot be kept inline. The contrast cases
+  cover staged conversions, bindings, captured setup and ownership
+  movement; the separately evaluated legal operands preserve order.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

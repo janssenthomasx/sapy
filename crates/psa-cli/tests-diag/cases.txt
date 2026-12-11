@@ -195,6 +195,11 @@ neg int_logic_format_print       PSA-E2090        emit           1:1:error
 neg int_logic_multi_print        PSA-E2090        emit           1:1:error
 neg int_logic_surrounding_list   PSA-E2090        emit           1:1:error
 neg int_logic_surrounding_capture PSA-E2090        emit           4:9:error
+neg ordered_arith_rhs_stage        PSA-E2091        emit           5:1:error
+neg ordered_arith_selector_stage   PSA-E2091        emit           5:1:error
+neg ordered_arith_rhs_binding      PSA-E2091        emit           5:1:error
+neg ordered_arith_rhs_move         PSA-E2091        emit           10:1:error
+neg ordered_arith_rhs_capture      PSA-E2091        emit           8:9:error
 neg eq_mixed_types               PSA-E2060        emit           1:1:error
 neg order_str                    PSA-E2061        emit           1:1:error
 neg add_list_operands            PSA-E2062        emit           3:1:error

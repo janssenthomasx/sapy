@@ -1,0 +1,11 @@
+def seen(n):
+    print(n)
+    return n
+
+def outer():
+    values = {0: 3}
+    def inner():
+        return seen(1) + (len(values.keys()) if True else 2)
+    return inner()
+
+print(outer())
