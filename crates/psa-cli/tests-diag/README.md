@@ -70,6 +70,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   whose selector/branches cannot be kept inline. The contrast cases
   cover staged conversions, bindings, captured setup and ownership
   movement; the separately evaluated legal operands preserve order.
+  The direct positional bool projection checks the proved i64 formals
+  and expected result after normal inference as well. E6014 is a
+  compiler-invariant failure, not a new refusal for an ordinary source
+  outside the closed-return proof.
   The whole-test scalar `while` conditional cases preserve E5067
   for unsupported selector/branch types, setup, ownership moves,
   exception wrappers and embedded-only conditionals, plus E5093

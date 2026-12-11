@@ -11,6 +11,7 @@ use crate::srcmap::{
     sha256_hex, EmittedChunk, NameBinding, Origin, Precision, SegKind, SegMeta, SourceEntry,
     SourceMap, SegmentWriter, SRC_MAIN,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -50,7 +51,12 @@ enum ExprPlacement<'a> {
     I64ArithmeticRhs,
     /// Keep an unshadowed bool conversion at its source argument
     /// position, provided this remains an all-i64 direct signature.
-    I64PositionalArgument { callee: &'a str, arity: usize },
+    I64PositionalArgument {
+        callee: &'a str,
+        arity: usize,
+        expected_return: Ty,
+        projected_return: &'a Cell<Option<Ty>>,
+    },
 }
 
 /// Keep the legacy while-test restrictions unless the test itself is a
@@ -77,6 +83,20 @@ fn int_text_white_space(c: char) -> bool {
 // Evaluate the bool once at the value site, without a statement temp.
 fn static_bool_as_i64(code: &str) -> String {
     format!("(if ({code}) {{ 1i64 }} else {{ 0i64 }})")
+}
+
+// With every formal known i64, this expression has type i64. This
+// neither interprets the body nor folds its checked arithmetic.
+fn closed_positional_i64_return(e: &Expr, def: &Func) -> bool {
+    match e {
+        Expr::Int(_) => true,
+        Expr::Name(name, _) => def.params.iter().any(|(p, _)| p == name),
+        Expr::Unary(UnOp::Neg, value) => closed_positional_i64_return(value, def),
+        Expr::Bin {
+            left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right, hoisted_setup: false,
+        } => closed_positional_i64_return(left, def) && closed_positional_i64_return(right, def),
+        _ => false,
+    }
 }
 
 /// N-1 std-object kinds (GAP-net.md N-1 / BATCH-WIRING R2):
@@ -5710,14 +5730,19 @@ impl Emitter {
                                 && ctx.prologue.text.len() == site.prologue && ctx.vars == vars
                                 && self.direct_scalar_operand_may_call(ctx, &args[0]) == Some(true)
                                 && match placement {
-                                    ExprPlacement::I64PositionalArgument { callee, arity } =>
-                                        self.i64_positional_signature(callee, arity),
+                                    ExprPlacement::I64PositionalArgument { callee, arity, expected_return, .. } =>
+                                        self.i64_positional_return(callee, arity) == Some(expected_return),
                                     _ => true,
                                 }
                         }) {
                             // The bool source stays after earlier operands.
                             // Its emission can discover a callee signature,
                             // so recheck the direct positional pin above.
+                            if let ExprPlacement::I64PositionalArgument {
+                                expected_return, projected_return, ..
+                            } = placement {
+                                projected_return.set(Some(expected_return));
+                            }
                             return Ok(Some((static_bool_as_i64(&c), Ty::Int)));
                         }
                         ctx.tmp += 1;
@@ -9814,22 +9839,33 @@ impl Emitter {
                     && ctx.lookup(name).is_none() && !self.defs.contains_key(name)))
     }
 
-    fn i64_positional_signature(&self, name: &str, arity: usize) -> bool {
+    fn i64_positional_return(&self, name: &str, arity: usize) -> Option<Ty> {
         if self.in_progress.iter().any(|n| n == name) {
-            return false;
+            return None;
         }
         if let Some(sig) = self.sigs.get(name) {
-            return sig.params.len() == arity && sig.params.iter().all(|t| *t == Ty::Int)
-                && sig.ret.is_some_and(|t| t.is_scalar() || t == Ty::Void);
+            if sig.params.len() != arity || sig.params.iter().any(|t| *t != Ty::Int) {
+                return None;
+            }
+            return sig.ret.filter(|t| t.is_scalar() || *t == Ty::Void);
         }
-        // The first direct call pins its formals to the actuals.
-        // Until a return type is known, only admit flat procedures
-        // that cannot return a value or contain a hidden return.
-        self.defs.get(name).is_some_and(|def| {
-            !def.is_async && def.params.len() == arity
-                && def.body.iter().all(|s| matches!(s,
-                    Stmt::ExprStmt { .. } | Stmt::Pass { .. } | Stmt::Return { value: None, .. }))
-        })
+        // The first direct call pins its formals to the actuals. A
+        // flat procedure or a single closed i64 return is enough
+        // evidence, but we don't pre-pin or loosen normal inference.
+        let def = self.defs.get(name)?;
+        if def.is_async || def.params.len() != arity {
+            return None;
+        }
+        if def.body.iter().all(|s| matches!(s,
+            Stmt::ExprStmt { .. } | Stmt::Pass { .. } | Stmt::Return { value: None, .. }))
+        {
+            return Some(Ty::Void);
+        }
+        match def.body.as_slice() {
+            [Stmt::Return { value: Some(value), .. }] if closed_positional_i64_return(value, def) =>
+                Some(Ty::Int),
+            _ => None,
+        }
     }
 
     /// Proof for a plain scalar operand. Some(true) means it contains
@@ -15318,21 +15354,15 @@ impl Emitter {
                 }
                 let mut arg_codes = vec![String::new(); args.len()];
                 let mut arg_tys = vec![Ty::Void; args.len()];
+                let projected_return = Cell::new(None);
                 let evaluated = (|| -> Result<(), Diagnostic> {
                     for (eval_index, ai) in eval_slots.into_iter().enumerate() {
                         let a = &args[ai];
-                        // Pack *args/**kwargs as dynamic container slots;
-                        // a string literal also pins its parameter Dyn.
-                        let (mut c, t) = if Some(ai) == vararg_slot || Some(ai) == kwarg_slot {
-                            (self.emit_container_temp(ctx, a, line)?, Ty::Dyn)
-                        } else if let Expr::Str(s) = a {
-                            (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
-                        } else if positional_order.as_ref().is_some_and(|(site, vars)| {
-                            ai > 0 && self.is_direct_builtin_int(ctx, a)
+                        let expected_return = positional_order.as_ref().and_then(|(site, vars)| {
+                            if ai > 0 && self.is_direct_builtin_int(ctx, a)
                                 && ctx.out.text.len() == site.output
                                 && ctx.prologue.text.len() == site.prologue && ctx.vars == *vars
                                 && arg_tys[..ai].iter().all(|t| *t == Ty::Int)
-                                && self.i64_positional_signature(&fname, args.len())
                                 && args[..ai].iter().try_fold(false, |has_call, earlier| {
                                     self.direct_scalar_operand_may_call(ctx, earlier)
                                         .map(|called| has_call || called)
@@ -15342,9 +15372,22 @@ impl Emitter {
                                 && args[ai + 1..].iter().all(|later|
                                     matches!(later, Expr::Int(_))
                                         || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int)))
-                        }) {
+                            {
+                                self.i64_positional_return(&fname, args.len())
+                            } else {
+                                None
+                            }
+                        });
+                        // Pack *args/**kwargs as dynamic container slots;
+                        // a string literal also pins its parameter Dyn.
+                        let (mut c, t) = if Some(ai) == vararg_slot || Some(ai) == kwarg_slot {
+                            (self.emit_container_temp(ctx, a, line)?, Ty::Dyn)
+                        } else if let Expr::Str(s) = a {
+                            (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
+                        } else if let Some(expected_return) = expected_return {
                             self.emit_expr_at(ctx, a, line, ExprPlacement::I64PositionalArgument {
-                                callee: &fname, arity: args.len(),
+                                callee: &fname, arity: args.len(), expected_return,
+                                projected_return: &projected_return,
                             })?
                         } else {
                             self.emit_expr(ctx, a, line)?
@@ -15379,6 +15422,13 @@ impl Emitter {
                     &arg_tys,
                     expr_span_start(&callee).unwrap_or_else(|| SourceAnchor::at(line, 0, None)),
                 )?;
+                if projected_return.get().is_some_and(|expected| {
+                    sig.ret != Some(expected) || sig.params != arg_tys
+                        || arg_tys.iter().any(|t| *t != Ty::Int)
+                }) {
+                    return Err(eerr_ctx(ctx, line,
+                        "internal error: positional i64 projection disagrees with the inferred signature"));
+                }
                 let ret = sig.ret.unwrap_or(Ty::Void);
                 // Static/dynamic boundary (design s3): a dynamic
                 // parameter takes any D1 scalar, boxed here; a scalar

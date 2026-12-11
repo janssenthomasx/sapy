@@ -1,0 +1,52 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b):
+    return a + b
+
+def difference(a, b):
+    return a - b
+
+def combination(a, b):
+    return -(a * 2 - b * (3 + 2))
+
+def second(a, b):
+    return b
+
+def constant(a, b):
+    return -6
+
+# Each function is first encountered at this call site.
+print(total(seen(7), int(flag(8))))
+print(difference(seen(9), int(flag(-1))))
+print(combination(seen(4), int(flag(5))))
+print(second(seen(10), int(flag(0))))
+print(constant(seen(11), int(flag(12))))
+
+def checked_during_source(a, b):
+    return a + b
+
+def flag_with_call(n):
+    print(n)
+    amount = checked_during_source(2, 3)
+    print(amount)
+    return n > 0
+
+# The Bool source discovers the same i64 signature before this
+# outer direct call finishes its normal argument inference.
+print(checked_during_source(seen(14), int(flag_with_call(15))))
+
+def full_default(a, b, c=9):
+    return a + b + c
+
+print(full_default(seen(19), int(flag(20)), 21))
+
+def not_run(a, b):
+    return a - b
+
+print(False and not_run(seen(99), int(flag(98))) > 0)
