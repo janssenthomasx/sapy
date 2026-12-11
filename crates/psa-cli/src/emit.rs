@@ -85,6 +85,11 @@ fn static_bool_as_i64(code: &str) -> String {
     format!("(if ({code}) {{ 1i64 }} else {{ 0i64 }})")
 }
 
+fn flat_void_body(body: &[Stmt]) -> bool {
+    body.iter().all(|s| matches!(s,
+        Stmt::ExprStmt { .. } | Stmt::Pass { .. } | Stmt::Return { value: None, .. }))
+}
+
 // With every formal known i64, this expression has type i64. This
 // neither interprets the body nor folds its checked arithmetic.
 fn closed_positional_i64_return(e: &Expr, def: &Func) -> bool {
@@ -9856,9 +9861,7 @@ impl Emitter {
         if def.is_async || def.params.len() != arity {
             return None;
         }
-        if def.body.iter().all(|s| matches!(s,
-            Stmt::ExprStmt { .. } | Stmt::Pass { .. } | Stmt::Return { value: None, .. }))
-        {
+        if flat_void_body(&def.body) {
             return Some(Ty::Void);
         }
         match def.body.as_slice() {
@@ -9965,6 +9968,31 @@ impl Emitter {
         ctx.line("}");
     }
 
+    /// Only use implicit None for a verified ordinary direct procedure
+    /// as the sole argument of the builtin print. This is not a value
+    /// conversion for other void sites or for an unknown callable.
+    fn direct_void_print_operand(&self, ctx: &Ctx, e: &Expr) -> bool {
+        if self.program_exc || ctx.gen_chan.is_some() || ctx.ordered_args.is_some()
+            || ctx.lookup("print").is_some() || self.defs.contains_key("print")
+        {
+            return false;
+        }
+        let Expr::Call(callee, args, kwargs, _) = e else { return false; };
+        let Expr::Name(name, _) = &**callee else { return false; };
+        if !kwargs.is_empty() || ctx.lookup(name).is_some()
+            || self.in_progress.iter().any(|n| n == name)
+        {
+            return false;
+        }
+        self.defs.get(name).is_some_and(|def| {
+            !def.is_async && def.vararg.is_none() && def.kwarg.is_none()
+                && def.params.len() == args.len() && flat_void_body(&def.body)
+        }) && self.sigs.get(name).is_some_and(|sig| {
+            sig.ret == Some(Ty::Void) && sig.params.len() == args.len()
+                && sig.params.iter().all(Ty::is_scalar)
+        }) && args.iter().all(|a| self.direct_scalar_operand_may_call(ctx, a).is_some())
+    }
+
     fn emit_print(&mut self, ctx: &mut Ctx, args: &[Expr], line: u32) -> Result<(), Diagnostic> {
         if args.is_empty() {
             ctx.line("println(\"\");");
@@ -9980,6 +10008,13 @@ impl Emitter {
         // Single bool argument: Python prints True/False.
         if args.len() == 1 {
             let (code, ty) = self.emit_expr(ctx, &args[0], line)?;
+            if ty == Ty::Void && self.direct_void_print_operand(ctx, &args[0]) {
+                // The procedure's dummy i32 return is an ABI detail.
+                // Execute the call once, then print Python's result.
+                ctx.line(&format!("{};", code));
+                ctx.line("println(\"None\");");
+                return Ok(());
+            }
             if ty == Ty::Dyn {
                 self.used_dyn = true;
                 ctx.line(&format!("__psa_print_dyn({});", code));

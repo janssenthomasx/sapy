@@ -1,0 +1,3 @@
+def note():
+    print("body")
+print(note())

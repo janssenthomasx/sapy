@@ -1,0 +1,33 @@
+def seen(n):
+    print(n)
+    return n
+
+def print_number(n):
+    print(n)
+
+def bare():
+    print("bare")
+    return
+
+def silent():
+    pass
+
+def zero():
+    return 0
+
+def explicit_none():
+    return None
+
+# Argument then procedure body then the observed Python result.
+print(print_number(seen(4)))
+print(bare())
+print(silent())
+
+# Distinguish the dummy ABI return from a real value.
+print(zero())
+print(explicit_none())
+
+# Ordinary calls still discard their result and do not print None.
+print_number(seen(6))
+bare()
+print("done")
