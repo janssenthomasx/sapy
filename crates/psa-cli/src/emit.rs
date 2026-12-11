@@ -15689,11 +15689,17 @@ impl Emitter {
                         eval_slots.push(i);
                     }
                 }
+                // In a fixed positional call, the binder only fills
+                // slots after the supplied prefix from the declaration.
+                // An omitted i64 literal has no source evaluation to
+                // order, so it need not block the existing projection.
+                let omitted_i64_defaults = supplied_positional < args.len()
+                    && args[supplied_positional..].iter().all(|default| matches!(default, Expr::Int(_)));
                 let positional_order = (fixed && !ordered && kwargs.is_empty()
-                    && supplied_positional == args.len()
+                    && (supplied_positional == args.len() || omitted_i64_defaults)
                     && ctx.while_condition == WhileCondition::Outside
                     && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
-                    && args.iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a)))
+                    && args[..supplied_positional].iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a)))
                     .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let saved_out = ordered.then(|| std::mem::take(&mut ctx.out));
                 let root_capture = ordered && ctx.ordered_args.is_none();
@@ -15722,6 +15728,7 @@ impl Emitter {
                                         || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int)))
                             {
                                 self.i64_positional_return(&fname, args.len())
+                                    .filter(|ret| !omitted_i64_defaults || *ret == Ty::Int)
                             } else {
                                 None
                             }

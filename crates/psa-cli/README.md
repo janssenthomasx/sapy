@@ -232,6 +232,13 @@ ordinary type inference still verifies the all-i64 signature.
 This proof does not cover other prefixes, bindings, defaulted
 parameters, or dynamic calls.
 
+The direct positional i64 path also keeps a later
+`int(bool_expression)` in order when a fixed call merely omits
+trailing i64 literal defaults and has a proved i64 result. Those
+defaults are inert: binding and normal signature inference are
+unchanged. It does not expand the literal-print-prefix proof or
+change the handling of keywords and non-integer defaults.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it

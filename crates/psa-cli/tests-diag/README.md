@@ -74,6 +74,9 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   and expected result after normal inference as well. E6014 is a
   compiler-invariant failure, not a new refusal for an ordinary source
   outside the closed-return proof.
+  Trailing omitted i64 literals do not block that proof. The default
+  contrasts preserve nonliteral, wrong positional count, missing or
+  duplicate argument, and incompatible inferred signature diagnostics.
   Standalone primitive annotations are metadata-only within a closed
   direct program. P071 pins forward, quoted, union and effectful
   annotation expressions; P072 pins rebinding, import, nested scope,

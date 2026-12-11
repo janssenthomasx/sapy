@@ -1,0 +1,23 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b, c=9, d=3):
+    return (a + b) * c + d
+
+def weighted(a, b, choose, scale=2, bias=1):
+    return (a - b + choose) * scale + bias
+
+# Both defaults omitted; a false conversion must not move before seen.
+print(total(seen(4), int(flag(-2))))
+# Omit only the last default, then supply both explicitly.
+print(total(seen(5), int(flag(3)), 2))
+print(total(seen(6), int(flag(4)), 4, 1))
+# The keyword route still follows its own source order, even with defaults.
+print(total(b=int(flag(5)), a=seen(7)))
+# A fresh signature with two earlier effects and a pair of omitted slots.
+print(weighted(seen(8), seen(3), int(flag(-9))))
