@@ -1,0 +1,16 @@
+def inspect_flag(flags, wanted):
+    if wanted in flags:
+        print(1)
+    else:
+        print(0)
+    if wanted not in flags:
+        print(7)
+    return len(flags)
+
+flags = [False, True, False]
+print(inspect_flag(flags, True))
+flags[1] = False
+print(inspect_flag(flags, True))
+empty = flags[1:1]
+print(inspect_flag(empty, False))
+print(flags[1])

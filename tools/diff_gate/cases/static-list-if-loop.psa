@@ -1,0 +1,8 @@
+values = [2, 3]
+for k in range(4):
+    if k in values:
+        print(10 + k)
+    else:
+        print(20 + k)
+    values[0] = k
+print(values[0])

@@ -46,7 +46,7 @@ enum ConditionSite {
 #[derive(Clone, Copy)]
 enum ExprPlacement<'a> {
     Ordinary,
-    /// Whole sole print argument or direct Bool assignment RHS.
+    /// A whole print operand, direct Bool assignment RHS or if/elif test.
     DirectMembership,
     /// An effectful int left operand must run before the whole
     /// conditional or bool conversion on the right.
@@ -7324,7 +7324,23 @@ impl Emitter {
         site: ConditionSite,
     ) -> Result<String, Diagnostic> {
         let setup_start = ctx.out.text.len();
-        let (code, ty) = self.emit_expr(ctx, expr, line)?;
+        // Only the complete source-level if/elif test may consume the
+        // existing borrowed, same-kind scalar membership probe. The probe
+        // remains inside that arm; do not stage an elif before its else.
+        // While, match guards, comprehensions and nested terms keep their
+        // original placement and diagnostics.
+        let placement = if matches!(&site, ConditionSite::If)
+            && !ctx.diag_anchor.is_synthetic() && ctx.diag_anchor.col > 0
+            && ctx.ordered_args.is_none() && ctx.while_condition == WhileCondition::Outside
+            && matches!(expr, Expr::Bin {
+                op: BinOp::In | BinOp::NotIn, hoisted_setup: false, ..
+            })
+        {
+            ExprPlacement::DirectMembership
+        } else {
+            ExprPlacement::Ordinary
+        };
+        let (code, ty) = self.emit_expr_at(ctx, expr, line, placement)?;
         self.condition_code(ctx, expr, line, site, code, ty, setup_start)
     }
 
@@ -23781,6 +23797,32 @@ mod static_list_member_tests {
                 "xs = [1, 2]\nx = 0\nx = 1 in xs\n",
                 "xs = [1, 2]\nif True:\n    x = 1 in xs\n",
                 "xs = [True, False]\nx = True\ndel x\nx = x in xs\n",
+            ] {
+                assert!(emit(src).is_err(), "{src}");
+            }
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn direct_if_membership_stays_at_the_branch_site() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let emit = |src: &str| {
+                let tokens = crate::lexer::lex(src).unwrap();
+                let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+                emit_program(&program).map(|output| output.0)
+            };
+            let code = emit("xs = [2, 4]\nif 1 in xs:\n    print(1)\nelif 4 not in xs:\n    print(2)\n").unwrap();
+            assert_eq!(code.matches("] == __psa_member_value_").count(), 2);
+            assert!(code.contains("if (if true { let __psa_member_value_"));
+            assert!(code.contains("else if !(if true { let __psa_member_value_"));
+            assert!(!code.contains("__psa_dyn_contains("));
+            for src in [
+                "xs = [1, 2]\nif True in xs:\n    print(1)\n",
+                "xs = [False, True]\nif 1 not in xs:\n    print(1)\n",
+                "xs = [1, 2]\nif 1 + 1 in xs:\n    print(1)\n",
+                "xs = [1, 2]\nif not (1 in xs):\n    print(1)\n",
+                "xs = [1, 2]\nwhile 1 in xs:\n    break\n",
+                "xs = [1, 2]\nys = xs\nif 1 in xs:\n    print(1)\n",
             ] {
                 assert!(emit(src).is_err(), "{src}");
             }

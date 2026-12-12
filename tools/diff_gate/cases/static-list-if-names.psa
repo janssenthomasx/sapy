@@ -1,0 +1,9 @@
+__psa_member_hit_1 = True
+__psa_member_index_2 = 7
+__psa_member_value_3 = 12
+xs = [7, 11]
+if __psa_member_index_2 in xs:
+    print(__psa_member_value_3)
+if __psa_member_value_3 not in xs:
+    print(__psa_member_index_2)
+print(__psa_member_hit_1)

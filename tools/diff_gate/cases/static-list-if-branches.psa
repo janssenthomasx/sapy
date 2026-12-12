@@ -1,0 +1,30 @@
+def seen(value):
+    print(value)
+    return value
+
+xs = [2, 4, 6]
+key = seen(2)
+if key in xs:
+    print(11)
+elif seen(12):
+    print(13)
+else:
+    print(14)
+xs[0] = 1
+if key in xs:
+    print(21)
+elif 6 in xs:
+    print(22)
+else:
+    print(23)
+if 6 not in xs:
+    print(31)
+elif key not in xs:
+    print(32)
+if 4 not in xs:
+    print(41)
+elif key in xs:
+    print(42)
+else:
+    print(43)
+print(xs[0])

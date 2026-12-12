@@ -5738,5 +5738,355 @@
       }
     ],
     "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-if-archived",
+    "source": "cases/static-list-if-archived.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-if-branches",
+    "source": "cases/static-list-if-branches.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-if-borrow",
+    "source": "cases/static-list-if-borrow.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-if-loop",
+    "source": "cases/static-list-if-loop.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-if-names",
+    "source": "cases/static-list-if-names.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
   }
 ]
