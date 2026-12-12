@@ -1,0 +1,12 @@
+flags = [True, True]
+print(True in flags)
+print(False in flags)
+print(False not in flags)
+flags[1] = False
+needle = False
+print(needle in flags)
+print(needle not in flags)
+empty = flags[1:1]
+print(False in empty)
+print(True not in empty)
+print(flags[1])

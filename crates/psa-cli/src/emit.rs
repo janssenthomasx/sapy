@@ -46,6 +46,8 @@ enum ConditionSite {
 #[derive(Clone, Copy)]
 enum ExprPlacement<'a> {
     Ordinary,
+    /// Only the entire sole argument of a direct print statement.
+    PrintedValue,
     /// An effectful int left operand must run before the whole
     /// conditional or bool conversion on the right.
     I64ArithmeticRhs,
@@ -10431,7 +10433,7 @@ impl Emitter {
         }
         // Single bool argument: Python prints True/False.
         if args.len() == 1 {
-            let (code, ty) = self.emit_expr(ctx, &args[0], line)?;
+            let (code, ty) = self.emit_expr_at(ctx, &args[0], line, ExprPlacement::PrintedValue)?;
             if ty == Ty::Void && self.direct_void_print_operand(ctx, &args[0]) {
                 // The procedure's dummy i32 return is an ABI detail.
                 // Execute the call once, then print Python's result.
@@ -16184,6 +16186,20 @@ impl Emitter {
                 } else {
                     self.emit_expr(ctx, r, line)?
                 };
+                // Both ordinary reads have already passed the usual name,
+                // lifetime and move checks. Do not box a static vector or
+                // infer cross-kind equality (notably bool versus int).
+                if matches!(placement, ExprPlacement::PrintedValue)
+                    && matches!(op, BinOp::In | BinOp::NotIn)
+                    && !*hoisted_setup && !self.program_exc && ctx.gen_chan.is_none()
+                    && ctx.lookup("print").is_none() && !self.defs.contains_key("print")
+                    && matches!(&**l, Expr::Int(_) | Expr::Bool(_) | Expr::Name(..))
+                    && matches!(&**r, Expr::Name(..))
+                    && matches!((lt, rt), (Ty::Int, Ty::ListInt) | (Ty::Bool, Ty::ListBool))
+                {
+                    let code = self.static_member_test(ctx, &lc, lt, &rc, *op == BinOp::NotIn);
+                    return Ok((code, Ty::Bool));
+                }
                 // A string literal beside a dynamic operand becomes
                 // a dynamic string temp (D2 slice C).
                 if lt == Ty::Str && rt == Ty::Dyn {
@@ -16780,6 +16796,32 @@ impl Emitter {
         }
         code.push_str(&format!("{ok} }} else {{ false }})"));
         Ok((code, Ty::Bool))
+    }
+
+    /// The needle is read once. Borrow the named Vec in place and
+    /// compare only in-bounds elements, stopping at the first hit.
+    fn static_member_test(
+        &self, ctx: &mut Ctx, value: &str, ty: Ty, list: &str, negate: bool,
+    ) -> String {
+        let (needle, index, found) = loop {
+            ctx.tmp += 1;
+            let needle = format!("__psa_member_value_{}", ctx.tmp);
+            let index = format!("__psa_member_index_{}", ctx.tmp);
+            let found = format!("__psa_member_hit_{}", ctx.tmp);
+            if [&needle, &index, &found].into_iter().all(|n| {
+                ctx.lookup(n).is_none() && !self.defs.contains_key(n)
+            }) {
+                break (needle, index, found);
+            }
+        };
+        let not = if negate { "!" } else { "" };
+        format!(
+            "{not}(if true {{ let {needle}: {} = {value}; let {index}: i64 = 0; \
+             let {found}: bool = false; while {index} < (len({list}) as i64) && !{found} {{ \
+             {found} = {list}[{index}] == {needle}; {index} = {index} + 1; }} \
+             {found} }} else {{ false }})",
+            ty.sla()
+        )
     }
 
     fn emit_binop(
@@ -23689,6 +23731,39 @@ mod positional_projection_tests {
             }
             let default = source.replace("def total(a, b)", "def total(a, b=1)");
             assert!(emit(&default).contains("__psa_cv_"));
+        }).unwrap().join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod static_list_member_tests {
+    use super::emit_program;
+
+    #[test]
+    fn printed_membership_borrows_and_stops_at_the_first_hit() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let emit = |src: &str| {
+                let tokens = crate::lexer::lex(src).unwrap();
+                let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+                emit_program(&program).map(|output| output.0)
+            };
+            let code = emit("xs = [3, 5]\nx = 5\nprint(x not in xs)\nprint(len(xs))\n").unwrap();
+            assert_eq!(code.matches(": i64 = x;").count(), 1);
+            assert!(code.contains("if !(if true { let __psa_member_value_"));
+            let guard = code.find("< (len(xs) as i64) && !__psa_member_hit_").unwrap();
+            let read = code.find("xs[__psa_member_index_").unwrap();
+            assert!(guard < read && code[read..].contains("] == __psa_member_value_"));
+            assert!(!code.contains("__psa_dyn_contains("));
+            for src in [
+                "xs = [1, 2]\nprint(True in xs)\n",
+                "xs = [True, False]\nprint(1 not in xs)\n",
+                "xs = [1, 2]\nys = xs\nprint(1 in xs)\n",
+            ] {
+                assert!(emit(src).is_err(), "{src}");
+            }
+            let dynamic = emit("xs = [1, \"a\"]\nprint(1 in xs)\n").unwrap();
+            assert!(dynamic.contains("__psa_dyn_contains("));
+            assert!(!dynamic.contains("__psa_member_value_"));
         }).unwrap().join().unwrap();
     }
 }

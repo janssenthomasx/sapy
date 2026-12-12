@@ -5318,5 +5318,215 @@
       }
     ],
     "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-member-int",
+    "source": "cases/static-list-member-int.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-member-bool",
+    "source": "cases/static-list-member-bool.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "static-list-member-borrow",
+    "source": "cases/static-list-member-borrow.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
   }
 ]

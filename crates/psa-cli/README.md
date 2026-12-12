@@ -259,8 +259,15 @@ A single-argument `print` of a named static `list[int]` or
 vector in order without moving or boxing it. The entry module
 imports the literal-byte macros used for list punctuation directly;
 programs without this static display use the same import set as
-before. This is not additional support for negative subscripts or
-static-list membership.
+before. Negative subscripts are outside this proof.
+
+For a sole argument such as `print(n in items)` or
+`print(False not in flags)`, a named static `list[int]` or
+`list[bool]` can be searched using a same-type literal or named
+scalar. The needle is read once, the vector is borrowed, and the
+search stops at its first equal element. An empty static slice bound
+to a name has no matches. Mixed int/bool membership is legal Python,
+but it is not enabled by this rule. Dynamic membership is unchanged.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 

@@ -1,0 +1,11 @@
+values = [3, 5, 3, 9]
+print(3 in values)
+print(9 in values)
+print(4 in values)
+print(3 not in values)
+print(4 not in values)
+values[1] = 4
+print(5 in values)
+print(4 in values)
+print(values[1])
+print(len(values))

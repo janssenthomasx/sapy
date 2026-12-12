@@ -1,0 +1,17 @@
+def report(items, needle):
+    print(needle in items)
+    print(needle not in items)
+    return len(items)
+
+def pick(value):
+    print(value)
+    return value
+
+values = [2, 7, 11]
+needle = pick(7)
+print(report(values, needle))
+values[1] = 4
+print(report(values, needle))
+empty = values[1:1]
+print(report(empty, needle))
+print(values[1])
