@@ -1,0 +1,16 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def other(n):
+    print(n)
+    return n < 0
+
+def total(a, b, c):
+    return 100 * a + 10 * b + c
+
+print(total(seen(7), int(flag(8)), int(other(-9))))

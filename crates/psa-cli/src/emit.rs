@@ -57,8 +57,10 @@ enum ExprPlacement<'a> {
         expected_return: Ty,
         projected_return: &'a Cell<Option<Ty>>,
         /// Only set for a potential second conversion in the same call.
-        /// Its bool signature must be verified after lowering this payload.
+        /// Each callee needs its own Bool evidence before pairing.
         paired_later: Option<&'a Expr>,
+        /// The second projection must confirm its actual static signature.
+        paired_followup: bool,
     },
 }
 
@@ -5848,8 +5850,10 @@ impl Emitter {
                                 && self.direct_scalar_operand_may_call(ctx, &args[0]) == Some(true)
                                 && match placement {
                                     ExprPlacement::I64PositionalArgument {
-                                        callee, arity, expected_return, paired_later, ..
+                                        callee, arity, expected_return, paired_later, paired_followup, ..
                                     } => self.i64_positional_return(callee, arity) == Some(expected_return)
+                                        && (!paired_followup
+                                            || self.proves_literal_bool_payload(ctx, &args[0], false))
                                         && paired_later.is_none_or(|later|
                                             self.proves_next_literal_bool_cast(ctx, &args[0], later)),
                                     _ => true,
@@ -10162,35 +10166,79 @@ impl Emitter {
             }
             let (Expr::Call(_, first, _, _), Expr::Call(_, next, _, _)) = (cast, later)
                 else { return None; };
-            let layout = signed_literal_direct_call(first.first()?)?;
-            if signed_literal_direct_call(next.first()?) != Some(layout) {
-                return None;
-            }
+            signed_literal_direct_call(first.first()?)?;
+            signed_literal_direct_call(next.first()?)?;
             mate = Some(i);
         }
         Some(mate)
     }
 
-    /// After emitting the first payload, the other call has the same
-    /// now-known Bool signature and only independent, inline i64
-    /// literal inputs. No second setup is needed or allowed.
+    /// The first payload has just lowered. Its actual fixed Bool
+    /// signature and the second payload's independent evidence are both
+    /// required; a callee name or shared arity does not prove the other.
     fn proves_next_literal_bool_cast(&self, ctx: &Ctx, first: &Expr, next_cast: &Expr) -> bool {
-        let Some((name, arity)) = signed_literal_direct_call(first) else { return false; };
         let Expr::Call(_, next, _, _) = next_cast else { return false; };
         let Some(next) = next.first() else { return false; };
         self.is_direct_builtin_int(ctx, next_cast)
-            && signed_literal_direct_call(next) == Some((name, arity))
-            && ctx.lookup(name).is_none()
-            && !self.in_progress.iter().any(|n| n == name)
-            && self.defs.get(name).is_some_and(|def| {
-                !def.is_async && def.vararg.is_none() && def.kwarg.is_none()
-                    && def.params.len() == arity && def.params.iter().all(|(_, d)| d.is_none())
-            })
-            && self.sigs.get(name).is_some_and(|sig| {
-                sig.ret == Some(Ty::Bool) && sig.params.len() == arity
-                    && sig.params.iter().all(|ty| *ty == Ty::Int)
-            })
-            && self.direct_scalar_operand_may_call(ctx, next) == Some(true)
+            && self.proves_literal_bool_payload(ctx, first, false)
+            && self.proves_literal_bool_payload(ctx, next, true)
+    }
+
+    fn proves_literal_bool_payload(&self, ctx: &Ctx, payload: &Expr, allow_cold: bool) -> bool {
+        let Some((name, arity)) = signed_literal_direct_call(payload) else { return false; };
+        if ctx.lookup(name).is_some() || self.in_progress.iter().any(|n| n == name)
+            || self.class_ids.contains_key(name) || self.const_names.contains_key(name)
+            || self.modules.iter().any(|key| key.split('.').next() == Some(name))
+            // These are intercepted ahead of the ordinary def lookup.
+            || matches!(name, "print" | "range" | "len" | "abs"
+                | "sum" | "min" | "max" | "reversed" | "sorted" | "enumerate" | "zip")
+        {
+            return false;
+        }
+        let Some(def) = self.defs.get(name) else { return false; };
+        if def.is_async || def.vararg.is_some() || def.kwarg.is_some()
+            || def.params.len() != arity || def.params.iter().any(|(_, d)| d.is_some())
+        {
+            return false;
+        }
+        if let Some(sig) = self.sigs.get(name) {
+            return sig.ret == Some(Ty::Bool) && sig.params.len() == arity
+                && sig.params.iter().all(|ty| *ty == Ty::Int)
+                && self.direct_scalar_operand_may_call(ctx, payload) == Some(true);
+        }
+        // Do not lower early or provisionally pin a new callee. The
+        // second call is still lowered at its own slot and must confirm
+        // this certificate with its actual inferred Bool signature.
+        allow_cold && self.closed_first_literal_bool_return(def)
+    }
+
+    fn closed_first_literal_bool_return(&self, def: &Func) -> bool {
+        if def.anchor.source != 0 || def.anchor.is_synthetic()
+            || def.name.contains('.') || def.name.starts_with("__psa_")
+        {
+            return false;
+        }
+        let atom = |e: &Expr| signed_i64_literal(e)
+            || matches!(e, Expr::Name(name, _) if def.params.iter().any(|(p, _)| name == p));
+        let value = match def.body.as_slice() {
+            [Stmt::Return { value: Some(value), .. }] => value,
+            [Stmt::ExprStmt { value: Expr::Call(callee, args, kwargs, _), .. },
+             Stmt::Return { value: Some(value), .. }]
+                if matches!(&**callee, Expr::Name(name, _) if name == "print")
+                    && kwargs.is_empty() && matches!(args.as_slice(), [arg] if atom(arg))
+                    && def.params.iter().all(|(p, _)| p != "print")
+                    && !self.defs.contains_key("print") && !self.class_ids.contains_key("print")
+                    && !self.const_names.contains_key("print")
+                    && !self.modules.iter().any(|key| key.split('.').next() == Some("print")) => value,
+            _ => return false,
+        };
+        // Under all-i64 actuals this comparison has a Bool result.
+        // No nested calls, binding, casts, or alternate exit can
+        // interfere with its ordinary first-use signature inference.
+        matches!(value, Expr::Bin {
+            left, op: BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq,
+            right, hoisted_setup: false,
+        } if atom(left) && atom(right))
     }
 
     fn i64_positional_return(&self, name: &str, arity: usize) -> Option<Ty> {
@@ -15817,6 +15865,7 @@ impl Emitter {
                                 callee: &fname, arity: args.len(), expected_return,
                                 projected_return: &inline_result,
                                 paired_later: later.map(|i| &args[i]),
+                                paired_followup: paired_projection.is_some_and(|(_, p)| ai == p),
                             })?
                         } else {
                             self.emit_expr(ctx, a, line)?
@@ -17546,16 +17595,18 @@ fn direct_arg_has_setup(e: &Expr) -> bool {
     matches!(e, Expr::IfExp { .. } | Expr::Walrus { .. })
 }
 
+fn signed_i64_literal(expr: &Expr) -> bool {
+    matches!(expr, Expr::Int(_))
+        || matches!(expr, Expr::Unary(UnOp::Neg, v)
+            if matches!(&**v, Expr::Int(n) if n.checked_neg().is_some()))
+}
+
 /// A direct operand call whose arguments need no name reads, calls,
 /// dynamic conversions or surrounding statement setup of their own.
 fn signed_literal_direct_call(expr: &Expr) -> Option<(&str, usize)> {
     let Expr::Call(callee, args, kwargs, _) = expr else { return None; };
     let Expr::Name(name, _) = &**callee else { return None; };
-    (kwargs.is_empty() && args.iter().all(|a| {
-        matches!(a, Expr::Int(_))
-            || matches!(a, Expr::Unary(UnOp::Neg, v)
-                if matches!(&**v, Expr::Int(n) if n.checked_neg().is_some()))
-    })).then_some((name.as_str(), args.len()))
+    (kwargs.is_empty() && args.iter().all(signed_i64_literal)).then_some((name.as_str(), args.len()))
 }
 
 /// In formal-order emission only these skipped slots can be traversed
@@ -23554,6 +23605,37 @@ mod positional_projection_tests {
             };
             assert_eq!(signed_literal_direct_call(value), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn cold_second_literal_conversion_requires_its_own_closed_bool_return() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = concat!(
+                "def seen(n):\n    print(n)\n    return n\n\n",
+                "def flag(n):\n    print(n)\n    return n > 0\n\n",
+                "def other(n):\n    print(n)\n    return n < 0\n\n",
+                "def total(a, b, c):\n    return a + b + c\n\n",
+                "print(total(seen(7), int(flag(8)), int(other(-9))))\n",
+            );
+            let emit = |src: &str| {
+                let tokens = crate::lexer::lex(src).unwrap();
+                let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+                emit_program(&program).unwrap().0
+            };
+            let emitted = emit(source);
+            assert!(emitted.contains("__py_total(__py_seen(7), (if (__py_flag(8))"));
+            assert!(emitted.contains("(if (__py_other(__psa_isub(0, 9)))"));
+            assert!(!emitted.contains("__psa_cv_"));
+            for replacement in [
+                source.replace("return n < 0", "return n + 1"),
+                source.replace("def other(n)", "def other(n=1)"),
+                source.replace("int(other(-9))", "int(other(n=-9))"),
+                source.replace("print(n)\n    return n < 0", "print(n + 1)\n    return n < 0"),
+                source.replace("print(n)\n    return n < 0", "local = n\n    return local < 0"),
+            ] {
+                assert!(emit(&replacement).contains("__psa_cv_"), "{replacement}");
+            }
+        }).unwrap().join().unwrap();
     }
 
     #[test]

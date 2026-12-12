@@ -1,0 +1,19 @@
+def seen(n):
+    print(n)
+    return n
+
+def greater(a, b):
+    print(a)
+    return a > b
+
+def marker(n):
+    print(n)
+    print(99)
+    return n == 0
+
+def weight(a, b, c):
+    return 100 * a + 10 * b + c
+
+print(marker(-3))
+print(weight(seen(5), int(greater(8, 7)), int(marker(-9))))
+print(weight(seen(3), int(greater(8, 9)), int(marker(0))))

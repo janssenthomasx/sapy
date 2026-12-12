@@ -245,8 +245,12 @@ between two written operands, without adding a source evaluation.
 Reordered effectful keywords still use the existing source-order
 capture path. Two conversions can stay inline in a fully supplied
 fixed positional i64 call when both are unshadowed `int` calls of
-the same verified static Bool function, with independent signed
-i64 literal inputs. Both use the real Bool result at their
+direct fixed functions with independently proven i64 inputs and
+Bool results. Both operand calls take only signed i64 literals. A
+not-yet-inferred second callee must be an ordinary local definition
+returning one closed i64 comparison, optionally after one unshadowed
+scalar integer `print`. Normal lowering still verifies its actual
+Bool signature. Both conversions use the real Bool result at their
 original argument positions. This does not expand the pair to
 defaults, keywords, other result types, or operands needing setup.
 

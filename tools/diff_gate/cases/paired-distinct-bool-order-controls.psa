@@ -1,0 +1,18 @@
+def seen(n):
+    print(n)
+    return n
+
+def positive(n):
+    print(n)
+    return n > 0
+
+def less(a, b):
+    print(a)
+    return a < b
+
+def weight(a, b, c):
+    return 100 * a + 10 * b + c
+
+print(weight(seen(7), int(positive(-8)), int(less(-9, 0))))
+print(weight(seen(6), int(less(-8, -9)), int(positive(9))))
+print(weight(seen(4), int(positive(8)), int(less(9, 0))))
