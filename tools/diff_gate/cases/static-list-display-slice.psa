@@ -1,0 +1,11 @@
+def bound(n):
+    print(n)
+    return n
+
+values = [3, 5, 7, 9]
+middle = values[1:3]
+print(middle)
+print(values[bound(0):bound(2)])
+print(values[1:1])
+print(len(values))
+print(values[3])

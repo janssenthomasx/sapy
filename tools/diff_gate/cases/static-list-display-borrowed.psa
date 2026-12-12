@@ -1,0 +1,15 @@
+def display(items):
+    print(items)
+    return len(items)
+
+numbers = [4, -2, 0]
+print(display(numbers))
+numbers[1] = 7
+print(numbers)
+for value in numbers:
+    print(value)
+
+flags = [True, False, True]
+print(flags)
+flags[1] = True
+print(flags[0:2])

@@ -254,6 +254,14 @@ Bool signature. Both conversions use the real Bool result at their
 original argument positions. This does not expand the pair to
 defaults, keywords, other result types, or operands needing setup.
 
+A single-argument `print` of a named static `list[int]` or
+`list[bool]` (including a static slice result) prints the existing
+vector in order without moving or boxing it. The entry module
+imports the literal-byte macros used for list punctuation directly;
+programs without this static display use the same import set as
+before. This is not additional support for negative subscripts or
+static-list membership.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it

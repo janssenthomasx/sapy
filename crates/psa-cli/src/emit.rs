@@ -349,6 +349,7 @@ pub struct Emitter {
     used_floordiv: bool,
     used_floormod: bool,
     used_vec: bool,
+    used_static_list_print: bool,
     used_ipow: bool,
     /// B_panic ruling (R1964): static Int +, -, * lower to the
     /// checked helpers __psa_iadd / __psa_isub / __psa_imul in
@@ -1021,6 +1022,7 @@ pub fn emit_program_with_map(
         used_floordiv: false,
         used_floormod: false,
         used_vec: false,
+        used_static_list_print: false,
         used_ipow: false,
         used_iadd: false,
         used_isub: false,
@@ -1620,10 +1622,16 @@ pub fn emit_program_with_map(
     // the final table covers the whole program file. The writer is
     // seeded with the caller's user sources (main first, merged
     // modules after); the prelude entry lands after them and covers
-    // the one @import line that now stands in for the prelude.
+    // the @import lines that stand in for the prelude.
     let mut asm = SegmentWriter::with_sources(sources);
     let prelude_meta = SegMeta::prelude(SegKind::Stmt);
     asm.push_raw(RUNTIME_IMPORT_LINE, &prelude_meta);
+    if em.used_static_list_print {
+        // The static Vec display emits literal STR_PTR/STR_LEN calls
+        // in this module, not in psa_runtime. Imported macros need
+        // this direct import; the runtime's import is not transitive.
+        asm.push_raw("@import \"sa_std/string.sa\"\n", &prelude_meta);
+    }
     if em.used_psa_json {
         let src = asm.add_source("psa-std/json.sla".to_string(), sha256_hex(PSA_JSON_SLA.as_bytes()));
         asm.push_std_splice(PSA_JSON_SLA, "json", src);
@@ -10468,6 +10476,7 @@ impl Emitter {
                     return Err(eerr_ctx(ctx, line, "static list elements must be int or bool to print"));
                 }
                 self.used_dyn = true;
+                self.used_static_list_print = true;
                 ctx.tmp += 1;
                 let iv = format!("__psa_pi_{}", ctx.tmp);
                 ctx.line("sla_print_bytes(STR_PTR(\"[\"), STR_LEN(\"[\"));");
@@ -23680,6 +23689,30 @@ mod positional_projection_tests {
             }
             let default = source.replace("def total(a, b)", "def total(a, b=1)");
             assert!(emit(&default).contains("__psa_cv_"));
+        }).unwrap().join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod static_list_display_tests {
+    use super::emit_program;
+
+    #[test]
+    fn only_static_list_display_imports_literal_byte_macros_into_the_entry() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let emit = |src: &str| {
+                let toks = crate::lexer::lex(src).unwrap();
+                let prog = crate::parser::Parser::new(toks).parse_program().unwrap();
+                emit_program(&prog).unwrap().0
+            };
+            let import = "@import \"sa_std/string.sa\"";
+            let display = emit("v = [3, 5]\nprint(v)\nprint(v[1:1])\n");
+            assert_eq!(display.matches(import).count(), 1);
+            assert!(display.contains("sla_print_bytes(STR_PTR("));
+            let ordinary = emit("v = [3, 5]\nprint(v[1])\n");
+            assert!(!ordinary.contains(import));
+            let dynamic = emit("v = []\nv.append(6)\nprint(v)\n");
+            assert!(!dynamic.contains(import));
         }).unwrap().join().unwrap();
     }
 }
