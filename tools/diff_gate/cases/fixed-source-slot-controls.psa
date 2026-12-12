@@ -1,0 +1,28 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def pair(tens, ones):
+    return tens * 10 + ones
+
+def with_base(tens, ones, base=100):
+    return base + tens * 10 + ones
+
+def weighted(a, b, choice, scale=2, bias=1):
+    return (a - b + choice) * scale + bias
+
+# Fully supplied keywords, first with an identity source plan, then swapped.
+print(pair(tens=seen(4), ones=int(flag(-2))))
+print(pair(ones=int(flag(5)), tens=seen(7)))
+# Mixed, with a trailing default and with actuals in a non-identity plan.
+print(with_base(seen(8), ones=int(flag(-3))))
+print(with_base(seen(9), base=seen(23), ones=int(flag(1))))
+# Pure binding and the same source-prefix proof with multiple defaults.
+print(with_base(tens=3, ones=8))
+print(pair(ones=2, tens=6))
+print(weighted(seen(8), b=seen(3), choice=int(flag(1))))
+print(pair(seen(6), ones=int(flag(0))))

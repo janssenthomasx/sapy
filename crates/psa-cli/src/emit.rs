@@ -15535,12 +15535,12 @@ impl Emitter {
                 // site, which is indistinguishable from Python's
                 // evaluate-once for immutable literals but NOT for
                 // mutable or computed defaults -- those stay loud.
-                let supplied_positional = args.len();
+                let supplied_count = args.len() + kwargs.len();
                 let bound_args: Vec<Expr>;
                 let mut vararg_slot: Option<usize> = None;
                 let mut kwarg_slot: Option<usize> = None;
                 let mut explicit_slots = Vec::new();
-                let args: &[Expr] = if kwargs.is_empty()
+                let (args, implicit_slot_identity): (&[Expr], bool) = if kwargs.is_empty()
                     && self
                         .defs
                         .get(&fname)
@@ -15554,7 +15554,7 @@ impl Emitter {
                     if args.iter().skip(1).any(direct_arg_has_setup) {
                         explicit_slots.extend(0..args.len());
                     }
-                    args
+                    (args, true)
                 } else if let Some(def) = self.defs.get(&fname) {
                     let fixed = def.params.len();
                     let mut bound: Vec<Option<Expr>> = vec![None; fixed];
@@ -15661,9 +15661,9 @@ impl Emitter {
                         full.push(Expr::DictLit(pairs));
                     }
                     bound_args = full;
-                    &bound_args
+                    (&bound_args, false)
                 } else {
-                    args
+                    (args, false)
                 };
                 // Binding selects each destination slot, not when that
                 // operand runs. Moreover, a later operand's setup can
@@ -15682,20 +15682,16 @@ impl Emitter {
                 if ordered && (!ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0) {
                     return Err(eerr_ctx(ctx, line, "ordered direct calls inside exception wrappers are not supported"));
                 }
-                // explicit_slots was populated in source order. Admit
-                // all-keyword calls onto this path only when that order
-                // is already the consecutive formal prefix and leaves
-                // a trailing default. Never sort or infer source order
-                // from the completed bound argument vector.
-                let source_prefix = if kwargs.is_empty() {
-                    Some(supplied_positional)
-                } else if supplied_positional == 0 && kwargs.len() < args.len()
-                    && explicit_slots.iter().copied().eq(0..kwargs.len())
-                {
-                    Some(kwargs.len())
-                } else {
-                    None
-                };
+                // The fast binder uses an implicit identity plan. The
+                // general binder records spelled operands in source
+                // order, separately from their formal slots. Only an
+                // identity prefix can use the inline projection below;
+                // never sort a non-identity plan or derive it from the
+                // bound argument vector (which includes defaults).
+                let source_prefix = (supplied_count <= args.len()
+                    && (implicit_slot_identity
+                        || explicit_slots.iter().copied().eq(0..supplied_count)))
+                    .then_some(supplied_count);
                 let mut eval_slots = if ordered { explicit_slots } else { Vec::new() };
                 let explicit_count = eval_slots.len();
                 for i in 0..args.len() {
@@ -15709,6 +15705,9 @@ impl Emitter {
                 // order, so it need not block the existing projection.
                 let omitted_i64_defaults = source_prefix.is_some_and(|prefix| prefix < args.len()
                     && args[prefix..].iter().all(|default| matches!(default, Expr::Int(_))));
+                // Preserve the broader result set only for the
+                // established fully supplied positional path.
+                let require_i64_result = omitted_i64_defaults || !kwargs.is_empty();
                 let positional_order = (fixed && !ordered
                     && ctx.while_condition == WhileCondition::Outside
                     && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
@@ -15744,7 +15743,7 @@ impl Emitter {
                                         || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int)))
                             {
                                 self.i64_positional_return(&fname, args.len())
-                                    .filter(|ret| !omitted_i64_defaults || *ret == Ty::Int)
+                                    .filter(|ret| !require_i64_result || *ret == Ty::Int)
                             } else {
                                 None
                             }

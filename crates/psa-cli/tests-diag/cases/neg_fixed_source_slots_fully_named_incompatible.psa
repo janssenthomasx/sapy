@@ -1,0 +1,13 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b):
+    return a + b
+
+warm = total(1.5, 2)
+print(total(a=seen(7), b=int(flag(8))))

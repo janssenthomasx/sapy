@@ -4268,5 +4268,215 @@
       }
     ],
     "compare_stderr": true
+  },
+  {
+    "case_id": "full-keywords-fixed-order-archived",
+    "source": "cases/full-keywords-fixed-order-archived.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "mixed-keywords-default-order-archived",
+    "source": "cases/mixed-keywords-default-order-archived.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
+  },
+  {
+    "case_id": "fixed-source-slot-controls",
+    "source": "cases/fixed-source-slot-controls.psa",
+    "oracle": [
+      {
+        "name": "run",
+        "argv": [
+          "@python",
+          "-I",
+          "-B",
+          "{source}"
+        ]
+      }
+    ],
+    "candidate": [
+      {
+        "name": "lower",
+        "argv": [
+          "@env:PSA:psa",
+          "emit",
+          "{source}"
+        ],
+        "stdout_to": "artifact.sla"
+      },
+      {
+        "name": "sla_check",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "check",
+          "artifact.sla"
+        ]
+      },
+      {
+        "name": "sla_lower",
+        "argv": [
+          "@env:SLA_EXE:sla",
+          "build",
+          "artifact.sla",
+          "--out",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "sa_check",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "check",
+          "artifact.sa"
+        ]
+      },
+      {
+        "name": "build",
+        "argv": [
+          "@env:SA_EXE:sa",
+          "build-exe",
+          "artifact.sa",
+          "--no-incremental",
+          "-o",
+          "candidate-program"
+        ]
+      },
+      {
+        "name": "run",
+        "argv": [
+          "./candidate-program"
+        ]
+      }
+    ],
+    "compare_stderr": true
   }
 ]

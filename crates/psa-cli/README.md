@@ -237,12 +237,13 @@ The direct positional i64 path also keeps a later
 trailing i64 literal defaults and has a proved i64 result. Those
 defaults are inert: binding and normal signature inference are
 unchanged. It does not expand the literal-print-prefix proof or
-change handling of non-integer defaults. The same proof applies
-to an all-keyword call with omitted trailing i64 literals only
-when its written keyword order already matches consecutive
-formal slots starting at the first parameter. Reordered effectful keywords
-still use the existing source-order capture path. Mixed, fully
-supplied keyword, and gapped shapes do not enter this new proof.
+change handling of non-integer defaults. Fixed calls with keyword
+arguments (alone or mixed with positionals) use the same i64
+proof when the written operands occupy consecutive formal slots
+starting at the first parameter. They may fill every slot or omit
+only trailing i64 literal defaults. Reordered effectful keywords
+still use the existing source-order capture path; gapped binding
+plans do not enter this inline proof.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 

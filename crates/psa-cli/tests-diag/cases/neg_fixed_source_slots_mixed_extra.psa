@@ -1,0 +1,12 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b, c=9):
+    return a + b + c
+
+print(total(seen(7), 2, 3, 4, b=int(flag(8))))
