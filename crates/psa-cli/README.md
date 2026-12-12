@@ -238,12 +238,12 @@ trailing i64 literal defaults and has a proved i64 result. Those
 defaults are inert: binding and normal signature inference are
 unchanged. It does not expand the literal-print-prefix proof or
 change handling of non-integer defaults. Fixed calls with keyword
-arguments (alone or mixed with positionals) use the same i64
-proof when the written operands occupy consecutive formal slots
-starting at the first parameter. They may fill every slot or omit
-only trailing i64 literal defaults. Reordered effectful keywords
-still use the existing source-order capture path; gapped binding
-plans do not enter this inline proof.
+arguments (alone or mixed with positionals) use the same i64 proof
+when the written operands match strictly increasing formal slots.
+An omitted i64 literal can occupy any skipped slot, including
+between two written operands, without adding a source evaluation.
+Reordered effectful keywords still use the existing source-order
+capture path. This proof does not admit multiple staged conversions.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 

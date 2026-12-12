@@ -1,0 +1,25 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def code(hundred=2, tens=9, ones=3, extra=101):
+    return extra + hundred * 100 + tens * 10 + ones
+
+def checksum(a=1, b=2, c=3, d=4, e=5):
+    return a * 10000 + b * 1000 + c * 100 + d * 10 + e
+
+# A leading/trailing gap, a middle gap, and a mixed written prefix.
+print(code(tens=seen(7), ones=int(flag(8))))
+print(code(hundred=seen(4), ones=int(flag(-2))))
+print(code(seen(6), ones=int(flag(3))))
+# Reordered lexical effects and noncommutative binding with gaps.
+print(code(ones=int(flag(5)), hundred=seen(7)))
+print(code(ones=6, hundred=5))
+# Gaps do not invent an earlier actual or duplicate a conversion.
+print(code(ones=int(flag(4))))
+# Two inert gaps, two earlier actuals, and a later conversion.
+print(checksum(seen(6), c=seen(1), e=int(flag(8))))

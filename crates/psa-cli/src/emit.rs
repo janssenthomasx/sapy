@@ -15683,15 +15683,23 @@ impl Emitter {
                     return Err(eerr_ctx(ctx, line, "ordered direct calls inside exception wrappers are not supported"));
                 }
                 // The fast binder uses an implicit identity plan. The
-                // general binder records spelled operands in source
-                // order, separately from their formal slots. Only an
-                // identity prefix can use the inline projection below;
-                // never sort a non-identity plan or derive it from the
-                // bound argument vector (which includes defaults).
-                let source_prefix = (supplied_count <= args.len()
-                    && (implicit_slot_identity
-                        || explicit_slots.iter().copied().eq(0..supplied_count)))
-                    .then_some(supplied_count);
+                // general binder records source order separately from
+                // formal slots. Formal-order emission can use the
+                // inline proof iff the source plan is already increasing
+                // and any skipped slots are inert i64 defaults. Never
+                // sort the supplied plan.
+                let require_i64_result = supplied_count < args.len() || !kwargs.is_empty();
+                let positional_order = (fixed && !ordered
+                    && ctx.while_condition == WhileCondition::Outside
+                    && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
+                    && if implicit_slot_identity {
+                        supplied_count == args.len()
+                            && args.iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a))
+                    } else {
+                        increasing_source_slots_with_i64_defaults(args, supplied_count, &explicit_slots)
+                            && explicit_slots.iter().skip(1).any(|&i| self.is_direct_builtin_int(ctx, &args[i]))
+                    })
+                    .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let mut eval_slots = if ordered { explicit_slots } else { Vec::new() };
                 let explicit_count = eval_slots.len();
                 for i in 0..args.len() {
@@ -15699,23 +15707,6 @@ impl Emitter {
                         eval_slots.push(i);
                     }
                 }
-                // After a verified source prefix, the remaining slots
-                // can only be the binder's defaults from the declaration.
-                // An omitted i64 literal has no source evaluation to
-                // order, so it need not block the existing projection.
-                let omitted_i64_defaults = source_prefix.is_some_and(|prefix| prefix < args.len()
-                    && args[prefix..].iter().all(|default| matches!(default, Expr::Int(_))));
-                // Preserve the broader result set only for the
-                // established fully supplied positional path.
-                let require_i64_result = omitted_i64_defaults || !kwargs.is_empty();
-                let positional_order = (fixed && !ordered
-                    && ctx.while_condition == WhileCondition::Outside
-                    && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
-                    && source_prefix.is_some_and(|prefix| {
-                        (prefix == args.len() || omitted_i64_defaults)
-                            && args[..prefix].iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a))
-                    }))
-                    .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let saved_out = ordered.then(|| std::mem::take(&mut ctx.out));
                 let root_capture = ordered && ctx.ordered_args.is_none();
                 if root_capture {
@@ -17474,6 +17465,23 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
 /// arbitrary compound argument expression.
 fn direct_arg_has_setup(e: &Expr) -> bool {
     matches!(e, Expr::IfExp { .. } | Expr::Walrus { .. })
+}
+
+/// In formal-order emission only these skipped slots can be traversed
+/// without moving or adding any source expression evaluation.
+fn increasing_source_slots_with_i64_defaults(
+    bound: &[Expr], supplied_count: usize, source_slots: &[usize],
+) -> bool {
+    if source_slots.len() != supplied_count
+        || source_slots.last().is_some_and(|&slot| slot >= bound.len())
+        || !source_slots.windows(2).all(|slots| slots[0] < slots[1])
+    {
+        return false;
+    }
+    let mut supplied = source_slots.iter().copied().peekable();
+    bound.iter().enumerate().all(|(slot, value)| {
+        supplied.next_if_eq(&slot).is_some() || matches!(value, Expr::Int(_))
+    })
 }
 
 fn expr_has_compare_chain(e: &Expr) -> bool {
@@ -23436,7 +23444,23 @@ fn escape_sla_str(s: &str) -> String {
 
 #[cfg(test)]
 mod positional_projection_tests {
-    use super::emit_program;
+    use super::{emit_program, increasing_source_slots_with_i64_defaults};
+    use crate::ast::Expr;
+
+    #[test]
+    fn source_slot_certificate_checks_order_and_the_exact_omissions() {
+        let bound = [Expr::Int(2), Expr::Bool(true), Expr::Int(4), Expr::Bool(false), Expr::Int(9)];
+        assert!(increasing_source_slots_with_i64_defaults(&bound, 2, &[1, 3]));
+        for (count, slots) in [
+            (2, &[3, 1][..]), // reordered
+            (2, &[1, 1][..]), // duplicate
+            (3, &[1, 3][..]), // not all written operands accounted for
+            (2, &[1, 5][..]), // outside the formal slots
+            (2, &[0, 3][..]), // a non-i64 omission
+        ] {
+            assert!(!increasing_source_slots_with_i64_defaults(&bound, count, slots));
+        }
+    }
 
     #[test]
     fn first_i64_return_allows_only_the_literal_print_prefix() {

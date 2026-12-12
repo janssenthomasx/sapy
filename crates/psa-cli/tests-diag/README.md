@@ -78,10 +78,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   contrasts preserve nonliteral, wrong positional count, missing or
   duplicate argument, and incompatible inferred signature diagnostics.
   Fixed fully named and mixed calls can use the same proof if their
-  source slot plan is consecutive, with no defaults or trailing inert
-  i64 defaults. Unknown/repeated keywords and duplicate positional
-  bindings still report E3016, P056, or E3017; arity, defaults and
-  the already inferred signature keep their existing checks.
+  source slot plan is strictly increasing and each skipped slot holds
+  an inert i64 literal. A nonliteral default in any omitted slot still
+  reports E2053; unknown names, duplicate positional bindings, missing
+  required parameters and incompatible signatures retain their checks.
   Standalone primitive annotations are metadata-only within a closed
   direct program. P071 pins forward, quoted, union and effectful
   annotation expressions; P072 pins rebinding, import, nested scope,
