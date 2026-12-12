@@ -269,6 +269,15 @@ search stops at its first equal element. An empty static slice bound
 to a name has no matches. Mixed int/bool membership is legal Python,
 but it is not enabled by this rule. Dynamic membership is unchanged.
 
+The same direct test can initialize a fresh outer-scope Bool or
+reassign an existing Bool, including in a loop or branch. The value
+is a snapshot, not a reference to the list. This does not enable
+other consumers such as arbitrary subexpressions or a new
+branch-local binding. The former same-kind `in_static_list`
+diagnostic fixture is now a native case, byte for byte. Its E5071
+negative covers mixed types (`True in [1, 2]` via a named list);
+the existing diagnostic is a subset limit, not a Python error.
+
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 
 > This section and the two that follow it describe the subset as it

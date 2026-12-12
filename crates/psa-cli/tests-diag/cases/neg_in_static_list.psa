@@ -1,2 +1,2 @@
 xs = [1, 2]
-x = 1 in xs
+x = True in xs

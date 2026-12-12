@@ -1,0 +1,16 @@
+def choose(k):
+    print(k + 10)
+    return k
+
+values = [3, 1]
+present = False
+for k in range(3):
+    needle = choose(k)
+    present = needle in values
+    if present:
+        print(needle)
+    else:
+        print(9)
+    values[0] = k
+print(present)
+print(values[0])

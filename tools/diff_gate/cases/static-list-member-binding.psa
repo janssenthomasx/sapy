@@ -1,0 +1,20 @@
+xs = [1, 2]
+x = 1 in xs
+print(x)
+xs[0] = 3
+print(x)
+x = 1 in xs
+print(x)
+absent = 1 not in xs
+if absent:
+    print(51)
+flags = [True, True]
+ok = False in flags
+print(ok)
+flags[1] = False
+ok = False in flags
+print(ok)
+empty = xs[1:1]
+absent = 2 not in empty
+print(absent)
+print(len(xs))

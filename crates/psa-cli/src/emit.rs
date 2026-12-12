@@ -46,8 +46,8 @@ enum ConditionSite {
 #[derive(Clone, Copy)]
 enum ExprPlacement<'a> {
     Ordinary,
-    /// Only the entire sole argument of a direct print statement.
-    PrintedValue,
+    /// Whole sole print argument or direct Bool assignment RHS.
+    DirectMembership,
     /// An effectful int left operand must run before the whole
     /// conditional or bool conversion on the right.
     I64ArithmeticRhs,
@@ -8447,7 +8447,14 @@ impl Emitter {
                 }
                 Ok(())
             }
-            Stmt::Assign { name, value, line, anchor: _} => {
+            Stmt::Assign { name, value, line, anchor } => {
+                // clear_deleted is for the store. Do not let it turn an
+                // already deleted Bool into a live needle on this RHS.
+                let reads_deleted_target = matches!(
+                    value, Expr::Bin { left, op: BinOp::In | BinOp::NotIn, .. }
+                    if matches!(&**left, Expr::Name(n, _) if n == name)
+                        && ctx.deleted.iter().any(|(n, _)| n == name)
+                );
                 ctx.clear_deleted(name);
                 // N-1: the std-object kind this binding
                 // leaves in `name`, computed from the value
@@ -8478,6 +8485,17 @@ impl Emitter {
                 // (f-string results) do not bind yet.
                 let (mut code, mut ty) = if let Expr::Str(s) = value {
                     (self.emit_str_temp(ctx, s, *line)?, Ty::Dyn)
+                } else if matches!(value, Expr::Bin { op: BinOp::In | BinOp::NotIn, .. })
+                    && !reads_deleted_target && !anchor.is_synthetic() && !name.starts_with("__psa_")
+                    && ctx.ordered_args.is_none()
+                    && match ctx.lookup(name) {
+                        None => ctx.scopes.len() == 1,
+                        Some(t) => t == Ty::Bool,
+                    }
+                {
+                    // Reuse the ordinary scalar store. No hoisting, boxing,
+                    // binding-type changes or synthetic call-argument slots.
+                    self.emit_expr_at(ctx, value, *line, ExprPlacement::DirectMembership)?
                 } else {
                     self.emit_expr(ctx, value, *line)?
                 };
@@ -10433,7 +10451,12 @@ impl Emitter {
         }
         // Single bool argument: Python prints True/False.
         if args.len() == 1 {
-            let (code, ty) = self.emit_expr_at(ctx, &args[0], line, ExprPlacement::PrintedValue)?;
+            let placement = if ctx.lookup("print").is_none() && !self.defs.contains_key("print") {
+                ExprPlacement::DirectMembership
+            } else {
+                ExprPlacement::Ordinary
+            };
+            let (code, ty) = self.emit_expr_at(ctx, &args[0], line, placement)?;
             if ty == Ty::Void && self.direct_void_print_operand(ctx, &args[0]) {
                 // The procedure's dummy i32 return is an ABI detail.
                 // Execute the call once, then print Python's result.
@@ -16189,10 +16212,9 @@ impl Emitter {
                 // Both ordinary reads have already passed the usual name,
                 // lifetime and move checks. Do not box a static vector or
                 // infer cross-kind equality (notably bool versus int).
-                if matches!(placement, ExprPlacement::PrintedValue)
+                if matches!(placement, ExprPlacement::DirectMembership)
                     && matches!(op, BinOp::In | BinOp::NotIn)
                     && !*hoisted_setup && !self.program_exc && ctx.gen_chan.is_none()
-                    && ctx.lookup("print").is_none() && !self.defs.contains_key("print")
                     && matches!(&**l, Expr::Int(_) | Expr::Bool(_) | Expr::Name(..))
                     && matches!(&**r, Expr::Name(..))
                     && matches!((lt, rt), (Ty::Int, Ty::ListInt) | (Ty::Bool, Ty::ListBool))
@@ -23738,6 +23760,32 @@ mod positional_projection_tests {
 #[cfg(test)]
 mod static_list_member_tests {
     use super::emit_program;
+
+    #[test]
+    fn direct_membership_binds_a_snapshot_in_an_ordinary_bool_slot() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let emit = |src: &str| {
+                let tokens = crate::lexer::lex(src).unwrap();
+                let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+                emit_program(&program).map(|output| output.0)
+            };
+            let code = emit("xs = [1, 2]\nx = 1 in xs\nxs[0] = 3\nx = 1 not in xs\n").unwrap();
+            assert!(code.contains("let x: bool = (if true { let __psa_member_value_"));
+            assert!(code.contains("x = !(if true { let __psa_member_value_"));
+            assert_eq!(code.matches("] == __psa_member_value_").count(), 2);
+            let rebind = "xs = [True, False]\nx = True\ndel x\nx = False in xs\nprint(x)\n";
+            assert!(emit(rebind).unwrap().contains("x = (if true { let __psa_member_value_"));
+            for src in [
+                "xs = [1, 2]\nx = True in xs\n",
+                "xs = [True, False]\nx = 1 not in xs\n",
+                "xs = [1, 2]\nx = 0\nx = 1 in xs\n",
+                "xs = [1, 2]\nif True:\n    x = 1 in xs\n",
+                "xs = [True, False]\nx = True\ndel x\nx = x in xs\n",
+            ] {
+                assert!(emit(src).is_err(), "{src}");
+            }
+        }).unwrap().join().unwrap();
+    }
 
     #[test]
     fn printed_membership_borrows_and_stops_at_the_first_hit() {
