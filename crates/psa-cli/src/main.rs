@@ -140,7 +140,7 @@ fn main() {
             // --map-out are parsed for all three commands today,
             // as before; only build-exe uses -o and only emit
             // uses --map-out.)
-            validate_rest_args(&args[3..], &[("-o", true), ("--map-out", true), ("--embed-sources", false)], cmd, format);
+            validate_rest_args(&args[3..], &[("-o", true), ("--map-out", true), ("--embed-sources", false), ("--bounded-stdin", false), ("--bounded-argv-stdin", false), ("--stream-argv-stdin", false), ("--bounded-read-count", false), ("--checked-input", false)], cmd, format);
             let file = PathBuf::from(&args[2]);
             let out_path = parse_out(&args[3..]);
             // P2: `emit` writes a map only when asked
@@ -149,7 +149,21 @@ fn main() {
             // the source text in the map instead of only its hash.
             let map_out = parse_map_out(&args[3..]);
             let embed_sources = has_flag(&args[3..], "--embed-sources");
-            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache, format) {
+            let bounded_stdin = has_flag(&args[3..], "--bounded-stdin");
+            let bounded_args = has_flag(&args[3..], "--bounded-argv-stdin");
+            let streaming = has_flag(&args[3..], "--stream-argv-stdin");
+            let file_input = has_flag(&args[3..], "--bounded-read-count");
+            let checked = has_flag(&args[3..], "--checked-input");
+            if [bounded_stdin, bounded_args, streaming, file_input, checked].into_iter().filter(|f| *f).count() > 1 {
+                usage_fail(format, "choose only one input profile", false);
+            }
+            let profile = if checked { Some(emit::bounded_stdin::Mode::Choice) }
+                else if file_input { Some(emit::bounded_stdin::Mode::File) }
+                else if streaming { Some(emit::bounded_stdin::Mode::Lines) }
+                else if bounded_args { Some(emit::bounded_stdin::Mode::Argument) }
+                else if bounded_stdin { Some(emit::bounded_stdin::Mode::Literal) }
+                else { None };
+            if let Err(mut d) = run(cmd, &file, out_path.as_deref(), map_out.as_deref(), embed_sources, no_cache, profile, format) {
                 d.fill_file(&file.display().to_string());
                 d.fill_snippets();
                 // G-25 (1): the diagnostic render is a checked
@@ -187,7 +201,8 @@ fn main() {
         "help" | "--help" | "-h" => {
             // G-21 / G18-04: help takes no extra arguments.
             validate_rest_args(&args[2..], &[], "help", format);
-            usage()
+            usage();
+            write_stderr_checked("Experimental flags after the source file for emit/check/build-exe:\n  --bounded-stdin       1..8 literal bytes in sys.stdin.buffer.read(0..65)\n  --bounded-argv-stdin  source-guarded printable ASCII argument, 1..8 bytes\n  --stream-argv-stdin   first matching line or checked matching-line count; same argument guards\n  --bounded-read-count  one authorized regular file; ASCII alphanumeric basename; source cap <=65536 bytes\n  --checked-input       source-guarded listing, counting, bounded ASCII lines or one-file count/list/line display (display <=65536 or exact 262144-byte bound, optional ASCII NUL notice and one internal hyphen); optional checked bare stdin up to 262144 bytes; optional single exact file followed by stdin <=65536 each; optional count or list with or without a barrier of one explicitly granted ASCII file <=262144 bytes; explicit two-file action only after barrier, <=262144 per non-NUL ASCII file, each independently authorized; optional three-file count action only for non-leading-dash printable ASCII patterns <=8 with the same per-file limits; optional source-listed dash basename only in -- PATTERN FILE with existing read authorization; optional source-guarded redundant flag projection for explicit single-file commands; optionally admit one exact source-listed ASCII basename containing one interior dot; a matching pair of source limits may increase only that exact file to <=100000000 bytes, using one capped host buffer and 64 KiB display staging; separately, for an ordinary single-file basename with no literal alternatives, explicit source read(N+1) and len(data) > N may select 262145..100000000 bytes in display with binary notice or checked count/list; one exact source-listed dotted basename can have a strictly larger declared extent up to 100000000 when both read and guard test that name; the default, multi-file and mixed limits do not increase\nThese profiles do not grant permissions or provide general sys or file support.\n");
         }
         other => {
             usage_fail(format, &format!("psa: unknown command `{}`", other), true);
@@ -441,6 +456,7 @@ fn run(
     map_out: Option<&Path>,
     embed_sources: bool,
     no_cache: bool,
+    profile: Option<emit::bounded_stdin::Mode>,
     format: ErrFormat,
 ) -> Result<(), Diagnostic> {
     if file.extension().map(|e| e != "psa").unwrap_or(true) {
@@ -464,7 +480,12 @@ fn run(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    merge_imports(&mut prog, &base_dir)?;
+    let input = if let Some(mode) = profile {
+        Some(emit::bounded_stdin::resolve(&mut prog, &base_dir, mode)?)
+    } else {
+        merge_imports(&mut prog, &base_dir)?;
+        None
+    };
     // P2: the map's `sources` header — one entry per .psa file
     // in the program (main first, merged modules after, in
     // first-load order; P0b `prog.sources`). Entry 0 reuses the
@@ -500,8 +521,12 @@ fn run(
     let dir = file.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let sla_path = dir.join(format!("{}.sla", stem));
     let map_path = dir.join(format!("{}.psa-map.json", stem));
-    let (sla_src, runtime_src, map) =
-        emit::emit_program_with_map(&prog, sources, &sla_path.display().to_string())?;
+    let generated = sla_path.display().to_string();
+    let (sla_src, runtime_src, map) = if input.is_some() {
+        emit::emit_driver_program(&prog, sources, &generated, input)?
+    } else {
+        emit::emit_program_with_map(&prog, sources, &generated)?
+    };
     if cmd == "emit" {
         // `emit` keeps its stdout-pipeline semantics: the SLA
         // goes to stdout and no map file is written unless

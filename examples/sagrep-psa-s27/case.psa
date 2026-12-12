@@ -1,0 +1,556 @@
+import sys
+if len(sys.argv) == 6:
+    if sys.argv[1] == '-F':
+        if sys.argv[2] in ['-n', '-i', '-ni', '-in', '-c', '-l', '-ci', '-ic', '-li', '-il', '-lc', '-cl', '-nci', '-ncl']:
+            if sys.argv[3] == '--':
+                sys.argv = [sys.argv[0], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]]
+if len(sys.argv) == 6:
+    if "" in sys.argv:
+        print('sagrep: empty argument. Check for an empty pattern or filename.', file=sys.stderr)
+        raise SystemExit(2)
+    option = sys.argv[1]
+    if option not in ['-n', '-ni', '-in', '-Fn', '-Fni', '-Fin', '-c', '-ci', '-ic', '-Fnc', '-Fic', '-nci']:
+        raise SystemExit(2)
+    if sys.argv[2] != '--':
+        if option != '-Fnc':
+            raise SystemExit(2)
+        word = sys.argv[2]
+        if not word.isascii():
+            raise SystemExit(2)
+        if not word.isprintable():
+            raise SystemExit(2)
+        if len(word) > 8:
+            raise SystemExit(2)
+        if word.startswith("-"):
+            raise SystemExit(2)
+        leftName = sys.argv[3]
+        if not leftName.isascii():
+            raise SystemExit(2)
+        if not leftName.isalnum():
+            raise SystemExit(2)
+        if len(leftName) > 64:
+            raise SystemExit(2)
+        try:
+            with open(leftName, "rb") as leftFile:
+                leftBytes = leftFile.read(262145)
+        except OSError:
+            raise SystemExit(2)
+        if len(leftBytes) > 262144:
+            raise SystemExit(2)
+        if not leftBytes.isascii():
+            raise SystemExit(2)
+        if b"\x00" in leftBytes:
+            raise SystemExit(2)
+        centerName = sys.argv[4]
+        if not centerName.isascii():
+            raise SystemExit(2)
+        if not centerName.isalnum():
+            raise SystemExit(2)
+        if len(centerName) > 64:
+            raise SystemExit(2)
+        try:
+            with open(centerName, "rb") as centerFile:
+                centerBytes = centerFile.read(262145)
+        except OSError:
+            raise SystemExit(2)
+        if len(centerBytes) > 262144:
+            raise SystemExit(2)
+        if not centerBytes.isascii():
+            raise SystemExit(2)
+        if b"\x00" in centerBytes:
+            raise SystemExit(2)
+        rightName = sys.argv[5]
+        if not rightName.isascii():
+            raise SystemExit(2)
+        if not rightName.isalnum():
+            raise SystemExit(2)
+        if len(rightName) > 64:
+            raise SystemExit(2)
+        try:
+            with open(rightName, "rb") as rightFile:
+                rightBytes = rightFile.read(262145)
+        except OSError:
+            raise SystemExit(2)
+        if len(rightBytes) > 262144:
+            raise SystemExit(2)
+        if not rightBytes.isascii():
+            raise SystemExit(2)
+        if b"\x00" in rightBytes:
+            raise SystemExit(2)
+        seen = False
+        for index in [0, 1, 2]:
+            if index == 0:
+                name = leftName
+                contents = leftBytes
+            elif index == 1:
+                name = centerName
+                contents = centerBytes
+            else:
+                name = rightName
+                contents = rightBytes
+            amount = 0
+            for entry in contents.split(b"\n"):
+                if word.encode("ascii") in entry:
+                    amount = amount + 1
+                    seen = True
+            print(name + ":" + str(amount))
+        raise SystemExit(0 if seen else 1)
+    countOnly = option in ['-c', '-ci', '-ic', '-Fnc', '-Fic', '-nci']
+    ignoreCase = option in ['-ni', '-in', '-Fni', '-Fin', '-ci', '-ic', '-Fic', '-nci']
+    term = sys.argv[3]
+    if not term.isascii():
+        raise SystemExit(2)
+    if not term.isprintable():
+        raise SystemExit(2)
+    if len(term) > 24:
+        raise SystemExit(2)
+    if ignoreCase:
+        term = term.lower()
+    lhs = sys.argv[4]
+    if not lhs.isascii():
+        raise SystemExit(2)
+    if not lhs.isalnum():
+        raise SystemExit(2)
+    if len(lhs) > 64:
+        raise SystemExit(2)
+    try:
+        with open(lhs, "rb") as firstInput:
+            leftBody = firstInput.read(262145)
+    except OSError:
+        raise SystemExit(2)
+    if len(leftBody) > 262144:
+        raise SystemExit(2)
+    if not leftBody.isascii():
+        raise SystemExit(2)
+    if b"\x00" in leftBody:
+        raise SystemExit(2)
+    rhs = sys.argv[5]
+    if not rhs.isascii():
+        raise SystemExit(2)
+    if not rhs.isalnum():
+        raise SystemExit(2)
+    if len(rhs) > 64:
+        raise SystemExit(2)
+    try:
+        with open(rhs, "rb") as secondInput:
+            rightBody = secondInput.read(262145)
+    except OSError:
+        raise SystemExit(2)
+    if len(rightBody) > 262144:
+        raise SystemExit(2)
+    if not rightBody.isascii():
+        raise SystemExit(2)
+    if b"\x00" in rightBody:
+        raise SystemExit(2)
+    anyHit = False
+    for which in [0, 1]:
+        if which == 0:
+            label = lhs
+            block = leftBody
+        else:
+            label = rhs
+            block = rightBody
+        lineNumber = 0
+        hits = 0
+        for row in block.split(b"\n"):
+            lineNumber = lineNumber + 1
+            compared = row
+            if ignoreCase:
+                compared = row.lower()
+            if term.encode("ascii") in compared:
+                hits = hits + 1
+                anyHit = True
+                if not countOnly:
+                    print(label + ":" + str(lineNumber) + ":" + row.decode("ascii"))
+        if countOnly:
+            print(label + ":" + str(hits))
+    raise SystemExit(0 if anyHit else 1)
+if len(sys.argv) == 2:
+    if "" in sys.argv:
+        print('sagrep: empty argument. Check for an empty pattern or filename.', file=sys.stderr)
+        raise SystemExit(2)
+    request = sys.argv[1]
+    if not request.isascii():
+        raise SystemExit(2)
+    if not request.isprintable():
+        raise SystemExit(2)
+    if len(request) > 8:
+        raise SystemExit(2)
+    if request.startswith("-"):
+        print('sagrep: unsupported option', file=sys.stderr)
+        raise SystemExit(2)
+    body = sys.stdin.buffer.read(262145)
+    if len(body) > 262144:
+        raise SystemExit(2)
+    if not body.isascii():
+        raise SystemExit(2)
+    marked = b"\x00" in body
+    foundLine = False
+    for row in body.split(b"\n"):
+        if request.encode("ascii") in row:
+            if not marked:
+                print(row.decode("ascii"))
+            foundLine = True
+    if marked:
+        if foundLine:
+            print('Binary file (standard input) matches', file=sys.stderr)
+    raise SystemExit(0 if foundLine else 1)
+if len(sys.argv) != 3:
+    if len(sys.argv) != 4:
+        if len(sys.argv) != 5:
+            print('usage: sagrep OPTION PATTERN [FILE]', file=sys.stderr)
+            raise SystemExit(2)
+if "" in sys.argv:
+    print('sagrep: empty argument. Check for an empty pattern or filename.', file=sys.stderr)
+    raise SystemExit(2)
+setting = sys.argv[1]
+if setting in ['-c', '-l', '-lc', '-cl', '-ic', '-ci', '-il', '-li', '-Fnc', '-Fic', '-Fcl', '-Fli', '-ncl', '-nci']:
+    if (len(sys.argv) == 4 and sys.argv[3] != '-') or (len(sys.argv) == 5 and sys.argv[2] == '--'):
+        emitName = setting in ['-l', '-lc', '-cl', '-il', '-li', '-Fcl', '-Fli', '-ncl']
+        ignoreAsciiCase = setting in ['-ic', '-ci', '-il', '-li', '-Fic', '-Fli', '-nci']
+        query = sys.argv[len(sys.argv) - 2]
+        filename = sys.argv[len(sys.argv) - 1]
+        if len(sys.argv) == 4:
+            if query.startswith("-"):
+                raise SystemExit(2)
+        if not query.isascii():
+            raise SystemExit(2)
+        if not query.isprintable():
+            raise SystemExit(2)
+        if len(query) > 24:
+            raise SystemExit(2)
+        if not filename.isascii():
+            raise SystemExit(2)
+        if filename != 'input.txt':
+            if not filename.isalnum():
+                if filename.count("-") != 1:
+                    raise SystemExit(2)
+                if filename.startswith("-"):
+                    raise SystemExit(2)
+                if filename.endswith("-"):
+                    raise SystemExit(2)
+                normalized = filename.replace("-", "")
+                if not normalized.isalnum():
+                    raise SystemExit(2)
+        if len(filename) > 64:
+            raise SystemExit(2)
+        try:
+            with open(filename, "rb") as source:
+                data = source.read(100000001 if filename == 'input.txt' else 16777217)
+        except OSError:
+            raise SystemExit(2)
+        if len(data) > (100000000 if filename == 'input.txt' else 16777216):
+            raise SystemExit(2)
+        if not data.isascii():
+            raise SystemExit(2)
+        data = data.replace(b"\x00", b"\n")
+        if ignoreAsciiCase:
+            query = query.lower()
+        count = 0
+        for line in data.split(b"\n"):
+            current = line
+            if ignoreAsciiCase:
+                current = line.lower()
+            if query.encode("ascii") in current:
+                if count == 9223372036854775807:
+                    raise SystemExit(2)
+                count = count + 1
+        if emitName:
+            if count > 0:
+                print(filename)
+                raise SystemExit(0)
+            raise SystemExit(1)
+        print(count)
+        found = count > 0
+        raise SystemExit(0 if found else 1)
+if len(sys.argv) == 4:
+    if sys.argv[3] == '-':
+        if not setting.startswith("-"):
+            if not setting.isascii():
+                raise SystemExit(2)
+            if not setting.isprintable():
+                raise SystemExit(2)
+            if len(setting) > 8:
+                raise SystemExit(2)
+            item = sys.argv[2]
+            if not item.isascii():
+                raise SystemExit(2)
+            if not item.isalnum():
+                raise SystemExit(2)
+            if len(item) > 64:
+                raise SystemExit(2)
+            try:
+                with open(item, "rb") as reader:
+                    fileBytes = reader.read(65537)
+            except OSError:
+                raise SystemExit(2)
+            if len(fileBytes) > 65536:
+                raise SystemExit(2)
+            if not fileBytes.isascii():
+                raise SystemExit(2)
+            if b"\x00" in fileBytes:
+                raise SystemExit(2)
+            selected = False
+            for rowA in fileBytes.split(b"\n"):
+                if setting.encode("ascii") in rowA:
+                    print(item + ':' + rowA.decode("ascii"))
+                    selected = True
+            streamBytes = sys.stdin.buffer.read(65537)
+            if len(streamBytes) > 65536:
+                raise SystemExit(2)
+            if not streamBytes.isascii():
+                raise SystemExit(2)
+            if b"\x00" in streamBytes:
+                raise SystemExit(2)
+            for rowB in streamBytes.split(b"\n"):
+                if setting.encode("ascii") in rowB:
+                    print('(standard input):' + rowB.decode("ascii"))
+                    selected = True
+            raise SystemExit(0 if selected else 1)
+if len(sys.argv) == 4:
+    if setting in ['-n', '-F']:
+        if sys.argv[2] == '--':
+            termArg = sys.argv[3]
+            if not termArg.isascii():
+                raise SystemExit(2)
+            if not termArg.isprintable():
+                raise SystemExit(2)
+            if len(termArg) > 8:
+                raise SystemExit(2)
+            numbered = setting == '-n'
+            payload = sys.stdin.buffer.read(65537)
+            if len(payload) > 65536:
+                raise SystemExit(2)
+            if not payload.isascii():
+                raise SystemExit(2)
+            if b"\x00" in payload:
+                raise SystemExit(2)
+            index = 0
+            matched = False
+            for record in payload.split(b"\n"):
+                index = index + 1
+                if termArg.encode("ascii") in record:
+                    if numbered:
+                        print(str(index) + ":" + record.decode("ascii"))
+                    else:
+                        print(record.decode("ascii"))
+                    matched = True
+            raise SystemExit(0 if matched else 1)
+showLines = False
+if len(sys.argv) == 3:
+    if not setting.startswith("-"):
+        if sys.argv[2] != '-':
+            showLines = True
+elif len(sys.argv) == 4:
+    if setting in ['--', '-F', '-n', '-i', '-in', '-ni', '-Fn', '-nF', '-Fi', '-iF', '-Fin', '-Fni']:
+        showLines = True
+else:
+    if setting in ['-F', '-n', '-i', '-in', '-ni', '-Fn', '-nF', '-Fi', '-iF', '-Fin', '-Fni']:
+        if sys.argv[2] == '--':
+            showLines = True
+if showLines:
+    word = sys.argv[len(sys.argv) - 2]
+    path = sys.argv[len(sys.argv) - 1]
+    if not word.isascii():
+        raise SystemExit(2)
+    if not word.isprintable():
+        raise SystemExit(2)
+    if len(word) > 24:
+        raise SystemExit(2)
+    showNumber = False
+    fold = False
+    if len(sys.argv) == 4:
+        if setting != '--':
+            if word.startswith("-"):
+                raise SystemExit(2)
+    if len(sys.argv) != 3:
+        showNumber = setting in ['-n', '-in', '-ni', '-Fn', '-nF', '-Fin', '-Fni']
+        fold = setting in ['-i', '-in', '-ni', '-Fi', '-iF', '-Fin', '-Fni']
+    if not path.isascii():
+        raise SystemExit(2)
+    if path != 'input.txt':
+        if not path.isalnum():
+            if path.count("-") != 1:
+                raise SystemExit(2)
+            if path.startswith("-"):
+                raise SystemExit(2)
+            if path.endswith("-"):
+                raise SystemExit(2)
+            compact = path.replace("-", "")
+            if not compact.isalnum():
+                raise SystemExit(2)
+    if len(path) > 64:
+        raise SystemExit(2)
+    try:
+        with open(path, "rb") as file:
+            payload = file.read(100000001 if path == 'input.txt' else 16777217)
+    except OSError:
+        raise SystemExit(2)
+    if len(payload) > (100000000 if path == 'input.txt' else 16777216):
+        raise SystemExit(2)
+    if not payload.isascii():
+        raise SystemExit(2)
+    binary = b"\x00" in payload
+    if fold:
+        word = word.lower()
+    index = 0
+    matched = False
+    for record in payload.split(b"\n"):
+        index = index + 1
+        compared = record
+        if fold:
+            compared = record.lower()
+        if word.encode("ascii") in compared:
+            if not binary:
+                if showNumber:
+                    print(str(index) + ":" + record.decode("ascii"))
+                else:
+                    print(record.decode("ascii"))
+            matched = True
+    if binary:
+        if matched:
+            print('Binary file ' + path + ' matches', file=sys.stderr)
+    raise SystemExit(0 if matched else 1)
+if len(sys.argv) == 5:
+    if sys.argv[1] == '-l':
+        if sys.argv[2] != '-c':
+            print('sagrep: unsupported option', file=sys.stderr)
+            raise SystemExit(2)
+    elif sys.argv[1] == '-c':
+        if sys.argv[2] != '-l':
+            print('sagrep: unsupported option', file=sys.stderr)
+            raise SystemExit(2)
+    else:
+        print('sagrep: unsupported option', file=sys.stderr)
+        raise SystemExit(2)
+    pattern = sys.argv[3]
+else:
+    pattern = sys.argv[2]
+if not pattern:
+    raise SystemExit(2)
+if not pattern.isascii():
+    raise SystemExit(2)
+if not pattern.isprintable():
+    raise SystemExit(2)
+if len(pattern) > 8:
+    if len(pattern) > 24:
+        raise SystemExit(2)
+    if len(sys.argv) == 3:
+        if sys.argv[1] not in ['-l', '-c']:
+            raise SystemExit(2)
+    elif len(sys.argv) == 4:
+        if sys.argv[1] not in ['-ic', '-ci', '-inc', '-nic', '-cin', '-cni', '-nci', '-icn', '-Fic', '-Fci', '-iFc', '-ciF']:
+            raise SystemExit(2)
+    else:
+        raise SystemExit(2)
+if len(sys.argv) == 3:
+    if sys.argv[1] == '-l':
+        for line in sys.stdin.buffer:
+            if pattern.encode("ascii") in line:
+                print('(standard input)')
+                raise SystemExit(0)
+        raise SystemExit(1)
+    if sys.argv[1] == '-c':
+        count = 0
+        for line in sys.stdin.buffer:
+            if pattern.encode("ascii") in line:
+                if count == 9223372036854775807:
+                    raise SystemExit(2)
+                count = count + 1
+        print(count)
+        found = count > 0
+        raise SystemExit(0 if found else 1)
+    if sys.argv[1] == '-n':
+        termArg = pattern
+        numbered = True
+    elif sys.argv[2] == '-':
+        termArg = sys.argv[1]
+        if not termArg.isascii():
+            raise SystemExit(2)
+        if not termArg.isprintable():
+            raise SystemExit(2)
+        if len(termArg) > 8:
+            raise SystemExit(2)
+        if termArg.startswith("-"):
+            print('sagrep: unsupported option', file=sys.stderr)
+            raise SystemExit(2)
+        numbered = False
+    else:
+        print('sagrep: unsupported option', file=sys.stderr)
+        raise SystemExit(2)
+    payload = sys.stdin.buffer.read(65537)
+    if len(payload) > 65536:
+        raise SystemExit(2)
+    if not payload.isascii():
+        raise SystemExit(2)
+    if b"\x00" in payload:
+        raise SystemExit(2)
+    index = 0
+    matched = False
+    for record in payload.split(b"\n"):
+        index = index + 1
+        if termArg.encode("ascii") in record:
+            if numbered:
+                print(str(index) + ":" + record.decode("ascii"))
+            else:
+                print(record.decode("ascii"))
+            matched = True
+    raise SystemExit(0 if matched else 1)
+if len(sys.argv) == 4:
+    if sys.argv[1] in ['-ic', '-ci', '-inc', '-nic', '-cin', '-cni', '-nci', '-icn', '-Fic', '-Fci', '-iFc', '-ciF']:
+        if sys.argv[3] != '-':
+            print('sagrep: unsupported option', file=sys.stderr)
+            raise SystemExit(2)
+        foldedKey = pattern.lower()
+        count = 0
+        for line in sys.stdin.buffer:
+            if foldedKey.encode("ascii") in line.lower():
+                if count == 9223372036854775807:
+                    raise SystemExit(2)
+                count = count + 1
+        print(count)
+        found = count > 0
+        raise SystemExit(0 if found else 1)
+if len(sys.argv) == 5:
+    filename = sys.argv[4]
+    namesOnly = True
+else:
+    if sys.argv[1] == '-l':
+        namesOnly = True
+    elif sys.argv[1] == '-lc':
+        namesOnly = True
+    elif sys.argv[1] == '-cl':
+        namesOnly = True
+    elif sys.argv[1] == '-c':
+        namesOnly = False
+    else:
+        print('sagrep: unsupported option', file=sys.stderr)
+        raise SystemExit(2)
+    filename = sys.argv[3]
+if not filename.isascii():
+    raise SystemExit(2)
+if not filename.isalnum():
+    raise SystemExit(2)
+if len(filename) > 64:
+    raise SystemExit(2)
+try:
+    with open(filename, "rb") as source:
+        data = source.read(65537)
+except OSError:
+    raise SystemExit(2)
+if len(data) > 65536:
+    raise SystemExit(2)
+count = 0
+for line in data.split(b"\n"):
+    if pattern.encode("ascii") in line:
+        if count == 9223372036854775807:
+            raise SystemExit(2)
+        count = count + 1
+if namesOnly:
+    if count > 0:
+        print(filename)
+        raise SystemExit(0)
+    raise SystemExit(1)
+print(count)
+found = count > 0
+raise SystemExit(0 if found else 1)

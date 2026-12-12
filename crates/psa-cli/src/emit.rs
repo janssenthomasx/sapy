@@ -5,6 +5,9 @@
 //! inferred facts; the SLA checker and the SA Referee verify them
 //! downstream. Anything the subset cannot express is a loud error.
 
+#[path = "bounded_stdin.rs"]
+pub(crate) mod bounded_stdin;
+
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::srcmap::{
@@ -446,6 +449,7 @@ pub struct Emitter {
     /// which is what unwinds a callee's exception through
     /// frames that have no try of their own.
     program_exc: bool,
+    bounded_input: Option<bounded_stdin::Read>,
     /// Loop-else support: a stack with one entry per loop
     /// currently being emitted (innermost last). The entry is
     /// the loop's break-flag variable name when the loop has an
@@ -982,6 +986,74 @@ pub fn emit_program(prog: &Program) -> Result<(String, String), Diagnostic> {
     Ok((text, runtime))
 }
 
+/// A terminal, unhandled SystemExit at module scope is a process status,
+/// not a regular Exception. Only accept proved 0/1/2 codes: the existing
+/// main return path checks i64 and lowers to i32, without a host exit API.
+/// Keep the old exception path for handlers, helpers, shadowing and any
+/// form not proved here. Work on the cloned AST, before closure conversion.
+fn lower_terminal_process_status(prog: &mut Program) -> bool {
+    let Some((last, body)) = prog.top.split_last() else { return false };
+    let Stmt::Raise { value: Some(Expr::Call(fun, args, kwargs, _)), line, anchor } = last
+        else { return false };
+    let [arg] = args.as_slice() else { return false };
+    if !matches!(fun.as_ref(), Expr::Name(n, _) if n == "SystemExit")
+        || !kwargs.is_empty() || anchor.source != 0 || anchor.is_synthetic()
+        || !prog.funcs.is_empty() || !prog.classes.is_empty() || !prog.imports.is_empty()
+        || !prog.std_imports.is_empty() || !prog.modules.is_empty()
+        || !prog.mod_attrs.is_empty() || !prog.const_names.is_empty()
+    {
+        return false;
+    }
+
+    // Only direct bindings and effect statements. A conditional printing
+    // block cannot change a proved scalar binding on one branch. A walrus
+    // could bind in a subexpression, including an f-string.
+    let effect = |s: &Stmt| matches!(s, Stmt::ExprStmt { .. } | Stmt::Pass { .. });
+    let mut flags = HashSet::new();
+    let mut bindings = HashSet::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Assign { name, value, .. } => {
+                if name == "SystemExit" || !bindings.insert(name) { return false; }
+                if matches!(value, Expr::Bool(_) | Expr::Bin {
+                    op: BinOp::Eq | BinOp::NotEq | BinOp::In | BinOp::NotIn
+                        | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq, ..
+                }) {
+                    flags.insert(name);
+                }
+            }
+            Stmt::If { arms, els, .. }
+                if arms.iter().all(|(_, block)| block.iter().all(effect))
+                    && els.as_ref().is_none_or(|block| block.iter().all(effect)) => {}
+            x if effect(x) => {}
+            _ => return false,
+        }
+    }
+    let mut nested_binding = false;
+    walk_stmts_exprs(body, &mut |expr| {
+        nested_binding |= matches!(expr, Expr::Walrus { .. } | Expr::Lambda { .. });
+    });
+    if nested_binding { return false; }
+
+    let finite = |e: &Expr| matches!(e, Expr::Int(0..=2));
+    let status = |e: &Expr| finite(e) || matches!(e,
+        Expr::IfExp { cond, then, els, hoisted_setup: false }
+            if matches!(cond.as_ref(), Expr::Name(n, _) if flags.contains(n))
+                && finite(then) && finite(els)
+    );
+    // A named status must have just been assigned, without an intervening
+    // control path or a second evaluation of its original expression.
+    if !(status(arg) || matches!((arg, body.last()),
+        (Expr::Name(n, _), Some(Stmt::Assign { name, value, .. }))
+            if n == name && status(value)))
+    {
+        return false;
+    }
+    let ret = Stmt::Return { value: Some(arg.clone()), line: *line, anchor: *anchor };
+    *prog.top.last_mut().unwrap() = ret;
+    true
+}
+
 /// Emit the program and return the generated SLA, the runtime
 /// module text (Stage B: the prelude, returned separately for the
 /// driver to write as `psa_runtime.sla` beside the emitted file),
@@ -997,10 +1069,45 @@ pub fn emit_program_with_map(
     sources: Vec<SourceEntry>,
     generated_path: &str,
 ) -> Result<(String, String, SourceMap), Diagnostic> {
+    emit_driver_program(prog, sources, generated_path, None)
+}
+
+pub(crate) fn emit_driver_program(
+    prog: &Program,
+    sources: Vec<SourceEntry>,
+    generated_path: &str,
+    input: Option<bounded_stdin::Profile>,
+) -> Result<(String, String, SourceMap), Diagnostic> {
     // D3: lambdas desugar into synthetic defs before anything
     // else runs; the analysis and emission passes never see a
     // Lambda node.
     let mut prog = prog.clone();
+    let input_profile = input.is_some();
+    let (bounded_input, lines, file, choice) = match input {
+        Some(bounded_stdin::Profile::One(read)) => (Some(read), None, None, None),
+        Some(bounded_stdin::Profile::Lines(plan)) => (None, Some(plan), None, None),
+        Some(bounded_stdin::Profile::File(plan)) => (None, None, Some(plan), None),
+        Some(bounded_stdin::Profile::Choice(plan)) => (None, None, None, Some(plan)),
+        None => (None, None, None, None),
+    };
+    let argv_profile = lines.is_some() || file.is_some() || choice.is_some()
+        || bounded_input.as_ref().is_some_and(|input| input.takes_argv());
+    if let Some(input) = &bounded_input { input.lower_guards(&mut prog); }
+    let stream_anchor = if lines.is_some() || file.is_some() || choice.is_some() {
+        prog.top.first().map(Stmt::anchor)
+    } else { None };
+    if let Some(plan) = &choice { plan.lower_guards(&mut prog); }
+    if let Some(plan) = &file { plan.lower_guards(&mut prog); }
+    if let Some(plan) = &lines { plan.lower_guards(&mut prog); }
+    let profile = if choice.is_some() { "--checked-input" }
+        else if file.is_some() { "--bounded-read-count" }
+        else if lines.is_some() { "--stream-argv-stdin" }
+        else if argv_profile { "--bounded-argv-stdin" } else { "--bounded-stdin" };
+    let terminal_status = lower_terminal_process_status(&mut prog);
+    if input_profile && !terminal_status {
+        return Err(eerr_at(prog.top.last().map(Stmt::anchor),
+            &format!("{profile}: expected a final SystemExit with a proved 0/1/2 status")));
+    }
     desugar_program(&mut prog)?;
     let prog = &prog;
     let mut em = Emitter {
@@ -1090,6 +1197,7 @@ pub fn emit_program_with_map(
         std_os: prog.std_imports.iter().any(|m| m == "os"),
         used_psa_os: false,
         program_exc: false,
+        bounded_input,
         loop_else_stack: Vec::new(),
     };
     em.program_exc = prog.funcs.iter().any(|f| stmts_use_exc(&f.body))
@@ -1263,17 +1371,29 @@ pub fn emit_program_with_map(
         );
         main_ctx.line("__psa_class_attrs_seed();");
     }
+    if let Some(plan) = &choice { plan.emit(&mut em, &mut main_ctx)?; }
+    if let Some(plan) = &file { plan.emit(&mut em, &mut main_ctx)?; }
+    if let Some(plan) = &lines { plan.emit(&mut em, &mut main_ctx)?; }
     em.emit_linear_body(&mut main_ctx, &prog.top, true)?;
+    if em.bounded_input.is_some() {
+        return Err(eerr_at(prog.top.first().map(Stmt::anchor),
+            &format!("{profile}: the checked stdin read did not reach the direct assignment")));
+    }
     // P1: main's fallthrough return is psa-added, anchored to the
     // last top-level statement (definition-site precision).
-    if let Some(last) = prog.top.last() {
-        main_ctx.set_anchor(stmt_anchor(last), SegKind::Stmt, Precision::Function, None);
-        main_ctx.set_anchor_origin(Origin::Synthetic);
+    // A promoted terminal SystemExit already emitted its source-anchored
+    // return. Appending an unreachable second return is not valid SA.
+    if !terminal_status {
+        if let Some(last) = prog.top.last() {
+            main_ctx.set_anchor(stmt_anchor(last), SegKind::Stmt, Precision::Function, None);
+            main_ctx.set_anchor_origin(Origin::Synthetic);
+        }
+        main_ctx.line("return 0;");
     }
-    main_ctx.line("return 0;");
     // P1: main's text is a segment writer: header (anchored to the
     // first top-level statement), prologue, body, closer.
-    let main_anchor = prog.top.first().map(stmt_anchor).unwrap_or_else(SourceAnchor::synthetic);
+    let main_anchor = stream_anchor.or_else(|| prog.top.first().map(stmt_anchor))
+        .unwrap_or_else(SourceAnchor::synthetic);
     let mut main_txt = SegmentWriter::new();
     main_txt.push_line("fn main() -> i32 {", &SegMeta::fn_header(main_anchor, "main".to_string()));
     main_txt.append_writer(std::mem::take(&mut main_ctx.prologue));
@@ -1628,6 +1748,26 @@ pub fn emit_program_with_map(
     let mut asm = SegmentWriter::with_sources(sources);
     let prelude_meta = SegMeta::prelude(SegKind::Stmt);
     asm.push_raw(RUNTIME_IMPORT_LINE, &prelude_meta);
+    if choice.is_some() || lines.as_ref().is_some_and(|plan| plan.array_input()) {
+        // The standard array reader and the pointer-to-first-byte macro
+        // are used here in main; wrapper imports are module-local.
+        asm.push_raw("@import \"sa_std/io/io.sai\"\n", &prelude_meta);
+        asm.push_raw("@import \"sa_std/core/ptr/ptr.sa\"\n", &prelude_meta);
+    }
+    if choice.is_some() {
+        asm.push_raw("@import \"sa_std/io/file/fs.sai\"\n", &prelude_meta);
+        asm.push_raw("@import \"sa_std/string.sa\"\n", &prelude_meta);
+    }
+    if file.is_some() {
+        asm.push_raw("@import \"sa_std/io/file/fs.sai\"\n", &prelude_meta);
+    } else if input_profile {
+        asm.push_raw("@import \"sla_std/wrap/io.sla\"\n", &prelude_meta);
+    }
+    if argv_profile {
+        let output = choice.as_ref().is_some_and(|plan| plan.prints_lines());
+        if output { asm.push_raw("@import \"sla_std/wrap/fmt.sla\"\n", &prelude_meta); }
+        asm.push_raw(&bounded_stdin::argv_helpers(file.is_some(), choice.as_ref()), &prelude_meta);
+    }
     if em.used_static_list_print {
         // The static Vec display emits literal STR_PTR/STR_LEN calls
         // in this module, not in psa_runtime. Imported macros need
@@ -12020,6 +12160,14 @@ impl Emitter {
         line: u32,
         placement: ExprPlacement<'_>,
     ) -> Result<(String, Ty), Diagnostic> {
+        // Resolve only a direct, checked consumer in this opt-in module.
+        // The ordinary assignment, bool type and source mapping stay intact.
+        if matches!(placement, ExprPlacement::DirectMembership)
+            && self.bounded_input.as_ref().is_some_and(|input| input.matches(e))
+        {
+            let input = self.bounded_input.take().unwrap();
+            return Ok((input.emit(ctx), Ty::Bool));
+        }
         match e {
             Expr::Int(v) => Ok((v.to_string(), Ty::Int)),
             Expr::BigInt(d) => {
