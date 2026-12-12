@@ -1,0 +1,12 @@
+def seen(n):
+    print(n)
+    return n
+
+def fraction(n):
+    print(n)
+    return n + 0.5
+
+def total(a, b, c):
+    return a + b + c
+
+print(total(seen(7), int(fraction(8)), int(fraction(-9))))

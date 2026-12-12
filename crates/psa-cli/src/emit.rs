@@ -56,6 +56,9 @@ enum ExprPlacement<'a> {
         arity: usize,
         expected_return: Ty,
         projected_return: &'a Cell<Option<Ty>>,
+        /// Only set for a potential second conversion in the same call.
+        /// Its bool signature must be verified after lowering this payload.
+        paired_later: Option<&'a Expr>,
     },
 }
 
@@ -5844,8 +5847,11 @@ impl Emitter {
                                 && ctx.prologue.text.len() == site.prologue && ctx.vars == vars
                                 && self.direct_scalar_operand_may_call(ctx, &args[0]) == Some(true)
                                 && match placement {
-                                    ExprPlacement::I64PositionalArgument { callee, arity, expected_return, .. } =>
-                                        self.i64_positional_return(callee, arity) == Some(expected_return),
+                                    ExprPlacement::I64PositionalArgument {
+                                        callee, arity, expected_return, paired_later, ..
+                                    } => self.i64_positional_return(callee, arity) == Some(expected_return)
+                                        && paired_later.is_none_or(|later|
+                                            self.proves_next_literal_bool_cast(ctx, &args[0], later)),
                                     _ => true,
                                 }
                         }) {
@@ -10136,6 +10142,55 @@ impl Emitter {
             if args.len() == 1 && kwargs.is_empty()
                 && matches!(&**callee, Expr::Name(name, _) if name == "int"
                     && ctx.lookup(name).is_none() && !self.defs.contains_key(name)))
+    }
+
+    /// Some(None) is the established pure suffix. One possible mate
+    /// may be nominated, but neither its result type nor its placement
+    /// is trusted until the first bool payload has actually lowered.
+    fn i64_projection_followup(
+        &self, ctx: &Ctx, cast: &Expr, rest: &[Expr], permit_pair: bool,
+    ) -> Option<Option<usize>> {
+        let mut mate = None;
+        for (i, later) in rest.iter().enumerate() {
+            if matches!(later, Expr::Int(_))
+                || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int))
+            {
+                continue;
+            }
+            if !permit_pair || mate.is_some() || !self.is_direct_builtin_int(ctx, later) {
+                return None;
+            }
+            let (Expr::Call(_, first, _, _), Expr::Call(_, next, _, _)) = (cast, later)
+                else { return None; };
+            let layout = signed_literal_direct_call(first.first()?)?;
+            if signed_literal_direct_call(next.first()?) != Some(layout) {
+                return None;
+            }
+            mate = Some(i);
+        }
+        Some(mate)
+    }
+
+    /// After emitting the first payload, the other call has the same
+    /// now-known Bool signature and only independent, inline i64
+    /// literal inputs. No second setup is needed or allowed.
+    fn proves_next_literal_bool_cast(&self, ctx: &Ctx, first: &Expr, next_cast: &Expr) -> bool {
+        let Some((name, arity)) = signed_literal_direct_call(first) else { return false; };
+        let Expr::Call(_, next, _, _) = next_cast else { return false; };
+        let Some(next) = next.first() else { return false; };
+        self.is_direct_builtin_int(ctx, next_cast)
+            && signed_literal_direct_call(next) == Some((name, arity))
+            && ctx.lookup(name).is_none()
+            && !self.in_progress.iter().any(|n| n == name)
+            && self.defs.get(name).is_some_and(|def| {
+                !def.is_async && def.vararg.is_none() && def.kwarg.is_none()
+                    && def.params.len() == arity && def.params.iter().all(|(_, d)| d.is_none())
+            })
+            && self.sigs.get(name).is_some_and(|sig| {
+                sig.ret == Some(Ty::Bool) && sig.params.len() == arity
+                    && sig.params.iter().all(|ty| *ty == Ty::Int)
+            })
+            && self.direct_scalar_operand_may_call(ctx, next) == Some(true)
     }
 
     fn i64_positional_return(&self, name: &str, arity: usize) -> Option<Ty> {
@@ -15714,45 +15769,66 @@ impl Emitter {
                 }
                 let mut arg_codes = vec![String::new(); args.len()];
                 let mut arg_tys = vec![Ty::Void; args.len()];
-                let projected_return = Cell::new(None);
+                // Do not combine two casts with defaults, keywords,
+                // or any wider result-layout/projection rule.
+                let permit_pair = implicit_slot_identity && supplied_count == args.len();
+                let mut projected_return = None;
+                let mut paired_projection: Option<(usize, usize)> = None;
                 let evaluated = (|| -> Result<(), Diagnostic> {
                     for (eval_index, ai) in eval_slots.into_iter().enumerate() {
                         let a = &args[ai];
-                        let expected_return = positional_order.as_ref().and_then(|(site, vars)| {
+                        let projection = positional_order.as_ref().and_then(|(site, vars)| {
                             if ai > 0 && self.is_direct_builtin_int(ctx, a)
                                 && ctx.out.text.len() == site.output
                                 && ctx.prologue.text.len() == site.prologue && ctx.vars == *vars
                                 && arg_tys[..ai].iter().all(|t| *t == Ty::Int)
-                                && args[..ai].iter().try_fold(false, |has_call, earlier| {
+                                && args[..ai].iter().enumerate().try_fold(false, |has_call, (i, earlier)| {
+                                    if paired_projection == Some((i, ai)) {
+                                        // This actual already lowered as a
+                                        // proved effectful inline cast.
+                                        return Some(true);
+                                    }
                                     self.direct_scalar_operand_may_call(ctx, earlier)
                                         .map(|called| has_call || called)
                                 }) == Some(true)
-                                // The remaining actuals must add no setup
-                                // and must not force a non-i64 formal.
-                                && args[ai + 1..].iter().all(|later|
-                                    matches!(later, Expr::Int(_))
-                                        || matches!(later, Expr::Name(n, _) if ctx.lookup(n) == Some(Ty::Int)))
                             {
+                                let later = self.i64_projection_followup(
+                                    ctx, a, &args[ai + 1..], permit_pair && paired_projection.is_none(),
+                                )?.map(|i| ai + 1 + i);
                                 self.i64_positional_return(&fname, args.len())
-                                    .filter(|ret| !require_i64_result || *ret == Ty::Int)
+                                    .filter(|ret| {
+                                        !(require_i64_result || later.is_some() || paired_projection.is_some())
+                                            || *ret == Ty::Int
+                                    })
+                                    .map(|ret| (ret, later))
                             } else {
                                 None
                             }
                         });
+                        let inline_result = Cell::new(None);
                         // Pack *args/**kwargs as dynamic container slots;
                         // a string literal also pins its parameter Dyn.
                         let (mut c, t) = if Some(ai) == vararg_slot || Some(ai) == kwarg_slot {
                             (self.emit_container_temp(ctx, a, line)?, Ty::Dyn)
                         } else if let Expr::Str(s) = a {
                             (self.emit_str_temp(ctx, s, line)?, Ty::Dyn)
-                        } else if let Some(expected_return) = expected_return {
+                        } else if let Some((expected_return, later)) = projection {
                             self.emit_expr_at(ctx, a, line, ExprPlacement::I64PositionalArgument {
                                 callee: &fname, arity: args.len(), expected_return,
-                                projected_return: &projected_return,
+                                projected_return: &inline_result,
+                                paired_later: later.map(|i| &args[i]),
                             })?
                         } else {
                             self.emit_expr(ctx, a, line)?
                         };
+                        if let Some(ret) = inline_result.get() {
+                            projected_return = Some(ret);
+                            if let Some((_, Some(later))) = projection {
+                                paired_projection = Some((ai, later));
+                            } else if paired_projection.is_some_and(|(_, later)| later == ai) {
+                                paired_projection = None;
+                            }
+                        }
                         if ordered && eval_index < explicit_count {
                             if t.is_scalar() {
                                 ctx.tmp += 1;
@@ -15783,10 +15859,13 @@ impl Emitter {
                     &arg_tys,
                     expr_span_start(&callee).unwrap_or_else(|| SourceAnchor::at(line, 0, None)),
                 )?;
-                if projected_return.get().is_some_and(|expected| {
-                    sig.ret != Some(expected) || sig.params != arg_tys
+                if projected_return.is_some_and(|expected| {
+                    paired_projection.is_some()
+                        || sig.ret != Some(expected) || sig.params != arg_tys
                         || arg_tys.iter().any(|t| *t != Ty::Int)
                 }) {
+                    // A paired position must not silently fall back
+                    // to surrounding setup after its mate went inline.
                     return Err(eerr_ctx(ctx, line,
                         "internal error: positional i64 projection disagrees with the inferred signature"));
                 }
@@ -17465,6 +17544,18 @@ fn expr_mentions(e: &Expr, name: &str) -> bool {
 /// arbitrary compound argument expression.
 fn direct_arg_has_setup(e: &Expr) -> bool {
     matches!(e, Expr::IfExp { .. } | Expr::Walrus { .. })
+}
+
+/// A direct operand call whose arguments need no name reads, calls,
+/// dynamic conversions or surrounding statement setup of their own.
+fn signed_literal_direct_call(expr: &Expr) -> Option<(&str, usize)> {
+    let Expr::Call(callee, args, kwargs, _) = expr else { return None; };
+    let Expr::Name(name, _) = &**callee else { return None; };
+    (kwargs.is_empty() && args.iter().all(|a| {
+        matches!(a, Expr::Int(_))
+            || matches!(a, Expr::Unary(UnOp::Neg, v)
+                if matches!(&**v, Expr::Int(n) if n.checked_neg().is_some()))
+    })).then_some((name.as_str(), args.len()))
 }
 
 /// In formal-order emission only these skipped slots can be traversed
@@ -23444,8 +23535,26 @@ fn escape_sla_str(s: &str) -> String {
 
 #[cfg(test)]
 mod positional_projection_tests {
-    use super::{emit_program, increasing_source_slots_with_i64_defaults};
-    use crate::ast::Expr;
+    use super::{emit_program, increasing_source_slots_with_i64_defaults, signed_literal_direct_call};
+    use crate::ast::{Expr, Stmt};
+
+    #[test]
+    fn paired_payload_shape_requires_independent_signed_literals() {
+        for (source, expected) in [
+            ("flag(7, -9)\n", Some(("flag", 2))),
+            ("flag(-9223372036854775808)\n", None),
+            ("flag(seen(7))\n", None),
+            ("flag(1 + 2)\n", None),
+            ("flag(n=7)\n", None),
+        ] {
+            let tokens = crate::lexer::lex(source).unwrap();
+            let program = crate::parser::Parser::new(tokens).parse_program().unwrap();
+            let Stmt::ExprStmt { value, .. } = &program.top[0] else {
+                panic!("expected a source call");
+            };
+            assert_eq!(signed_literal_direct_call(value), expected, "{source}");
+        }
+    }
 
     #[test]
     fn source_slot_certificate_checks_order_and_the_exact_omissions() {

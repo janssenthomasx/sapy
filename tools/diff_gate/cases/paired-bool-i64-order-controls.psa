@@ -1,0 +1,27 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def inverse(n):
+    print(n)
+    return n < 0
+
+def weighted(a, b, c):
+    return a * 100 + b * 10 + c
+
+def spread(a, b, middle, c):
+    return a * 100 + b * 10 + middle + c
+
+# Noncommutative weights distinguish which Bool goes in which slot.
+print(weighted(seen(4), int(flag(-8)), int(flag(9))))
+print(weighted(seen(5), int(flag(8)), int(flag(-9))))
+# Use the actual bool, not the sign of the literal.
+print(weighted(seen(6), int(inverse(8)), int(inverse(-9))))
+# An independent int literal can sit between the two actuals.
+print(spread(seen(7), int(flag(-30)), 2, int(flag(1))))
+# Both calls with the same actual zero are still observed once each.
+print(weighted(seen(2), int(flag(0)), int(flag(0))))

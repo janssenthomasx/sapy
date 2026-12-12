@@ -82,6 +82,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   an inert i64 literal. A nonliteral default in any omitted slot still
   reports E2053; unknown names, duplicate positional bindings, missing
   required parameters and incompatible signatures retain their checks.
+  The paired conversion proof is limited to two inline Bool payloads
+  with the same verified fixed signature and literal i64 inputs.
+  Outer arity, Bool-callee arity, the int base policy, and earlier
+  inferred types keep their existing diagnostics.
   Standalone primitive annotations are metadata-only within a closed
   direct program. P071 pins forward, quoted, union and effectful
   annotation expressions; P072 pins rebinding, import, nested scope,

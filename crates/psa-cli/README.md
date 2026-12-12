@@ -243,7 +243,12 @@ when the written operands match strictly increasing formal slots.
 An omitted i64 literal can occupy any skipped slot, including
 between two written operands, without adding a source evaluation.
 Reordered effectful keywords still use the existing source-order
-capture path. This proof does not admit multiple staged conversions.
+capture path. Two conversions can stay inline in a fully supplied
+fixed positional i64 call when both are unshadowed `int` calls of
+the same verified static Bool function, with independent signed
+i64 literal inputs. Both use the real Bool result at their
+original argument positions. This does not expand the pair to
+defaults, keywords, other result types, or operands needing setup.
 
 ## [Historical record] The v0.1 subset — as it stood at v0.1–v0.5
 

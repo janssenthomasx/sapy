@@ -1,0 +1,24 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def total(a, b):
+    return a + b
+
+def greater(a, b):
+    return a > b
+
+def fractional(a, b):
+    return a + b + 0.5
+
+# Ordinary first single i64 projection.
+print(total(seen(7), int(flag(8))))
+# Already inferred bool and f64 returns use the old single path.
+known_bool = greater(0, 1)
+known_f64 = fractional(0, 0)
+print(greater(seen(6), int(flag(-2))))
+print(fractional(seen(4), int(flag(3))))

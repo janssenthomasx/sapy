@@ -494,6 +494,11 @@ neg gapped_i64_slots_unknown_named            PSA-E3016     emit          12:7:e
 neg gapped_i64_slots_rebound_positional       PSA-E3017     emit          12:7:error
 neg gapped_i64_slots_required_leading         PSA-E3018     emit          12:7:error
 neg gapped_i64_slots_pinned_mismatch          PSA-E2015     emit          13:7:error
+neg paired_bool_cast_missing_outer              PSA-E3010     emit          12:7:error
+neg paired_bool_cast_extra_outer                PSA-E3010     emit          12:7:error
+neg paired_bool_cast_bad_bool_arity             PSA-E2015     emit          12:40:error
+neg paired_bool_cast_out_of_profile_int_base    PSA-E5012     emit          12:36:error
+neg paired_bool_cast_pinned_outer_mismatch      PSA-E2015     emit          13:7:error
 neg import_alias                  PSA-P024       parse          1:11:found-token
 neg star_import                   PSA-P025       parse          1:16:found-token
 neg from_import_number            PSA-P026       parse          1:16:found-token
