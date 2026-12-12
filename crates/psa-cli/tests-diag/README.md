@@ -77,6 +77,10 @@ PSA=$PWD/target/release/psa python3 crates/psa-cli/tests-diag/audit_registry.py 
   Trailing omitted i64 literals do not block that proof. The default
   contrasts preserve nonliteral, wrong positional count, missing or
   duplicate argument, and incompatible inferred signature diagnostics.
+  An all-keyword source prefix can use the same proof for omitted i64
+  literals without sorting its effects. Unknown or repeated keywords
+  still report E3016 or P056 respectively; arity, defaults and the
+  already inferred signature keep their existing checks.
   Standalone primitive annotations are metadata-only within a closed
   direct program. P071 pins forward, quoted, union and effectful
   annotation expressions; P072 pins rebinding, import, nested scope,

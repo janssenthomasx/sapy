@@ -15682,6 +15682,20 @@ impl Emitter {
                 if ordered && (!ctx.try_stack.is_empty() || ctx.guard_depth > 0 || ctx.in_finally > 0) {
                     return Err(eerr_ctx(ctx, line, "ordered direct calls inside exception wrappers are not supported"));
                 }
+                // explicit_slots was populated in source order. Admit
+                // all-keyword calls onto this path only when that order
+                // is already the consecutive formal prefix and leaves
+                // a trailing default. Never sort or infer source order
+                // from the completed bound argument vector.
+                let source_prefix = if kwargs.is_empty() {
+                    Some(supplied_positional)
+                } else if supplied_positional == 0 && kwargs.len() < args.len()
+                    && explicit_slots.iter().copied().eq(0..kwargs.len())
+                {
+                    Some(kwargs.len())
+                } else {
+                    None
+                };
                 let mut eval_slots = if ordered { explicit_slots } else { Vec::new() };
                 let explicit_count = eval_slots.len();
                 for i in 0..args.len() {
@@ -15689,17 +15703,19 @@ impl Emitter {
                         eval_slots.push(i);
                     }
                 }
-                // In a fixed positional call, the binder only fills
-                // slots after the supplied prefix from the declaration.
+                // After a verified source prefix, the remaining slots
+                // can only be the binder's defaults from the declaration.
                 // An omitted i64 literal has no source evaluation to
                 // order, so it need not block the existing projection.
-                let omitted_i64_defaults = supplied_positional < args.len()
-                    && args[supplied_positional..].iter().all(|default| matches!(default, Expr::Int(_)));
-                let positional_order = (fixed && !ordered && kwargs.is_empty()
-                    && (supplied_positional == args.len() || omitted_i64_defaults)
+                let omitted_i64_defaults = source_prefix.is_some_and(|prefix| prefix < args.len()
+                    && args[prefix..].iter().all(|default| matches!(default, Expr::Int(_))));
+                let positional_order = (fixed && !ordered
                     && ctx.while_condition == WhileCondition::Outside
                     && ctx.ordered_args.is_none() && !self.program_exc && ctx.gen_chan.is_none()
-                    && args[..supplied_positional].iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a)))
+                    && source_prefix.is_some_and(|prefix| {
+                        (prefix == args.len() || omitted_i64_defaults)
+                            && args[..prefix].iter().skip(1).any(|a| self.is_direct_builtin_int(ctx, a))
+                    }))
                     .then(|| (ctx.int_logic_site(), ctx.vars.clone()));
                 let saved_out = ordered.then(|| std::mem::take(&mut ctx.out));
                 let root_capture = ordered && ctx.ordered_args.is_none();

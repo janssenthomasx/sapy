@@ -1,0 +1,26 @@
+def seen(n):
+    print(n)
+    return n
+
+def flag(n):
+    print(n)
+    return n > 0
+
+def pack(tens, ones, extra=100):
+    return extra + tens * 10 + ones
+
+def weighted(a, b, delta, scale=2, bias=1):
+    return (a - b + delta) * scale + bias
+
+# An all-keyword source prefix with a false conversion.
+print(pack(tens=seen(4), ones=int(flag(-2))))
+# The two effects run in written order even though the slots are swapped.
+print(pack(ones=int(flag(5)), tens=seen(7)))
+# Ordinary pure keyword binding and a fully explicit default slot.
+print(pack(tens=6, ones=2))
+print(pack(ones=3, tens=4))
+print(pack(tens=2, ones=3, extra=9))
+# Two earlier effects and two trailing omitted integer literals.
+print(weighted(a=seen(8), b=seen(3), delta=int(flag(1))))
+# The previously repaired positional route is independent.
+print(pack(seen(6), int(flag(0))))
